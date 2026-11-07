@@ -10,6 +10,10 @@ type SpoolOptions = { root: string; keyPath: string; policy: SpoolPolicy };
 type Header = { version: 1; id: string; payloadHash: string; nonce: string; tag: string };
 const headerKeys = ["version", "id", "payloadHash", "nonce", "tag"];
 const protocol = "ez-buddy-spool/1";
+const MAX_IPC_FRAME_BYTES = 1024 * 1024;
+const MAX_QUEUE = 64;
+const MAX_PENDING_RESPONSE_BYTES = 1024 * 1024;
+const MAX_AUTHORITY_RECEIPT_BYTES = 128 * 1024;
 
 function fail(code: string, message: string, details: JsonObject = {}): never { throw new SpoolError(code, message, details); }
 function encodedId(id: string): string { return Buffer.from(id, "utf8").toString("hex"); }
@@ -23,6 +27,8 @@ async function ensureKey(options: SpoolOptions): Promise<Buffer> {
   await mkdir(join(options.root, "records"), { recursive: true, mode: 0o700 });
   await mkdir(join(options.root, "acks"), { recursive: true, mode: 0o700 });
   await chmod(join(options.root, "records"), 0o700); await chmod(join(options.root, "acks"), 0o700);
+  const rootEntries = await readdir(options.root);
+  const unknownRoot = rootEntries.filter((name) => !["records", "acks", options.keyPath.split("/").pop()!].includes(name));
   let info;
   try { info = await lstat(options.keyPath); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -32,11 +38,18 @@ async function ensureKey(options: SpoolOptions): Promise<Buffer> {
     const key = await readFile(options.keyPath);
     if (key.length !== 32) fail("key_invalid", "密钥必须是 32 字节 AES-256 密钥");
     await chmod(options.keyPath, 0o600);
+    for (const [directory, suffix] of [["records", ".spool"], ["acks", ".ack"]] as const) {
+      for (const name of await readdir(join(options.root, directory))) {
+        if (name.endsWith(".tmp")) fail("partial_write", "发现未完成的 spool 临时记录");
+        if (!new RegExp(`^[0-9a-f]+\\${suffix}$`).test(name)) fail("invalid_storage", "spool 目录含未知条目");
+      }
+    }
+    if (unknownRoot.length > 0) fail("invalid_storage", "spool 根目录含未知条目");
     return key;
   }
-  const existingRecords = (await readdir(join(options.root, "records"))).filter((name) => name.endsWith(".spool"));
-  const existingAcks = (await readdir(join(options.root, "acks"))).filter((name) => name.endsWith(".ack"));
-  if (existingRecords.length > 0 || existingAcks.length > 0) fail("key_missing", "已有 spool 状态但密钥缺失");
+  const recordEntries = await readdir(join(options.root, "records"));
+  const ackEntries = await readdir(join(options.root, "acks"));
+  if (recordEntries.length > 0 || ackEntries.length > 0 || unknownRoot.length > 0) fail("key_missing", "已有 spool 状态但密钥缺失");
   const key = randomBytes(32);
   const handle = await open(options.keyPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
   try { await handle.writeFile(key); await handle.sync(); } finally { await handle.close(); }
@@ -67,9 +80,17 @@ function parseHeader(value: unknown): Header {
   if (Object.keys(candidate).length !== headerKeys.length || headerKeys.some((key) => !Object.prototype.hasOwnProperty.call(candidate, key))) fail("corrupt_record", "spool 记录头字段无效");
   if (candidate.version !== 1 || typeof candidate.id !== "string" || !candidate.id || typeof candidate.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(candidate.payloadHash) || typeof candidate.nonce !== "string" || typeof candidate.tag !== "string") fail("corrupt_record", "spool 记录头字段无效");
   let nonce: Buffer; let tag: Buffer;
-  try { nonce = Buffer.from(candidate.nonce, "base64"); tag = Buffer.from(candidate.tag, "base64"); } catch { fail("corrupt_record", "spool nonce 或 tag 编码无效"); }
+  try { nonce = strictBase64(candidate.nonce, 12); tag = strictBase64(candidate.tag, 16); } catch { fail("corrupt_record", "spool nonce 或 tag 编码无效"); }
   if (nonce.length !== 12 || tag.length !== 16) fail("corrupt_record", "spool nonce 或 tag 长度无效");
   return candidate as Header;
+}
+
+function strictBase64(value: unknown, expectedBytes?: number): Buffer {
+  if (typeof value !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/.test(value)) fail("corrupt_record", "base64 编码不是规范形式");
+  const bytes = Buffer.from(value, "base64");
+  if (expectedBytes !== undefined && bytes.length !== expectedBytes) fail("corrupt_record", "base64 字节长度不符合合同");
+  if (bytes.toString("base64") !== value) fail("corrupt_record", "base64 编码不是规范形式");
+  return bytes;
 }
 
 async function decodeRecord(key: Buffer, path: string): Promise<DeliveryEnvelope> {
@@ -89,6 +110,9 @@ async function decodeRecord(key: Buffer, path: string): Promise<DeliveryEnvelope
     if (!Buffer.from(text, "utf8").equals(plaintext)) fail("integrity_error", "spool 明文不是完整 UTF-8");
     const parsed = JSON.parse(text) as unknown;
     assertDeliveryEnvelope(parsed);
+    if (canonicalJson(parsed) !== text) fail("integrity_error", "spool 明文 JSON 不是 canonical 字节");
+    const filename = path.split("/").pop() ?? "";
+    if (!filename.endsWith(".spool") || filename.slice(0, -6) !== encodedId(parsed.id)) fail("integrity_error", "spool 文件名与交付 ID 不一致");
     if (parsed.id !== header.id || parsed.payloadHash !== header.payloadHash || digest(parsed.body) !== parsed.payloadHash) fail("integrity_error", "spool 明文摘要或身份不匹配");
     return parsed;
   } catch (error) {
@@ -101,24 +125,34 @@ async function recordBytes(root: string): Promise<number> {
   const files = (await readdir(join(root, "records"))).filter((name) => name.endsWith(".spool"));
   let total = 0; for (const file of files) total += (await stat(join(root, "records", file))).size; return total;
 }
+async function ackBytes(root: string): Promise<number> {
+  const files = (await readdir(join(root, "acks"))).filter((name) => name.endsWith(".ack"));
+  let total = 0; for (const file of files) total += (await stat(join(root, "acks", file))).size; return total;
+}
 
 async function validateAcks(root: string): Promise<void> {
   for (const file of (await readdir(join(root, "acks"))).filter((name) => name.endsWith(".ack"))) {
-    let parsed: unknown;
-    try { parsed = JSON.parse((await readFile(join(root, "acks", file))).toString("utf8")); } catch { fail("integrity_error", "ACK receipt JSON 损坏"); }
+    let parsed: unknown; const bytes = await readFile(join(root, "acks", file));
+    try { parsed = JSON.parse(bytes.toString("utf8")); } catch { fail("integrity_error", "ACK receipt JSON 损坏"); }
+    if ((await stat(join(root, "acks", file))).size > MAX_AUTHORITY_RECEIPT_BYTES) fail("quota_exceeded", "ACK receipt 超过大小上限");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail("integrity_error", "ACK receipt 不是对象");
     const value = parsed as Record<string, unknown>;
     if (Object.keys(value).length !== 4 || value.version !== 1 || typeof value.id !== "string" || typeof value.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(value.payloadHash) || !value.authorityReceipt || typeof value.authorityReceipt !== "object" || Array.isArray(value.authorityReceipt)) fail("integrity_error", "ACK receipt 字段损坏");
     assertJsonObject(value.authorityReceipt, "authorityReceipt");
+    if (file.slice(0, -4) !== encodedId(value.id)) fail("integrity_error", "ACK 文件名与交付 ID 不一致");
+    if (canonicalJson(parsed as unknown as JsonObject) !== bytes.toString("utf8")) fail("integrity_error", "ACK receipt 不是 canonical JSON");
   }
 }
 
-async function readAck(root: string, id: string): Promise<{ payloadHash: string } | null> {
+async function readAck(root: string, id: string): Promise<{ payloadHash: string; authorityReceipt: JsonObject } | null> {
   try {
-    const parsed = JSON.parse((await readFile(ackPath(root, id))).toString("utf8")) as Record<string, unknown>;
+    const bytes = await readFile(ackPath(root, id));
+    if (bytes.length > MAX_AUTHORITY_RECEIPT_BYTES) fail("quota_exceeded", "ACK receipt 超过大小上限");
+    const parsed = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
     if (!parsed || Object.keys(parsed).length !== 4 || parsed.version !== 1 || parsed.id !== id || typeof parsed.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(parsed.payloadHash) || !parsed.authorityReceipt || typeof parsed.authorityReceipt !== "object" || Array.isArray(parsed.authorityReceipt)) fail("integrity_error", "ACK receipt 字段损坏");
     assertJsonObject(parsed.authorityReceipt, "authorityReceipt");
-    return { payloadHash: parsed.payloadHash };
+    if (canonicalJson(parsed as unknown as JsonObject) !== bytes.toString("utf8")) fail("integrity_error", "ACK receipt 不是 canonical JSON");
+    return { payloadHash: parsed.payloadHash, authorityReceipt: parsed.authorityReceipt as JsonObject };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     if (error instanceof SpoolError) throw error;
@@ -190,16 +224,34 @@ export class DirectSpool {
       if (Date.now() - Date.parse(item.createdAt) > this.#options.policy.retentionMs) process.stderr.write(`告警：spool 收件 ${item.id} 已超过待交付保留期，仍保留未 ACK 数据\n`);
       result.push(item);
     }
-    return result.sort((a, b) => a.id.localeCompare(b.id));
+    const sorted = result.sort((a, b) => a.id.localeCompare(b.id));
+    if (Buffer.byteLength(JSON.stringify(sorted), "utf8") > MAX_PENDING_RESPONSE_BYTES) fail("response_too_large", "pending 响应超过 UTF-8 字节上限");
+    return sorted;
   }
   async ack(id: string, authorityReceipt: JsonObject): Promise<void> {
     this.#ensureOpen(); if (typeof id !== "string" || !id) fail("invalid_input", "ACK id 必须是非空字符串"); assertJsonObject(authorityReceipt, "authorityReceipt");
     const path = recordPath(this.#options.root, id); const receiptPath = ackPath(this.#options.root, id);
-    try { await stat(receiptPath); return; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    const existingReceipt = await readAck(this.#options.root, id);
+    if (existingReceipt) {
+      if (canonicalJson(existingReceipt.authorityReceipt) !== canonicalJson(authorityReceipt)) fail("idempotency_conflict", "已有 ACK receipt 与本次回执不一致");
+      try {
+        const residual = await decodeRecord(this.#key, path);
+        if (existingReceipt.payloadHash !== residual.payloadHash) fail("integrity_error", "已有 ACK receipt 与正文摘要不一致");
+        await unlink(path); await syncDirectory(join(this.#options.root, "records"));
+      } catch (error) {
+        if (!(error instanceof SpoolError) || error.code !== "corrupt_record") {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+      return;
+    }
     let envelope: DeliveryEnvelope;
     try { await stat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") fail("gap", "ACK 对应正文不存在"); throw error; }
     envelope = await decodeRecord(this.#key, path);
     const persisted = canonicalJson({ version: 1, id, payloadHash: envelope.payloadHash, authorityReceipt } as unknown as JsonObject);
+    if (Buffer.byteLength(persisted, "utf8") > MAX_AUTHORITY_RECEIPT_BYTES) fail("quota_exceeded", "ACK receipt 超过大小上限");
+    const used = await recordBytes(this.#options.root) + await ackBytes(this.#options.root);
+    if (used + Buffer.byteLength(persisted, "utf8") > this.#options.policy.maxBytes) fail("quota_exceeded", "ACK receipt 写入会超过 spool 配额");
     await atomicWrite(receiptPath, Buffer.from(persisted, "utf8"));
     await unlink(path); await syncDirectory(join(this.#options.root, "records"));
   }
@@ -210,27 +262,52 @@ type Request = { requestId: number; command: "init" | "put" | "pending" | "ack" 
 let direct: DirectSpool | undefined;
 function respond(requestId: number, result?: unknown, error?: unknown): void {
   const body = error instanceof SpoolError ? { requestId, ok: false, error: { code: error.code, message: error.message, details: error.details } } : error ? { requestId, ok: false, error: { code: "io_error", message: error instanceof Error ? error.message : "spool worker 失败" } } : { requestId, ok: true, result };
-  process.stdout.write(`${JSON.stringify(body)}\n`);
+  const encoded = JSON.stringify(body);
+  if (Buffer.byteLength(encoded, "utf8") > MAX_IPC_FRAME_BYTES) process.stdout.write(`${JSON.stringify({ requestId, ok: false, error: { code: "response_too_large", message: "spool worker 响应超过 UTF-8 字节上限" } })}\n`);
+  else process.stdout.write(`${encoded}\n`);
 }
 
 export function startSpoolWorkerProcess(): void {
   let buffer = "";
-  process.stdin.setEncoding("utf8");
-  process.stdin.on("data", async (chunk: string) => {
-    buffer += chunk;
-    let newline = buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1); newline = buffer.indexOf("\n");
-      let request: Request;
-      try { request = JSON.parse(line) as Request; } catch { process.stderr.write("spool worker 收到无效 IPC JSON\n"); continue; }
+  const queue: Request[] = [];
+  let processing = false;
+  const runQueue = async () => {
+    if (processing) return;
+    processing = true;
+    while (queue.length > 0) {
+      const request = queue.shift()!;
       try {
         if (request.command === "init") { if (!request.options) fail("invalid_input", "worker 初始化缺少选项"); direct = await DirectSpool.open(request.options); respond(request.requestId, null); }
         else if (!direct) fail("not_initialized", "worker 尚未初始化");
         else if (request.command === "put") respond(request.requestId, await direct.put(request.envelope!));
         else if (request.command === "pending") respond(request.requestId, await direct.pending());
         else if (request.command === "ack") respond(request.requestId, await direct.ack(request.id!, request.authorityReceipt!));
-        else { await direct.close(); respond(request.requestId, null); process.exitCode = 0; process.stdin.pause(); }
+        else { await direct.close(); respond(request.requestId, null); process.stdin.pause(); }
       } catch (error) { respond(request.requestId, undefined, error); }
+    }
+    processing = false;
+  };
+  const parseRequest = (line: string): Request => {
+    if (Buffer.byteLength(line, "utf8") > MAX_IPC_FRAME_BYTES) fail("ipc_limit", "spool IPC 请求超过 UTF-8 字节上限");
+    const parsed = JSON.parse(line) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail("invalid_input", "worker 请求必须是对象");
+    const value = parsed as Record<string, unknown>;
+    if (!Number.isSafeInteger(value.requestId) || (value.requestId as number) < 0 || typeof value.command !== "string" || !["init", "put", "pending", "ack", "close"].includes(value.command)) fail("invalid_input", "worker 请求头无效");
+    const common = ["requestId", "command"];
+    if (value.command === "init") { if (Object.keys(value).some((key) => ![...common, "options"].includes(key)) || !value.options) fail("invalid_input", "init 请求字段无效"); }
+    else if (value.command === "put") { if (Object.keys(value).some((key) => ![...common, "envelope"].includes(key)) || !value.envelope) fail("invalid_input", "put 请求字段无效"); }
+    else if (value.command === "pending" || value.command === "close") { if (Object.keys(value).length !== common.length) fail("invalid_input", "worker 请求字段无效"); }
+    else if (value.command === "ack") { if (Object.keys(value).some((key) => ![...common, "id", "authorityReceipt"].includes(key)) || typeof value.id !== "string" || !value.id || !value.authorityReceipt) fail("invalid_input", "ack 请求字段无效"); }
+    return value as Request;
+  };
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk: string) => {
+    buffer += chunk;
+    if (Buffer.byteLength(buffer, "utf8") > MAX_IPC_FRAME_BYTES) { process.stderr.write("spool worker IPC 缓冲超过上限\n"); process.exitCode = 1; process.stdin.pause(); return; }
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1); newline = buffer.indexOf("\n");
+      try { if (queue.length >= MAX_QUEUE) fail("queue_full", "worker 待处理队列已达上限"); queue.push(parseRequest(line)); void runQueue(); } catch (error) { process.stderr.write(`${error instanceof Error ? error.message : "worker 请求拒绝"}\n`); }
     }
   });
 }

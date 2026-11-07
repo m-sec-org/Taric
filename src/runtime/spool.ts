@@ -17,6 +17,8 @@ export type Spool = {
 export type OpenSpoolOptions = { root: string; keyPath: string; policy?: SpoolPolicy };
 
 type WorkerResponse = { requestId: number; ok: true; result: unknown } | { requestId: number; ok: false; error: { code: string; message: string; details?: JsonObject } };
+const MAX_IPC_FRAME_BYTES = 1024 * 1024;
+const MAX_INFLIGHT = 32;
 
 class WorkerSpool implements Spool {
   readonly #child: ChildProcessWithoutNullStreams;
@@ -24,6 +26,7 @@ class WorkerSpool implements Spool {
   #nextId = 1;
   #buffer = "";
   #closed = false;
+  readonly #unknown = new Set<string>();
   constructor(child: ChildProcessWithoutNullStreams) {
     this.#child = child;
     child.stdout.setEncoding("utf8");
@@ -35,6 +38,7 @@ class WorkerSpool implements Spool {
   #rejectAll(error: Error): void { for (const pending of this.#pending.values()) pending.reject(error); this.#pending.clear(); }
   #receive(chunk: string): void {
     this.#buffer += chunk; let newline = this.#buffer.indexOf("\n");
+    if (Buffer.byteLength(this.#buffer, "utf8") > MAX_IPC_FRAME_BYTES) { this.#rejectAll(new SpoolError("worker_protocol", "spool worker 响应超过字节上限")); this.#child.kill("SIGTERM"); return; }
     while (newline >= 0) {
       const line = this.#buffer.slice(0, newline); this.#buffer = this.#buffer.slice(newline + 1); newline = this.#buffer.indexOf("\n");
       let response: WorkerResponse;
@@ -43,21 +47,26 @@ class WorkerSpool implements Spool {
       if (response.ok) pending.resolve(response.result); else pending.reject(new SpoolError(response.error.code, response.error.message, response.error.details ?? {}));
     }
   }
-  #request<T>(body: Record<string, unknown>, timeoutMs = 15_000): Promise<T> {
+  #request<T>(body: Record<string, unknown>, timeoutMs = 15_000, operationKey = String(body.command)): Promise<T> {
     if (this.#closed) return Promise.reject(new SpoolError("closed", "spool 已关闭"));
+    if (this.#unknown.has(operationKey)) return Promise.reject(new SpoolError("operation_unknown", "spool 操作超时，结果未知，请通过 pending 对账或重开"));
+    if (this.#pending.size >= MAX_INFLIGHT) return Promise.reject(new SpoolError("queue_full", "spool IPC inflight 已达上限"));
     const requestId = this.#nextId++;
+    const encoded = `${JSON.stringify({ requestId, ...body })}\n`;
+    if (Buffer.byteLength(encoded, "utf8") > MAX_IPC_FRAME_BYTES) return Promise.reject(new SpoolError("ipc_limit", "spool IPC 请求超过 UTF-8 字节上限"));
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { this.#pending.delete(requestId); reject(new SpoolError("worker_timeout", "spool worker IPC 超时")); }, timeoutMs);
+      const timer = setTimeout(() => { this.#pending.delete(requestId); this.#unknown.add(operationKey); reject(new SpoolError("worker_timeout", "spool worker IPC 超时，结果未知")); }, timeoutMs);
       this.#pending.set(requestId, { resolve: (value) => { clearTimeout(timer); resolve(value as T); }, reject: (error) => { clearTimeout(timer); reject(error); } });
-      this.#child.stdin.write(`${JSON.stringify({ requestId, ...body })}\n`);
+      this.#child.stdin.write(encoded);
     });
   }
-  async put(envelope: DeliveryEnvelope): Promise<SpoolReceipt> { return this.#request<SpoolReceipt>({ command: "put", envelope }); }
-  async pending(): Promise<DeliveryEnvelope[]> { return this.#request<DeliveryEnvelope[]>({ command: "pending" }); }
-  async ack(id: string, authorityReceipt: JsonObject): Promise<void> { await this.#request<void>({ command: "ack", id, authorityReceipt }); }
+  async initialize(options: OpenSpoolOptions): Promise<void> { await this.#request<void>({ command: "init", options }, 15_000, "init"); }
+  async put(envelope: DeliveryEnvelope): Promise<SpoolReceipt> { return this.#request<SpoolReceipt>({ command: "put", envelope }, 15_000, `put:${envelope.id}`); }
+  async pending(): Promise<DeliveryEnvelope[]> { return this.#request<DeliveryEnvelope[]>({ command: "pending" }, 15_000, "pending"); }
+  async ack(id: string, authorityReceipt: JsonObject): Promise<void> { await this.#request<void>({ command: "ack", id, authorityReceipt }, 15_000, `ack:${id}`); }
   async close(): Promise<void> {
     if (this.#closed) return;
-    try { await this.#request<void>({ command: "close" }, 500); } catch { /* 关闭路径有界，worker 挂起时直接终止 */ }
+    try { await this.#request<void>({ command: "close" }, 500, "close"); } catch { /* 关闭路径有界，worker 挂起时直接终止 */ }
     this.#closed = true;
     if (!this.#child.killed) this.#child.kill("SIGTERM");
     this.#rejectAll(new SpoolError("closed", "spool 已关闭"));
@@ -73,23 +82,7 @@ export async function openSpool(options: OpenSpoolOptions): Promise<Spool> {
   const child = spawn(process.execPath, [workerPath, "--worker"], { stdio: ["pipe", "pipe", "pipe"] });
   const spool = new WorkerSpool(child);
   try {
-    // 使用一次有界 JSON 行协议完成子进程初始化；主进程不执行 spool 文件 I/O。
-    await new Promise<void>((resolve, reject) => {
-      const requestId = 0;
-      const timer = setTimeout(() => reject(new SpoolError("worker_timeout", "spool worker 初始化超时")), 15_000);
-      const onData = (chunk: string) => {
-        const line = chunk.trim();
-        if (!line) return;
-        try {
-          const response = JSON.parse(line) as WorkerResponse;
-          if (response.requestId !== requestId) return;
-          clearTimeout(timer); child.stdout.off("data", onData);
-          if (response.ok) resolve(); else reject(new SpoolError(response.error.code, response.error.message, response.error.details ?? {}));
-        } catch (error) { clearTimeout(timer); child.stdout.off("data", onData); reject(error); }
-      };
-      child.stdout.on("data", onData);
-      child.stdin.write(`${JSON.stringify({ requestId, command: "init", options: { root: options.root, keyPath: options.keyPath, policy } })}\n`);
-    });
+    await spool.initialize({ root: options.root, keyPath: options.keyPath, policy });
   } catch (error) {
     child.kill("SIGTERM");
     throw error;

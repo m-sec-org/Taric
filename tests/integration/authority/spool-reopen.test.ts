@@ -5,9 +5,22 @@ import { tmpdir } from "node:os";
 import { digest, openSpool, type DeliveryEnvelope } from "../../../src/runtime/spool.js";
 
 const policy = { maxBytes: 2 * 1024 * 1024, maxEnvelopeBytes: 256 * 1024, terminalReserveBytes: 64 * 1024, retentionMs: 10 };
+const body = (reportBytesBase64 = "6YeN5LqM5rWL6K+V") => ({
+  engagementId: "018f2a9e-5c3b-7abc-8def-0123456789ab",
+  requestId: "重开报告请求",
+  expectedRevision: 1,
+  assignmentId: "018f2a9e-5c3b-7abc-8def-0123456789ac",
+  fence: { workItemId: "018f2a9e-5c3b-7abc-8def-0123456789ad", runId: "018f2a9e-5c3b-7abc-8def-0123456789ae", attemptId: "018f2a9e-5c3b-7abc-8def-0123456789af", generation: 1, owner: "重开主机", managerEpoch: 1 },
+  reportId: "018f2a9e-5c3b-7abc-8def-0123456789a0",
+  submissionKind: "final" as const,
+  reportBytesBase64,
+  checklistResults: [],
+  evidenceRefs: [],
+  historyWatermark: { sessionId: "重开历史", branchId: "main" as const, throughSequence: 0 },
+});
 const makeEnvelope = (): DeliveryEnvelope => {
-  const body = { report: "重开验证", requestId: "重开一" };
-  return { id: "重开交付", runId: "重开执行", body, payloadHash: digest(body), supervisorIncarnation: "监管重开", createdAt: "2026-11-07T00:00:00Z" };
+  const content = body();
+  return { id: "重开交付", runId: "重开执行", body: content, payloadHash: digest(content), supervisorIncarnation: "监管重开", createdAt: "2026-11-07T00:00:00Z" };
 };
 
 test("正文篡改、坏 tag 和缺少密钥不会伪装成已接收", async () => {
@@ -32,8 +45,8 @@ test("配额拒绝时保留终态预留并返回明确错误", async () => {
   const options = { root: dir, keyPath: join(dir, "key"), policy: { maxBytes: 1024, maxEnvelopeBytes: 900, terminalReserveBytes: 512, retentionMs: 1000 } };
   const spool = await openSpool(options);
   try {
-    const body = { report: "x".repeat(700) };
-    await expect(spool.put({ ...makeEnvelope(), id: "配额交付", body, payloadHash: digest(body) })).rejects.toMatchObject({ code: "quota_exceeded" });
+    const content = body(Buffer.from("x".repeat(1800)).toString("base64"));
+    await expect(spool.put({ ...makeEnvelope(), id: "配额交付", body: content, payloadHash: digest(content) })).rejects.toMatchObject({ code: "quota_exceeded" });
   } finally {
     await spool.close();
     await rm(dir, { recursive: true, force: true });
@@ -69,12 +82,13 @@ test("ACK 已落盘但正文删除中断时冷重开继续完成删除", async (
   const dir = await mkdtemp(join(tmpdir(), "ez-spool-ack-recovery-"));
   const options = { root: dir, keyPath: join(dir, "key"), policy };
   let spool = await openSpool(options);
+  let backup: string | undefined;
   try {
     const item = makeEnvelope();
     await spool.put(item);
     await spool.close();
     const record = join(dir, "records", (await readdir(join(dir, "records"))).find((name) => name.endsWith(".spool"))!);
-    const backup = join(dir, "record-backup");
+    backup = join(tmpdir(), `ez-spool-record-backup-${Date.now()}`);
     await copyFile(record, backup);
     spool = await openSpool(options);
     await spool.ack(item.id, { receiptId: "ack-recovery" });
@@ -85,5 +99,6 @@ test("ACK 已落盘但正文删除中断时冷重开继续完成删除", async (
   } finally {
     await spool.close();
     await rm(dir, { recursive: true, force: true });
+    if (backup) await unlink(backup).catch(() => undefined);
   }
 });
