@@ -139,7 +139,7 @@ test("内部栅栏复用真实WorkRun并拒绝旧epoch、错Attempt和过期租�
     await expect(check({ managerEpoch: 0 })).rejects.toMatchObject({ code: "stale_version" });
     await expect(check({ attemptId: uuidv7() })).rejects.toMatchObject({ code: "stale_version" });
     await expect(check({ owner: "其他主机" })).rejects.toMatchObject({ code: "authorization_error" });
-    await expect(check({}, approvedBuildDigest)).rejects.toMatchObject({ code: "unsupported_capability" });
+    await expect(check({}, approvedBuildDigest)).rejects.toMatchObject({ code: "stale_version" });
     await f.driver.run("UPDATE work_runs SET lease_expires_at=? WHERE run_id=?", "2000-01-01T00:00:00.000Z", run.run_id);
     await expect(check()).rejects.toMatchObject({ code: "stale_version" });
   });

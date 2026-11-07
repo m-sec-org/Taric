@@ -1,3 +1,4 @@
+import { ebJobContractFixtures } from "./helpers/ez-buddy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { uuidv7 as randomUUID } from "../dist/index.js";
@@ -13,6 +14,7 @@ const base = () => ({
   provenance: { host_id: "test-host", producer_id: "test-agent", source_kind: "worker" },
 });
 const fixtures = {
+  ...ebJobContractFixtures,
   ebPrincipal: () => ({ role: "host", id: "主机一", engagementId: randomUUID() }),
   ebFence: () => ({ workItemId: randomUUID(), runId: randomUUID(), attemptId: randomUUID(), generation: 1, owner: "主机一", managerEpoch: 1 }),
   ebJobExecution: () => ({ jobId: randomUUID(), workItemId: randomUUID(), fence: fixtures.ebFence(), input: { "输入": true } }),

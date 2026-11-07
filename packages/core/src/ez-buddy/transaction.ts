@@ -2,6 +2,9 @@ import { operationContract } from "@taric/schemas";
 import type { EbPrincipal, EbFence } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
+import type { AuthorityStore } from "../store.js";
+import { digest } from "./digest.js";
+import type { JobRow } from "./processing-authorization.js";
 import type { EbControlRow } from "./types.js";
 
 export type EbTransaction = {
@@ -10,13 +13,20 @@ export type EbTransaction = {
   engagementRevision(engagementId: string): Promise<number>;
 };
 
+const transactionStores = new WeakMap<EbTransaction, AuthorityStore>();
+export function transactionStore(tx: EbTransaction): AuthorityStore {
+  const store = transactionStores.get(tx);
+  if (!store) throw new DomainError("conflict", "事务未绑定权威存储");
+  return store;
+}
+
 /** 调用者必须是已通过真实 transport 授权的 Core 内部 handler。 */
-export async function createEbTransaction(sql: AuthoritySqlDriver, principal: EbPrincipal, operation: string): Promise<EbTransaction> {
+export async function createEbTransaction(sql: AuthoritySqlDriver, principal: EbPrincipal, operation: string, store: AuthorityStore): Promise<EbTransaction> {
   const contract = operationContract(operation);
   if (!contract || !operation.startsWith("eb.") || !contract.roles.includes(principal.role)) throw new DomainError("authorization_error", "身份无权调用生命周期事务");
   const engagement = await sql.get<{ kind: string }>("SELECT kind FROM records WHERE id=? AND engagement_id=?", principal.engagementId, principal.engagementId);
   if (engagement?.kind !== "engagement") throw new DomainError("authorization_error", "项目归属不存在");
-  return {
+  const tx: EbTransaction = {
     sql,
     async engagementRevision(engagementId) {
       if (engagementId !== principal.engagementId) throw new DomainError("authorization_error", "事务不能跨项目读取修订");
@@ -37,7 +47,13 @@ export async function createEbTransaction(sql: AuthoritySqlDriver, principal: Eb
       if (run.owner_host !== actor.id) throw new DomainError("authorization_error", "WorkRun 不属于当前主机");
       const attempt = await sql.get<{ run_id: string; generation: number; owner_host: string; owner_agent: string; status: string; lease_expires_at: string; engagement_id: string; work_item_id: string; body: string }>("SELECT * FROM attempts WHERE attempt_id=?", fence.attemptId);
       if (!attempt || attempt.run_id !== fence.runId || attempt.generation !== fence.generation || attempt.owner_host !== actor.id || attempt.engagement_id !== actor.engagementId || attempt.work_item_id !== fence.workItemId || attempt.owner_agent !== run.owner_agent || attempt.lease_expires_at !== run.lease_expires_at || !active.includes(attempt.status) || (JSON.parse(attempt.body) as Record<string, unknown>).task_session_ref !== body?.task_session_ref) throw new DomainError("stale_version", "Attempt 归属或代际已过期");
-      if (inputDigest !== undefined) throw new DomainError("unsupported_capability", "Job 输入摘要核验尚未启用");
+      if (inputDigest !== undefined) {
+        const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=? AND engagement_id=?", fence.workItemId, actor.engagementId);
+        const item = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=? AND kind='work_item'", fence.workItemId, actor.engagementId);
+        if (!job || !item || job.active_run_ref !== fence.runId || job.status === "completed" || job.input_digest !== inputDigest || `sha256:${digest(JSON.parse(job.input_body))}` !== inputDigest || body?.eb_manager_epoch !== fence.managerEpoch) throw new DomainError("stale_version", "当前 Job、WorkItem 与冻结输入绑定不符");
+      }
     },
   };
+  transactionStores.set(tx, store);
+  return tx;
 }

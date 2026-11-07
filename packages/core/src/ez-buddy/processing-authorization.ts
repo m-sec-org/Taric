@@ -1,0 +1,76 @@
+import type { EbPrincipal, JsonObject, EbProcessingAuthorizeRequest } from "@taric/schemas";
+import type { AuthoritySqlDriver } from "../sql-driver.js";
+import { ContractValidationError as DomainError } from "../validation.js";
+import { uuidv7 } from "../identity.js";
+import type { EbTransaction } from "./transaction.js";
+import type { EbControlRow } from "./types.js";
+import { digest } from "./digest.js";
+
+export const PROCESSING_ROLES = { review: "reviewer", planner: "planner", board: "board", writer: "writer", qa: "qa" } as const;
+export type ProcessingBinding = { authorization_ref: string; role: string; job_id: string; work_item_id: string };
+export type JobRow = { job_id: string; engagement_id: string; work_item_id: string; kind: string; input_digest: string; input_body: string; active_run_ref: string | null; next_attempt_at: string | null; result_ref: string | null; budget_body: string; status: string };
+
+export async function assertActiveEngagement(sql: AuthoritySqlDriver, engagementId: string): Promise<void> {
+  const row = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=? AND kind='engagement'", engagementId, engagementId);
+  const engagement = row ? JSON.parse(row.body) : undefined;
+  if (!engagement || engagement.status !== "active" || engagement.sealed) throw new DomainError("conflict", "项目已关闭或未激活");
+}
+export async function requireControl(sql: AuthoritySqlDriver, engagementId: string, hostId?: string, targetExecution = false): Promise<EbControlRow> {
+  await assertActiveEngagement(sql, engagementId);
+  const control = await sql.get<EbControlRow>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", engagementId);
+  if (!control || targetExecution && control.launch_gate !== "open") throw new DomainError("conflict", "执行准入门尚未打开");
+  if (hostId !== undefined && control.owner_host !== hostId) throw new DomainError("authorization_error", "执行不属于当前监管主机");
+  return control;
+}
+export async function priorRequest(tx: EbTransaction, principal: EbPrincipal, operation: string, request: JsonObject): Promise<JsonObject | undefined> {
+  const row = await tx.sql.get<{ operation: string; principal: string; request_hash: string; result: string }>("SELECT * FROM eb_authority_requests WHERE engagement_id=? AND request_id=?", principal.engagementId, request.requestId);
+  if (!row) return undefined;
+  if (row.operation !== operation || row.principal !== `${principal.role}:${principal.id}` || row.request_hash !== digest(request)) throw new DomainError("idempotency_conflict", "请求号已绑定其他身份或内容");
+  return JSON.parse(row.result) as JsonObject;
+}
+export async function rememberRequest(tx: EbTransaction, principal: EbPrincipal, operation: string, request: JsonObject, result: JsonObject): Promise<JsonObject> {
+  await tx.sql.run("INSERT INTO eb_authority_requests(engagement_id,request_id,operation,principal,request_hash,result) VALUES(?,?,?,?,?,?)", principal.engagementId, request.requestId, operation, `${principal.role}:${principal.id}`, digest(request), JSON.stringify(result));
+  return result;
+}
+export async function authorizeProcessing(tx: EbTransaction, principal: EbPrincipal, request: EbProcessingAuthorizeRequest): Promise<JsonObject> {
+  if (principal.role !== "operator") throw new DomainError("authorization_error", "只有操作员可以批准行政处理");
+  const prior = await priorRequest(tx, principal, "eb.processing.authorize", request);
+  if (prior) return prior;
+  await assertActiveEngagement(tx.sql, principal.engagementId);
+  if (Date.parse(request.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("validation_error", "行政处理期限已经过期");
+  const hashes: JsonObject = {};
+  for (const ref of request.sourceRefs) hashes[ref] = (await requireProcessingSource(tx.sql, principal.engagementId, ref)).content_hash;
+  const ref = uuidv7();
+  await tx.sql.run("INSERT INTO eb_processing_authorizations(authorization_ref,engagement_id,body,approved_by,source_hashes) VALUES(?,?,?,?,?)", ref, principal.engagementId, JSON.stringify(request), principal.id, JSON.stringify(hashes));
+  return rememberRequest(tx, principal, "eb.processing.authorize", request, { processingAuthorizationRef: ref });
+}
+export async function requireProcessingSource(sql: AuthoritySqlDriver, engagementId: string, ref: string): Promise<JsonObject> {
+  const row = await sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE content_ref=? AND engagement_id=?", ref, engagementId);
+  const source = row ? JSON.parse(row.body) as JsonObject : undefined;
+  if (!source || source.content_status !== "available" || source.integrity_status !== "verified" || source.category === "task_credential" || source.category === "credential" || source.category === "credentials") throw new DomainError("authorization_error", "行政来源必须是同项目已验证的非凭证 Artifact");
+  return source;
+}
+export async function validateJobProcessingBinding(tx: EbTransaction, principal: EbPrincipal, job: JobRow): Promise<void> {
+  if (job.engagement_id !== principal.engagementId) throw new DomainError("authorization_error", "任务不属于当前项目");
+  await validateProcessingBinding(tx.sql, job, principal.id);
+}
+export async function validateProcessingBinding(sql: AuthoritySqlDriver, job: JobRow, hostId?: string): Promise<ProcessingBinding> {
+  await requireControl(sql, job.engagement_id, hostId);
+  if (job.status === "completed" || `sha256:${digest(JSON.parse(job.input_body))}` !== job.input_digest) throw new DomainError("stale_version", "任务已经完成或冻结输入摘要不符");
+  const binding = await sql.get<ProcessingBinding>("SELECT * FROM eb_processing_bindings WHERE job_id=? AND work_item_id=?", job.job_id, job.work_item_id);
+  if (!binding || PROCESSING_ROLES[job.kind as keyof typeof PROCESSING_ROLES] !== binding.role) throw new DomainError("authorization_error", "任务缺少明确的行政处理绑定");
+  const row = await sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE authorization_ref=? AND engagement_id=?", binding.authorization_ref, job.engagement_id);
+  const authorization = row ? JSON.parse(row.body) as EbProcessingAuthorizeRequest : undefined;
+  if (!authorization || !authorization.roles.includes(binding.role as EbProcessingAuthorizeRequest["roles"][number]) || Date.parse(authorization.expiresAt) <= Date.parse(await sql.now()) || digest(authorization.budget) !== digest(JSON.parse(job.budget_body))) throw new DomainError("authorization_error", "行政授权不存在、已过期或角色预算不符");
+  return binding;
+}
+/** 仅持久 typed binding 可以替代目标 ROE，普通任务仍走原来的目标门。 */
+export async function processingRunBinding(sql: AuthoritySqlDriver, body: Record<string, unknown>, hostId: string): Promise<boolean> {
+  const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", body.work_item_id);
+  if (!job) return false;
+  const control = await requireControl(sql, job.engagement_id, hostId, job.kind === "solver");
+  if (job.active_run_ref !== body.run_id || body.eb_manager_epoch !== control.manager_epoch || job.status === "completed" || `sha256:${digest(JSON.parse(job.input_body))}` !== job.input_digest) throw new DomainError("stale_version", "任务执行绑定、epoch 或冻结输入已失效");
+  if (job.kind === "solver") return false;
+  await validateProcessingBinding(sql, job, hostId);
+  return true;
+}

@@ -27,6 +27,7 @@ export type AuthorityStorageInvariant = typeof AUTHORITY_STORAGE_INVARIANTS[numb
 
 /** Method surface used by the shared SQLite/PostgreSQL conformance scenarios. */
 export interface AuthorityStorageContract {
+  withEzBuddyTransaction: AuthorityStore["withEzBuddyTransaction"];
   close(): Promise<void>;
   commit(record: CanonicalRecord, trustLevel?: TrustLevel, idempotencyKey?: string, context?: { operation?: string; principal?: string; engagement_id?: string; expected_version?: number }): Promise<CanonicalRecord>;
   reviseScope(input: Parameters<AuthorityStore["reviseScope"]>[0]): ReturnType<AuthorityStore["reviseScope"]>;

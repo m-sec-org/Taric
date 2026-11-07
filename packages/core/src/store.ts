@@ -1,3 +1,6 @@
+import { operationContract } from "@taric/schemas";
+import { processingRunBinding } from "./ez-buddy/processing-authorization.js";
+import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
 import { createEbTransaction } from "./ez-buddy/transaction.js";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
 import type { EbPrincipal } from "@taric/schemas";
@@ -426,11 +429,11 @@ export class AuthorityStore {
     /** 生命周期处理器复用既有可写校验、审计链及同一 SQL 提交。 */
     async withEzBuddyTransaction<T>(principal: EbPrincipal, operation: string, body: (tx: EbTransaction) => Promise<T>): Promise<T> {
         return this.transaction(async () => {
-            const tx = await createEbTransaction(this.sql, principal, operation);
+            const tx = await createEbTransaction(this.sql, principal, operation, this);
             const before = await tx.engagementRevision(principal.engagementId);
             const output = await body(tx);
             const after = await tx.engagementRevision(principal.engagementId);
-            if (after !== before) await this.nextEvent(operation, { engagement_id: principal.engagementId, actor_id: principal.id, actor_role: principal.role, host_id: principal.id, previous_revision: before, revision: after }, principal.engagementId);
+            if (after !== before || !operation.startsWith("eb.authority.") && operationContract(operation)?.mutates_authority) await this.nextEvent(operation, { engagement_id: principal.engagementId, actor_id: principal.id, actor_role: principal.role, host_id: principal.id, previous_revision: before, revision: after }, principal.engagementId);
             return output;
         });
     }
@@ -1002,10 +1005,12 @@ export class AuthorityStore {
             const attemptBody = attempt ? JSON.parse(attempt.body) as Record<string, unknown> : {};
             const now = await this.sql.now();
             if (!run || !attempt || run.engagement_id !== binding.engagement_id || attempt.engagement_id !== binding.engagement_id || Number(run.generation) !== binding.generation || Number(attempt.generation) !== binding.generation || run.owner_host !== binding.owner_host || attempt.owner_host !== binding.owner_host || run.lease_expires_at !== attempt.lease_expires_at || run.lease_expires_at <= now || !["claimed", "running", "checkpointed", "blocked"].includes(run.status) || !["claimed", "running", "checkpointed", "blocked"].includes(attempt.status) || runBody.attempt_ref !== binding.attempt_id || attemptBody.task_session_ref !== undefined && attemptBody.task_session_ref !== binding.session_id || runBody.task_session_ref !== undefined && runBody.task_session_ref !== binding.session_id) throw new ContractValidationError("stale_version", "run-bound session requires the current active WorkRun and Attempt");
-            if (typeof runBody.scope_revision_ref !== "string" || typeof runBody.policy_digest !== "string") throw new ContractValidationError("stale_version", "run-bound session requires a ScopeRevision-bound WorkRun");
-            const scopeRow = await this.sql.get<{ version: number; body: string }>("SELECT version,body FROM records WHERE id=? AND kind='scope' AND engagement_id=?", runBody.scope_ref, binding.engagement_id);
-            const scope = scopeRow ? JSON.parse(scopeRow.body) as Record<string, unknown> : {};
-            if (!scopeRow || Number(scopeRow.version) !== Number(runBody.scope_version) || scope.revision_state !== "approved" || scope.current_revision_ref !== runBody.scope_revision_ref || scope.policy_digest !== runBody.policy_digest || !(await this.scopeRevisionIsEffective(binding.engagement_id, runBody.scope_revision_ref, runBody.policy_digest, now))) throw new ContractValidationError("stale_version", "run-bound session ScopeRevision is stale or ineffective");
+            if (!(await this.ezBuddyProcessingRun(runBody, binding.owner_host))) {
+                if (typeof runBody.scope_revision_ref !== "string" || typeof runBody.policy_digest !== "string") throw new ContractValidationError("stale_version", "run-bound session requires a ScopeRevision-bound WorkRun");
+                const scopeRow = await this.sql.get<{ version: number; body: string }>("SELECT version,body FROM records WHERE id=? AND kind='scope' AND engagement_id=?", runBody.scope_ref, binding.engagement_id);
+                const scope = scopeRow ? JSON.parse(scopeRow.body) as Record<string, unknown> : {};
+                if (!scopeRow || Number(scopeRow.version) !== Number(runBody.scope_version) || scope.revision_state !== "approved" || scope.current_revision_ref !== runBody.scope_revision_ref || scope.policy_digest !== runBody.policy_digest || !(await this.scopeRevisionIsEffective(binding.engagement_id, runBody.scope_revision_ref, runBody.policy_digest, now))) throw new ContractValidationError("stale_version", "run-bound session ScopeRevision is stale or ineffective");
+            }
             runBody.task_session_ref = binding.session_id;
             attemptBody.task_session_ref = binding.session_id;
             await this.sql.run("UPDATE work_runs SET body=?,updated_at=? WHERE run_id=? AND engagement_id=? AND generation=? AND owner_host=? AND lease_expires_at>?", json(runBody), now, binding.work_run_id, binding.engagement_id, binding.generation, binding.owner_host, now);
@@ -3007,6 +3012,17 @@ export class AuthorityStore {
         (await this.nextEvent("proposal.reject", { input_hash: proposal.content_hash, reason, actor_id: "core" }, proposal.id));
         return { ok: false, reason, proposal: { ...proposal, status: "rejected" } };
     }
+    private async ezBuddyProcessingRun(body: Record<string, unknown>, hostId: string, cleanup = false): Promise<boolean> {
+        const job = await this.sql.get<import("./ez-buddy/processing-authorization.js").JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", body.work_item_id);
+        if (!job) return false;
+        const principal: EbPrincipal = { role: "host", id: hostId, engagementId: job.engagement_id };
+        const tx = await createEbTransaction(this.sql, principal, "eb.job.claim", this);
+        await tx.assertFence(principal, { workItemId: job.work_item_id, runId: String(body.run_id), attemptId: String(body.attempt_ref), generation: Number(body.generation), owner: hostId, managerEpoch: Number(body.eb_manager_epoch) }, job.input_digest);
+        if (cleanup) return false;
+        const processing = await processingRunBinding(this.sql, body, hostId);
+        if (!processing) await validateSolverJob(this.sql, job);
+        return processing;
+    }
     private async scopeRevisionIsEffective(engagementId: string, revisionRef: string, policyDigest: string, at: string | number): Promise<boolean> {
         const row = (await this.sql.get("SELECT engagement_id,body FROM records WHERE id=? AND kind='scope_revision'", revisionRef)) as { engagement_id?: string; body?: string } | undefined;
         const revision = row?.body ? JSON.parse(row.body) as Record<string, unknown> : undefined;
@@ -3140,36 +3156,42 @@ export class AuthorityStore {
             const body: Record<string, unknown> = { run_id: runId, work_item_id: input.work_item_id, engagement_id: input.engagement_id, status: "claimed", owner, generation, lease_expires_at: expiry, heartbeat_at: now.toISOString(), read_seq: Number(((await this.sql.get("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events")) as any).seq), work_item_version: Number(workItemRow.version), target_version: Number(item.target_version ?? workItemRow.version) };
             if (taskSessionRef)
                 body.task_session_ref = taskSessionRef;
-            const engagementState = engagement ?? {};
-            const scopeRef = typeof item.scope_ref === "string" ? item.scope_ref : typeof engagementState.scope_ref === "string" ? engagementState.scope_ref : undefined;
-            const scopeVersion = scopeRef ? Number(((await this.sql.get("SELECT version FROM records WHERE id=? AND kind='scope' AND engagement_id=?", scopeRef, input.engagement_id)) as {
-                version?: number;
-            } | undefined)?.version ?? -1) : 0;
-            if (scopeVersion < 0)
-                throw new ContractValidationError("validation_error", "WorkItem scope must reference a Scope in the engagement");
-            const scopeRow = scopeRef ? (await this.sql.get("SELECT body FROM records WHERE id=? AND kind='scope' AND engagement_id=?", scopeRef, input.engagement_id)) as { body?: string } | undefined : undefined;
-            const scope = scopeRow?.body ? JSON.parse(scopeRow.body) as Record<string, unknown> : {};
-            const scopeRevisionRef = typeof scope.current_revision_ref === "string" ? scope.current_revision_ref : undefined;
-            const scopePolicyDigest = typeof scope.policy_digest === "string" ? scope.policy_digest : undefined;
-            if (!scopeRef || !scopeRow || !scopeRevisionRef || !scopePolicyDigest)
-                throw new ContractValidationError("conflict", "WorkRun requires a current approved ScopeRevision before claim");
-            if (scopeRevisionRef) {
-                const revisionRow = (await this.sql.get("SELECT engagement_id,body FROM records WHERE id=? AND kind='scope_revision'", scopeRevisionRef)) as { engagement_id?: string; body?: string } | undefined;
-                const revision = revisionRow?.body ? JSON.parse(revisionRow.body) as Record<string, unknown> : undefined;
-                if (!revision || revisionRow?.engagement_id !== input.engagement_id || revision.scope_ref !== scopeRef || revision.policy_digest !== scopePolicyDigest || revision.approval_status !== "approved" || scope.revision_state !== "approved")
-                    throw new ContractValidationError("conflict", "Scope revision pointer is inconsistent");
-                if (!(await this.scopeRevisionIsEffective(input.engagement_id, scopeRevisionRef, scopePolicyDigest!, now.toISOString())))
-                    throw new ContractValidationError("stale_version", "ScopeRevision is outside its effective time window");
-                if (item.scope_revision_ref !== undefined && (item.scope_revision_ref !== scopeRevisionRef || item.policy_digest !== scopePolicyDigest))
-                    throw new ContractValidationError("stale_version", "WorkItem is pinned to a superseded ScopeRevision");
-            } else if (item.scope_revision_ref !== undefined) {
-                throw new ContractValidationError("stale_version", "WorkItem ScopeRevision binding is unavailable");
-            }
-            body.scope_ref = scopeRef;
-            body.scope_version = scopeVersion;
-            if (scopeRevisionRef && scopePolicyDigest) {
-                body.scope_revision_ref = scopeRevisionRef;
-                body.policy_digest = scopePolicyDigest;
+            const ebClaim = await prepareJobClaim(this.sql, input.work_item_id, input.host_id, runId);
+            if (ebClaim) body.eb_manager_epoch = ebClaim.managerEpoch;
+            let scopeRevisionRef: string | undefined;
+            let scopePolicyDigest: string | undefined;
+            if (!ebClaim || ebClaim.job.kind === "solver") {
+                const engagementState = engagement ?? {};
+                const scopeRef = typeof item.scope_ref === "string" ? item.scope_ref : typeof engagementState.scope_ref === "string" ? engagementState.scope_ref : undefined;
+                const scopeVersion = scopeRef ? Number(((await this.sql.get("SELECT version FROM records WHERE id=? AND kind='scope' AND engagement_id=?", scopeRef, input.engagement_id)) as {
+                    version?: number;
+                } | undefined)?.version ?? -1) : 0;
+                if (scopeVersion < 0)
+                    throw new ContractValidationError("validation_error", "WorkItem scope must reference a Scope in the engagement");
+                const scopeRow = scopeRef ? (await this.sql.get("SELECT body FROM records WHERE id=? AND kind='scope' AND engagement_id=?", scopeRef, input.engagement_id)) as { body?: string } | undefined : undefined;
+                const scope = scopeRow?.body ? JSON.parse(scopeRow.body) as Record<string, unknown> : {};
+                scopeRevisionRef = typeof scope.current_revision_ref === "string" ? scope.current_revision_ref : undefined;
+                scopePolicyDigest = typeof scope.policy_digest === "string" ? scope.policy_digest : undefined;
+                if (!scopeRef || !scopeRow || !scopeRevisionRef || !scopePolicyDigest)
+                    throw new ContractValidationError("conflict", "WorkRun requires a current approved ScopeRevision before claim");
+                if (scopeRevisionRef) {
+                    const revisionRow = (await this.sql.get("SELECT engagement_id,body FROM records WHERE id=? AND kind='scope_revision'", scopeRevisionRef)) as { engagement_id?: string; body?: string } | undefined;
+                    const revision = revisionRow?.body ? JSON.parse(revisionRow.body) as Record<string, unknown> : undefined;
+                    if (!revision || revisionRow?.engagement_id !== input.engagement_id || revision.scope_ref !== scopeRef || revision.policy_digest !== scopePolicyDigest || revision.approval_status !== "approved" || scope.revision_state !== "approved")
+                        throw new ContractValidationError("conflict", "Scope revision pointer is inconsistent");
+                    if (!(await this.scopeRevisionIsEffective(input.engagement_id, scopeRevisionRef, scopePolicyDigest!, now.toISOString())))
+                        throw new ContractValidationError("stale_version", "ScopeRevision is outside its effective time window");
+                    if (item.scope_revision_ref !== undefined && (item.scope_revision_ref !== scopeRevisionRef || item.policy_digest !== scopePolicyDigest))
+                        throw new ContractValidationError("stale_version", "WorkItem is pinned to a superseded ScopeRevision");
+                } else if (item.scope_revision_ref !== undefined) {
+                    throw new ContractValidationError("stale_version", "WorkItem ScopeRevision binding is unavailable");
+                }
+                body.scope_ref = scopeRef;
+                body.scope_version = scopeVersion;
+                if (scopeRevisionRef && scopePolicyDigest) {
+                    body.scope_revision_ref = scopeRevisionRef;
+                    body.policy_digest = scopePolicyDigest;
+                }
             }
             const attemptId = uuidv7();
             const attempt = { attempt_id: attemptId, run_id: runId, work_item_id: input.work_item_id, engagement_id: input.engagement_id, status: "claimed", generation, owner, lease_expires_at: expiry, heartbeat_at: now.toISOString(), ...(taskSessionRef ? { task_session_ref: taskSessionRef } : {}) };
@@ -3183,6 +3205,7 @@ export class AuthorityStore {
             (await this.sql.run("UPDATE work_runs SET body=? WHERE run_id=?", json(body), runId));
             (await this.sql.run("INSERT INTO object_refs(id,engagement_id,kind) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET engagement_id=excluded.engagement_id,kind=excluded.kind", runId, input.engagement_id, "work_run"));
             (await this.sql.run("INSERT INTO object_refs(id,engagement_id,kind) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET engagement_id=excluded.engagement_id,kind=excluded.kind", attemptId, input.engagement_id, "attempt"));
+            if (ebClaim) await finishJobClaim(this.sql, ebClaim.job, runId);
             (await this.nextEvent("work_run.claim", { generation, host_id: input.host_id, agent_id: input.agent_id, attempt_id: attemptId, previous_attempt_ref: previousAttemptRef }, runId));
             return body;
         }));
@@ -3196,12 +3219,14 @@ export class AuthorityStore {
             if (!row || row.owner_host !== hostId || Number(row.generation) !== generation || !row.lease_expires_at || row.lease_expires_at <= now.toISOString() || ["completed", "failed", "cancelled", "lost"].includes(String(row.status)))
                 throw new ContractValidationError("stale_version", "work run lease is expired or fenced");
             const runBody = JSON.parse(row.body) as Record<string, unknown>;
-            if (typeof runBody.scope_revision_ref !== "string" || typeof runBody.policy_digest !== "string")
-                throw new ContractValidationError("stale_version", "work run has no ScopeRevision binding");
-            const scopeRow = (await this.sql.get("SELECT version,body FROM records WHERE id=? AND kind='scope' AND engagement_id=?", runBody.scope_ref, row.engagement_id)) as { version?: number; body?: string } | undefined;
-            const scope = scopeRow?.body ? JSON.parse(scopeRow.body) as Record<string, unknown> : {};
-            if (Number(scopeRow?.version) !== Number(runBody.scope_version) || scope.revision_state !== "approved" || scope.current_revision_ref !== runBody.scope_revision_ref || scope.policy_digest !== runBody.policy_digest || !(await this.scopeRevisionIsEffective(row.engagement_id, runBody.scope_revision_ref, runBody.policy_digest, now.toISOString())))
-                throw new ContractValidationError("stale_version", "work run ScopeRevision is stale or outside its effective time window");
+            if (!(await this.ezBuddyProcessingRun(runBody, hostId))) {
+                if (typeof runBody.scope_revision_ref !== "string" || typeof runBody.policy_digest !== "string")
+                    throw new ContractValidationError("stale_version", "work run has no ScopeRevision binding");
+                const scopeRow = (await this.sql.get("SELECT version,body FROM records WHERE id=? AND kind='scope' AND engagement_id=?", runBody.scope_ref, row.engagement_id)) as { version?: number; body?: string } | undefined;
+                const scope = scopeRow?.body ? JSON.parse(scopeRow.body) as Record<string, unknown> : {};
+                if (Number(scopeRow?.version) !== Number(runBody.scope_version) || scope.revision_state !== "approved" || scope.current_revision_ref !== runBody.scope_revision_ref || scope.policy_digest !== runBody.policy_digest || !(await this.scopeRevisionIsEffective(row.engagement_id, runBody.scope_revision_ref, runBody.policy_digest, now.toISOString())))
+                    throw new ContractValidationError("stale_version", "work run ScopeRevision is stale or outside its effective time window");
+            }
             const expiry = new Date(now.getTime() + ttlMs).toISOString();
             const updated = (await this.sql.run("UPDATE work_runs SET lease_expires_at=?,heartbeat_at=?,updated_at=? WHERE run_id=? AND generation=? AND owner_host=? AND lease_expires_at>? AND status NOT IN ('completed','failed','cancelled','lost')", expiry, now.toISOString(), now.toISOString(), runId, generation, hostId, now.toISOString()));
             if (Number(updated.changes) !== 1)
@@ -3244,6 +3269,7 @@ export class AuthorityStore {
                 throw new ContractValidationError("stale_version", "invalid or expired work run lease");
             const checkpointId = uuidv7();
             const runBody = JSON.parse(row.body) as Record<string, unknown>;
+            await this.ezBuddyProcessingRun(runBody, hostId);
             if (typeof runBody.attempt_ref !== "string")
                 throw new ContractValidationError("stale_version", "active Attempt reference is missing");
             const activeAttempt = (await this.sql.get("SELECT * FROM attempts WHERE attempt_id=? AND run_id=? AND generation=?", runBody.attempt_ref, runId, generation)) as any;
@@ -4394,12 +4420,14 @@ export class AuthorityStore {
         }
         if (body.task_session_ref !== input.session_id)
             throw new ContractValidationError("authorization_error", "Artifact does not match the registered WorkRun session");
-        if (typeof body.scope_revision_ref !== "string" || typeof body.policy_digest !== "string")
-            throw new ContractValidationError("stale_version", "Artifact WorkRun has no ScopeRevision binding");
-        const scopeRow = await this.sql.get<{ version: number; body: string }>("SELECT version,body FROM records WHERE id=? AND kind='scope' AND engagement_id=?", body.scope_ref, input.engagement_id);
-        const scope = scopeRow ? JSON.parse(scopeRow.body) as Record<string, unknown> : {};
-        if (!scopeRow || Number(scopeRow.version) !== Number(body.scope_version) || scope.revision_state !== "approved" || scope.current_revision_ref !== body.scope_revision_ref || scope.policy_digest !== body.policy_digest || !(await this.scopeRevisionIsEffective(input.engagement_id, body.scope_revision_ref, body.policy_digest, await this.sql.now())))
-            throw new ContractValidationError("stale_version", "Artifact WorkRun ScopeRevision is stale or ineffective");
+        if (!(await this.ezBuddyProcessingRun(body, input.principal))) {
+            if (typeof body.scope_revision_ref !== "string" || typeof body.policy_digest !== "string")
+                throw new ContractValidationError("stale_version", "Artifact WorkRun has no ScopeRevision binding");
+            const scopeRow = await this.sql.get<{ version: number; body: string }>("SELECT version,body FROM records WHERE id=? AND kind='scope' AND engagement_id=?", body.scope_ref, input.engagement_id);
+            const scope = scopeRow ? JSON.parse(scopeRow.body) as Record<string, unknown> : {};
+            if (!scopeRow || Number(scopeRow.version) !== Number(body.scope_version) || scope.revision_state !== "approved" || scope.current_revision_ref !== body.scope_revision_ref || scope.policy_digest !== body.policy_digest || !(await this.scopeRevisionIsEffective(input.engagement_id, body.scope_revision_ref, body.policy_digest, await this.sql.now())))
+                throw new ContractValidationError("stale_version", "Artifact WorkRun ScopeRevision is stale or ineffective");
+        }
         if (row.owner_host !== input.principal || Number(row.generation) !== input.generation || !row.lease_expires_at || row.lease_expires_at <= (await this.sql.now()) || !["claimed", "running", "checkpointed", "blocked"].includes(String(row.status)))
             throw new ContractValidationError("stale_version", "Artifact write is fenced by an expired or stale WorkRun");
         if (body.attempt_ref !== input.attempt_id)
@@ -4447,7 +4475,8 @@ export class AuthorityStore {
             if (!workTransitions[priorStatus]?.includes(status))
                 throw new ContractValidationError("conflict", `illegal work run transition: ${priorStatus} -> ${status}`);
             const body = JSON.parse(row.body) as Record<string, unknown>;
-            if (["running", "checkpointed", "completed"].includes(status)) {
+            const processing = await this.ezBuddyProcessingRun(body, hostId, status === "failed" || status === "cancelled");
+            if (!processing && ["running", "checkpointed", "completed"].includes(status)) {
                 const itemRow = (await this.sql.get("SELECT body FROM records WHERE id=? AND kind='work_item'", row.work_item_id)) as { body?: string } | undefined;
                 const item = itemRow?.body ? JSON.parse(itemRow.body) as Record<string, unknown> : {};
                 const engagementRow = (await this.sql.get("SELECT body FROM records WHERE id=? AND kind='engagement'", row.engagement_id)) as { body?: string } | undefined;
@@ -4627,6 +4656,7 @@ export class AuthorityStore {
             if (!attempt?.attempt_id || attempt.owner_host !== run.owner_host || attempt.owner_agent !== run.owner_agent || attempt.lease_expires_at !== run.lease_expires_at || ["completed", "failed", "cancelled", "lost"].includes(String(attempt.status)))
                 throw new ContractValidationError("conflict", "ActionIntent requires the active Attempt");
             const runBody = run.body ? JSON.parse(run.body) as Record<string, unknown> : {};
+            if (await this.ezBuddyProcessingRun(runBody, String(run.owner_host))) throw new ContractValidationError("authorization_error", "行政处理授权不允许目标动作");
             if ((input.scope_revision_ref !== undefined && input.scope_revision_ref !== runBody.scope_revision_ref) || (input.policy_digest !== undefined && input.policy_digest !== runBody.policy_digest))
                 throw new ContractValidationError("stale_version", "Action binding differs from the active WorkRun ScopeRevision");
             if (typeof runBody.scope_revision_ref === "string" && typeof runBody.policy_digest === "string") {

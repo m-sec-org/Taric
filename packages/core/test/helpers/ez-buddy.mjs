@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac, createHash } from "node:crypto";
-import { AuthorityStore, createCoreService, createPrincipal } from "../../dist/index.js";
+import { AuthorityStore, createCoreService, createPrincipal, uuidv7 } from "../../dist/index.js";
 
 export const approvedBuildDigest = "sha256:dcc87e5dbd822de845876e7f096548e2aecd538a971c881af172b64cad7cca28";
 const receiptKey = Buffer.from("测试监管密钥仅用于受控夹具三十二字节");
@@ -45,3 +45,72 @@ export async function withEbAuthority(callback, configOverrides = {}) {
   try { return await callback(f); }
   finally { for (const service of services.reverse()) await service.close(); await rm(directory, { recursive: true, force: true }); }
 }
+
+export async function readyEbAuthority(f) {
+  const current = await f.driver.get("SELECT * FROM eb_engagement_control WHERE engagement_id=?", f.engagementId);
+  if (current?.launch_gate === "open") return { revision: current.revision, managerEpoch: current.manager_epoch };
+  const activated = await f.dispatch("eb.authority.activate", f.host, f.activation());
+  const context = { engagementId: f.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
+  return f.dispatch("eb.authority.ready", f.host, { ...context, requestId: "盘点一", reconciliationReceipt: signedReceipt(context) });
+}
+export const ebDigest = (value) => `sha256:${createHash("sha256").update(canonical(value)).digest("hex")}`;
+export async function enqueueEbJob(f, kind, input) {
+  await readyEbAuthority(f);
+  const { processingAuthorizationRef } = await f.dispatch("eb.processing.authorize", f.operator, {
+    engagementId: f.engagementId, requestId: uuidv7(), roles: ["reviewer"], sourceRefs: [],
+    expiresAt: new Date(Date.now() + 3600000).toISOString(), budget: { tokens: 1000 }, policyDigest: ebDigest({ policy: "固定处理" }),
+  });
+  return f.dispatch("eb.job.enqueue", f.host, { engagementId: f.engagementId, requestId: uuidv7(), kind, input, inputDigest: ebDigest(input), processingAuthorizationRef, budget: { tokens: 1000 } });
+}
+export async function uploadEbArtifact(f, sessionId, text, principal = f.host, extra = {}) {
+  const bytes = Buffer.from(text);
+  const contentHash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  const { category, history_content_class, ...fence } = extra;
+  const common = { engagement_id: f.engagementId, session_id: sessionId, ...fence };
+  const begun = await f.dispatch("artifact.store.begin", principal, { ...common, ...(category ? { category } : {}), ...(history_content_class ? { history_content_class } : {}), payload_kind: "text", media_type: "text/plain", expected_bytes: bytes.length, expected_hash: contentHash });
+  await f.dispatch("artifact.store.append", principal, { ...common, upload_id: begun.upload_id, ordinal: 0, data: bytes.toString("base64"), chunk_hash: contentHash });
+  return f.dispatch("artifact.store.commit", principal, { ...common, upload_id: begun.upload_id, total_bytes: bytes.length, chunk_count: 1, content_hash: contentHash });
+}
+export async function createEbScope(f) {
+  await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: "授权正文", root: join(f.contentRoot, "授权正文"), mode: "host-session" });
+  const roe = await uploadEbArtifact(f, "授权正文", "仅允许测试回环目标的正式授权正文");
+  const engagement = await f.store.get(f.engagementId);
+  const scope = await f.store.get(engagement.scope_ref);
+  const approved = await f.dispatch("scope.revise", f.operator, {
+    engagement_id: f.engagementId, scope_id: scope.id, expected_version: scope.version,
+    policy: { allowed_targets: ["127.0.0.1"], excluded_targets: [], protocols: ["http"], ports: [{ from: 80, to: 80 }], methods: ["GET"], dns: { require_pinned_addresses: true, reject_private_addresses: false, max_addresses: 1 }, redirects: { max_hops: 0, same_scope_only: true }, valid_from: new Date(Date.now()-60000).toISOString(), valid_until: new Date(Date.now()+3600000).toISOString() },
+    roe_artifact_ref: roe.content_ref, roe_artifact_version: roe.version, idempotency_key: uuidv7(),
+  });
+  return { ...approved, roe };
+}
+export async function createEbAssignment(f, patch = {}) {
+  const control = await readyEbAuthority(f);
+  const { revision, roe } = await createEbScope(f);
+  const resource = await f.store.createRecord({ engagement_id: f.engagementId, kind: "resource", asset_type: "endpoint", identity: { origin: "http://127.0.0.1", path: "/" }, revision: 1 }, "L2");
+  const dimension = { resource_ref: resource.id, test_category: "授权检查", conditions: [] };
+  const manifest = await f.dispatch("coverage.manifest.commit", f.operator, { engagement_id: f.engagementId, scope_revision_ref: revision.id, policy_digest: revision.policy_digest, expected_cells: [dimension], idempotency_key: uuidv7() });
+  const cell = await f.dispatch("coverage.record", f.host, { engagement_id: f.engagementId, ...dimension, scope_revision_ref: revision.id, policy_digest: revision.policy_digest, status: "not_tested", limitations: [], expected_version: 0, idempotency_key: uuidv7() });
+  const request = { engagementId: f.engagementId, requestId: uuidv7(), expectedRevision: control.revision, taskManifest: { title: "回环任务", objective: "验证授权范围", acceptanceCriteria: ["只访问回环目标"], coverageManifestRef: manifest.id, coverageCellRefs: [cell.id], sourceRefs: [roe.content_ref] }, scopeRevision: revision.id, deadlineAt: new Date(Date.now()+600000).toISOString(), budget: { tokens: 1000 }, ...patch };
+  const assignment = await f.dispatch("eb.assignment.create", f.host, request);
+  return { ...assignment, request, scopeRevision: revision, source: roe, cell };
+}
+
+const contractExecution = () => {
+  const workItemId = uuidv7();
+  return { jobId: uuidv7(), workItemId, fence: { workItemId, runId: uuidv7(), attemptId: uuidv7(), generation: 1, owner: "主机一", managerEpoch: 1 }, input: { reportId: "报告一" } };
+};
+export const ebJobContractFixtures = {
+  ebProcessingAuthorizeRequest: () => ({ engagementId: uuidv7(), requestId: "授权一", roles: ["reviewer"], sourceRefs: ["正文@v1"], expiresAt: "2026-11-07T00:00:00.000Z", budget: { tokens: 1000 }, policyDigest: `sha256:${"a".repeat(64)}` }),
+  ebProcessingAuthorizeResult: () => ({ processingAuthorizationRef: uuidv7() }),
+  ebJobInput: () => ({ kind: "review", engagementId: uuidv7(), input: { reportId: "报告一" }, inputDigest: `sha256:${"a".repeat(64)}`, processingAuthorizationRef: uuidv7(), budget: { tokens: 1000 } }),
+  ebJobEnqueueRequest: () => ({ ...ebJobContractFixtures.ebJobInput(), requestId: "任务一" }),
+  ebJobRef: () => ({ jobId: uuidv7(), workItemId: uuidv7() }),
+  ebJobClaimRequest: () => ({ engagementId: uuidv7(), jobId: uuidv7() }),
+  ebJobCommitRequest: () => ({ engagementId: uuidv7(), requestId: "提交一", execution: contractExecution(), result: { summary: "完成" } }),
+  ebJobQueryRequest: () => ({ engagementId: uuidv7(), jobId: uuidv7() }),
+  ebJobQueryResult: () => ({ jobId: uuidv7(), workItemId: uuidv7(), status: "completed", resultRef: uuidv7(), resultDigest: `sha256:${"a".repeat(64)}`, result: { summary: "完成" } }),
+  ebTaskManifest: () => ({ title: "任务一", objective: "固定目标", acceptanceCriteria: ["完成验证"], coverageManifestRef: uuidv7(), coverageCellRefs: [uuidv7()], sourceRefs: ["正文@v1"] }),
+  ebAssignmentCreateRequest: () => ({ engagementId: uuidv7(), requestId: "分派一", expectedRevision: 2, taskManifest: ebJobContractFixtures.ebTaskManifest(), scopeRevision: uuidv7(), deadlineAt: "2026-11-07T00:00:00.000Z", budget: { tokens: 1000 } }),
+  ebAssignmentCreateResult: () => ({ assignmentId: uuidv7(), jobId: uuidv7(), workItemId: uuidv7(), revision: 3 }),
+  ebProcessingReadRequest: () => ({ engagementId: uuidv7(), execution: contractExecution(), sourceRef: "正文@v1", offset: 0, length: 16384 }),
+};

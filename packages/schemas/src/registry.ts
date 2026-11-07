@@ -80,6 +80,13 @@ const COMMON_WRITE_ERRORS: ApiErrorCode[] = [
 
 /** 本期受支持的 Phase 1 操作目录。顺序即文档中的稳定顺序。 */
 export const operationContracts: OperationContract[] = [
+  { operation: "eb.processing.authorize", roles: ["operator"], request: "ebProcessingAuthorizeRequest", response: "ebProcessingAuthorizeResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.processing.read", roles: ["host"], request: "ebProcessingReadRequest", response: "apiSuccess", errors: [...COMMON_WRITE_ERRORS, "invalid_input", "unavailable_host"], idempotent: false, mutates_authority: false, engagement_scoped: true },
+  { operation: "eb.assignment.create", roles: ["host"], request: "ebAssignmentCreateRequest", response: "ebAssignmentCreateResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.job.enqueue", roles: ["host"], request: "ebJobEnqueueRequest", response: "ebJobRef", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.job.claim", roles: ["host"], request: "ebJobClaimRequest", response: "ebJobExecution", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: false, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.job.commit", roles: ["host"], request: "ebJobCommitRequest", response: "apiSuccess", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.job.query", roles: ["host"], request: "ebJobQueryRequest", response: "ebJobQueryResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.authority.activate", roles: ["host"], request: "ebAuthorityActivateRequest", response: "ebAuthorityResult", errors: [...COMMON_WRITE_ERRORS, "unapproved_build"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.authority.ready", roles: ["host"], request: "ebAuthorityReadyRequest", response: "ebAuthorityResult", errors: [...COMMON_WRITE_ERRORS, "unapproved_build", "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "engagement.init", roles: ["operator"], request: "engagementInitRequest", response: "apiSuccess", errors: COMMON_WRITE_ERRORS, idempotent: false, mutates_authority: true, engagement_scoped: false },

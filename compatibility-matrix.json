@@ -2,16 +2,24 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:a4206c0c1d0d2a3f4d835022bee1c18bcb402ccc290924daff25f46c6769f18f",
+      "implementation_digest": "sha256:d34e8ce10c4893ded6ea86342bd4e7c6847623691b99f66018b76f823eaf3d81",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/1",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
+        "eb.processing.authorize",
+        "eb.processing.read",
+        "eb.assignment.create",
+        "eb.job.enqueue",
+        "eb.job.claim",
+        "eb.job.commit",
+        "eb.job.query",
         "eb.authority.activate",
         "eb.authority.ready"
       ],
       "evidence": [
-        "packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts"
+        "packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts",
+        "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts"
       ],
       "certification_scope": "仅已执行本扩展场景的后端；上游宿主认证不包含此扩展"
     }
@@ -59,6 +67,154 @@
     }
   ],
   "operations": [
+    {
+      "operation": "eb.processing.authorize",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebProcessingAuthorizeRequest",
+      "response_schema": "ebProcessingAuthorizeResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.processing.read",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebProcessingReadRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input",
+        "unavailable_host"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.assignment.create",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebAssignmentCreateRequest",
+      "response_schema": "ebAssignmentCreateResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.job.enqueue",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebJobEnqueueRequest",
+      "response_schema": "ebJobRef",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.job.claim",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebJobClaimRequest",
+      "response_schema": "ebJobExecution",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": false,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.job.commit",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebJobCommitRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.job.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebJobQueryRequest",
+      "response_schema": "ebJobQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
     {
       "operation": "eb.authority.activate",
       "roles": [

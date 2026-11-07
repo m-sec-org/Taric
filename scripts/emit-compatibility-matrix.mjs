@@ -51,7 +51,7 @@ for (const contract of operationContracts) {
 }
 
 const matrix = {
-  extensions: [{ version: EZ_BUDDY_LIFECYCLE_VERSION, implementation_digest: runtimeImplementationDigest(), sql_schema_version: AUTHORITY_SQL_SCHEMA_VERSION, runtime_conformance_version: EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, runtime_scenario: EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, operations: operationContracts.filter(({ operation }) => operation.startsWith("eb.")).map(({ operation }) => operation), evidence: ["packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts"], certification_scope: "仅已执行本扩展场景的后端；上游宿主认证不包含此扩展" }],
+  extensions: [{ version: EZ_BUDDY_LIFECYCLE_VERSION, implementation_digest: runtimeImplementationDigest(), sql_schema_version: AUTHORITY_SQL_SCHEMA_VERSION, runtime_conformance_version: EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, runtime_scenario: EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, operations: operationContracts.filter(({ operation }) => operation.startsWith("eb.")).map(({ operation }) => operation), evidence: ["packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts"], certification_scope: "仅已执行本扩展场景的后端；上游宿主认证不包含此扩展" }],
   schema_version: SCHEMA_VERSION,
   core_version: corePackage.version,
   api_contract_version: API_CONTRACT_VERSION,

@@ -1,3 +1,6 @@
+import { authorizeProcessing } from "./ez-buddy/processing-authorization.js";
+import { enqueueJob, claimJob, commitJob, queryJob, createAssignment, authorizeProcessingRead } from "./ez-buddy/jobs.js";
+import type { EbProcessingAuthorizeRequest, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbProcessingReadRequest, EbJobExecution } from "@taric/schemas";
 import { activateAuthority, readyAuthority, trustedEzBuddyConfiguration } from "./ez-buddy/activation.js";
 import type { EzBuddyConfiguration } from "./ez-buddy/types.js";
 import type { EbPrincipal, EbAuthorityActivateRequest, EbAuthorityReadyRequest } from "@taric/schemas";
@@ -439,6 +442,24 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
     await store.ready;
     const artifactStore = new ArtifactContentStore(contentRoot, store);
     await artifactStore.initialize();
+    /** 行政会话只允许读取明确批准的精确来源；旧会话仍保留绑定，不能退回基础权限。 */
+    async function readWithProcessingAuthorization<T>(principal: Principal, engagementId: string, sourceRef: string | undefined, read: () => Promise<T>): Promise<T> {
+        const session = verifiedTransportSessions.get(principal);
+        if (!session || principal.role !== "host") return read();
+        const binding = (await store.artifactSessions({ engagement_id: engagementId, session_id: session }))[0];
+        if (binding?.mode !== "run-bound") return read();
+        const actor: EbPrincipal = { role: "host", id: principal.id, engagementId };
+        return store.withEzBuddyTransaction(actor, "eb.processing.read", async (tx) => {
+            const job = await tx.sql.get<{ job_id: string; work_item_id: string; input_body: string }>("SELECT j.job_id,j.work_item_id,j.input_body FROM eb_jobs j JOIN eb_processing_bindings b ON b.job_id=j.job_id JOIN work_runs w ON w.work_item_id=j.work_item_id WHERE w.run_id=?", binding.work_run_id);
+            if (job) {
+                if (!sourceRef) throw new ContractValidationError("authorization_error", "行政处理必须逐个读取明确批准的来源");
+                const run = await store.getWorkRun(String(binding.work_run_id));
+                const execution: EbJobExecution = { jobId: job.job_id, workItemId: job.work_item_id, input: JSON.parse(job.input_body), fence: { workItemId: job.work_item_id, runId: String(binding.work_run_id), attemptId: String(binding.attempt_id), generation: Number(binding.generation), owner: principal.id, managerEpoch: Number(run?.eb_manager_epoch) } };
+                await authorizeProcessingRead(tx, actor, execution, sourceRef);
+            }
+            return read();
+        });
+    }
     const qualityReleaseActivation = loadPinnedQualityReleaseActivation(process.env.TARIC_QUALITY_RELEASE_REPORT, process.env.TARIC_QUALITY_RELEASE_REPORT_SHA256);
     const api = {
         async init(engagement: {
@@ -730,7 +751,10 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             const sessionError = checkArtifactTransportSession(principal, input.session_id);
             if (sessionError)
                 return sessionError;
-            return (await safe(async () => ({ ok: true as const, data: (await artifactStore.readBounded({ ...input, principal_id: principal.id })) })));
+            return safe(async () => {
+                const data = await readWithProcessingAuthorization(principal, input.engagement_id, input.content_ref, () => artifactStore.readBounded({ ...input, principal_id: principal.id }));
+                return { ok: true as const, data };
+            });
         },
         async artifactContentList(principal: Principal, input: {
             engagement_id: string;
@@ -756,7 +780,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             const sessionError = checkArtifactTransportSession(principal, input.session_id);
             if (sessionError)
                 return sessionError;
-            return (await safe(async () => ({ ok: true as const, data: (await artifactStore.list({ ...input, principal_id: principal.id })) })));
+            return (await safe(async () => ({ ok: true as const, data: (await (input.include_content ? readWithProcessingAuthorization(principal, input.engagement_id, undefined, () => artifactStore.list({ ...input, principal_id: principal.id })) : artifactStore.list({ ...input, principal_id: principal.id }))) })));
         },
         async artifactSessionOutput(principal: Principal, input: {
             engagement_id: string;
@@ -780,7 +804,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             const sessionError = checkArtifactTransportSession(principal, input.session_id);
             if (sessionError)
                 return sessionError;
-            return (await safe(async () => ({ ok: true as const, data: (await artifactStore.output({ ...input, principal_id: principal.id })) })));
+            return (await safe(async () => ({ ok: true as const, data: (await (input.include_content ? readWithProcessingAuthorization(principal, input.engagement_id, undefined, () => artifactStore.output({ ...input, principal_id: principal.id })) : artifactStore.output({ ...input, principal_id: principal.id }))) })));
         },
         async historyQuery(principal: Principal, input: { engagement_id: string; session_id: string; work_run_id?: string; attempt_id?: string; kind?: "checkpoint" | "action" | "result" | "error"; cursor?: string; page_size?: number }) {
             const access = authorize(principal, "history.query", input.engagement_id); if (!access.ok) return access;
@@ -1804,6 +1828,18 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => {
                     if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
                     if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);
+                    if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);
+                    if (operation === "eb.assignment.create") return createAssignment(tx, actor, request as unknown as EbAssignmentCreateRequest);
+                    if (operation === "eb.job.enqueue") return enqueueJob(tx, actor, request as unknown as EbJobEnqueueRequest);
+                    if (operation === "eb.job.claim") return claimJob(tx, actor, String(request.jobId));
+                    if (operation === "eb.job.commit") return commitJob(tx, actor, request as unknown as EbJobCommitRequest);
+                    if (operation === "eb.job.query") return queryJob(tx, actor, String(request.jobId));
+                    if (operation === "eb.processing.read") {
+                        const input = request as unknown as EbProcessingReadRequest;
+                        const source = await authorizeProcessingRead(tx, actor, input.execution, input.sourceRef);
+                        const page = await artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: String(source.session_id), content_ref: input.sourceRef, offset: input.offset, length: input.length, max_response_bytes: 16 * 1024, principal_id: actor.id });
+                        return { ...page, ...(page.next_cursor ? { nextOffset: Number(page.byte_offset) + Number(page.byte_length) } : {}) };
+                    }
                     throw new ContractValidationError("unsupported_capability", "生命周期操作未启用");
                 }) }));
             }
@@ -1942,7 +1978,8 @@ async function hostTransportAttribution(store: AuthorityStore, principal: Princi
     return { attempt_id: typeof run.attempt_ref === "string" ? run.attempt_ref : undefined, session_id: sessionId };
 }
 function capabilityForOperation(operation: string): PrincipalCapability | undefined {
-    if (operation.startsWith("eb.authority.")) return "work";
+    if (operation === "eb.processing.authorize") return "operator";
+    if (operation.startsWith("eb.")) return "work";
     if (operation === "admission.promote_l2")
         return "writer";
     if (["context.build", "context.query", "query", "resource.query", "evidence.query", "proposal.list", "review.pack", "control.list", "host.state", "engagement.status", "work.query", "coverage.gate", "coverage.query", "coverage.snapshot", "scope.query", "action.audit.query"].includes(operation))
