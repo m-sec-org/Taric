@@ -29,7 +29,7 @@ export interface DockerContainer {
 export interface DockerClient {
   createContainer(options: DockerCreateOptions): Promise<DockerContainer>;
   getContainer(id: string): DockerContainer;
-  listContainers(filters: Record<string, string>): Promise<DockerContainerInfo[]>;
+  listContainers(filters: Record<string, string>, options?: { all?: boolean }): Promise<DockerContainerInfo[]>;
 }
 
 export interface RuntimeIdentityStore {
@@ -70,7 +70,7 @@ export class DockerRuntime {
   constructor(private readonly options: DockerRuntimeOptions) {}
 
   async findByEffect(effectId: string, expected?: { runId: string; incarnation: string }): Promise<RuntimeIdentity[]> {
-    const infos = await this.options.client.listContainers({ "label:ez-buddy.launch-effect": effectId });
+    const infos = await this.options.client.listContainers({ "label:ez-buddy.launch-effect": effectId }, { all: true });
     const identities: RuntimeIdentity[] = [];
     for (const info of infos) {
       const labels = info.Config?.Labels;
@@ -130,7 +130,7 @@ export class DockerRuntime {
   async observe(identity: RuntimeIdentity): Promise<PhysicalObservation> {
     if (identity.state !== "bound") return { identity, outcome: "unknown", treeExited: false, channelsClosed: false, ownedJobsReconciled: false, ownedActionIds: [], unresolvedActionIds: [], inventoryDigest: null };
     const record = await this.options.store.readByContainer(identity.containerId);
-    if (!record || record.identity.state !== "bound" || record.identity.containerId !== identity.containerId) return unknown(identity);
+    if (!record || record.identity.state !== "bound" || !sameBoundIdentity(record.identity, identity)) return unknown(identity);
     try {
       const info = await this.options.client.getContainer(identity.containerId).inspect();
       const keyParts = record.key.split("/");
@@ -175,4 +175,8 @@ export class DockerRuntime {
 export function createDockerRuntime(options: DockerRuntimeOptions): DockerRuntime { return new DockerRuntime(options); }
 
 function unknown(identity: RuntimeIdentity): PhysicalObservation { return { identity, outcome: "unknown", treeExited: false, channelsClosed: false, ownedJobsReconciled: false, ownedActionIds: [], unresolvedActionIds: [], inventoryDigest: null }; }
+
+function sameBoundIdentity(a: Extract<RuntimeIdentity, { state: "bound" }>, b: Extract<RuntimeIdentity, { state: "bound" }>): boolean {
+  return a.hostId === b.hostId && a.bootId === b.bootId && a.supervisorIncarnation === b.supervisorIncarnation && a.workerId === b.workerId && a.containerId === b.containerId && a.processStartIdentity === b.processStartIdentity;
+}
 

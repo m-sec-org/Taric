@@ -40,7 +40,7 @@ class FakeClient implements DockerClient {
     if (!container) throw new Error("容器不存在");
     return container;
   }
-  async listContainers(filters: Record<string, string>): Promise<DockerContainerInfo[]> {
+  async listContainers(filters: Record<string, string>, _options?: { all?: boolean }): Promise<DockerContainerInfo[]> {
     const effect = filters["label:ez-buddy.launch-effect"];
     return [...this.containers.values()].map((item) => item.current).filter((item) => item.Config?.Labels?.["ez-buddy.launch-effect"] === effect);
   }
