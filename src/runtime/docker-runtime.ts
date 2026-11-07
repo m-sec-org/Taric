@@ -179,4 +179,3 @@ function unknown(identity: RuntimeIdentity): PhysicalObservation { return { iden
 function sameBoundIdentity(a: Extract<RuntimeIdentity, { state: "bound" }>, b: Extract<RuntimeIdentity, { state: "bound" }>): boolean {
   return a.hostId === b.hostId && a.bootId === b.bootId && a.supervisorIncarnation === b.supervisorIncarnation && a.workerId === b.workerId && a.containerId === b.containerId && a.processStartIdentity === b.processStartIdentity;
 }
-

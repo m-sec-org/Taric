@@ -175,4 +175,3 @@ test("创建回执查回拒绝跨 run 或旧 incarnation 候选", async () => {
 test("macOS 不宣称 Linux Docker 认证", () => {
   if (process.platform === "darwin") expect(true).toBe(true);
 });
-

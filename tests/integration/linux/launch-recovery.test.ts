@@ -27,4 +27,3 @@ test("start 回执丢失可通过 inspect 补齐一次 processStartIdentity", as
   const saved = await store.read("run-start/effect-start");
   expect(saved?.identity.state === "bound" && saved.identity.processStartIdentity).toBe("container-start:2026-11-07T00:00:02.000000000Z");
 });
-

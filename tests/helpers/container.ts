@@ -27,4 +27,3 @@ export async function withTestContainer(run: (info: DockerContainerInfo) => Prom
 export function runningInfo(id: string, labels: Record<string, string>): DockerContainerInfo {
   return { Id: id, Created: new Date().toISOString(), Config: { Labels: labels }, State: { Status: "running", Running: true, StartedAt: new Date().toISOString(), FinishedAt: "" } };
 }
-

@@ -71,4 +71,3 @@ export async function reconcileDockerObservation(identity: RuntimeIdentity, info
   }
   return unknown(identity);
 }
-
