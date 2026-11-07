@@ -17,3 +17,34 @@ test("同 run 异 hash 不能改写已锁定的 final", () => {
   gate.close("执行一", HASH_A);
   expect(() => gate.close("执行一", HASH_B)).toThrow("同一 run 的终态摘要冲突");
 });
+
+test("关门后的既有 permit 仍可进入发送屏障并保留 receipt", async () => {
+  const gate = createAdmissionGate();
+  const permit = gate.grant("执行二");
+  gate.close("执行二", HASH_A);
+  let sent = 0;
+  const result = await gate.dispatch!(permit, async () => { sent += 1; return { receiptId: "回执一" }; });
+  const duplicate = await gate.dispatch!(permit, async () => { sent += 1; return { receiptId: "不应重复" }; });
+  expect(sent).toBe(1);
+  expect(result).toMatchObject({ status: "receipt", receipt: { receiptId: "回执一" } });
+  expect(duplicate).toEqual(result);
+});
+
+test("发送字节失败登记 unknown，伪造新 permit 仍被拒绝", async () => {
+  const gate = createAdmissionGate();
+  const permit = gate.grant("执行三");
+  gate.close("执行三", HASH_A);
+  const result = await gate.dispatch!(permit, async () => { throw new Error("连接在发送后断开"); });
+  expect(result.status).toBe("unknown");
+  expect(() => gate.grant("执行三")).toThrow("执行准入已关闭");
+  await expect(gate.dispatch!({ runId: "执行三", gateRevision: 0, admittedAt: permit.admittedAt }, async () => undefined)).rejects.toThrow("发送许可无效");
+});
+
+test("被忽略的 abort 只登记 unknown，不清空关闭门", async () => {
+  const gate = createAdmissionGate();
+  const permit = gate.grant("执行四");
+  gate.close("执行四", HASH_A);
+  const result = await gate.dispatch!(permit, async () => { throw Object.assign(new Error("已忽略"), { name: "AbortError" }); });
+  expect(result.status).toBe("unknown");
+  expect(gate.isClosed("执行四")).toBe(true);
+});

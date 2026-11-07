@@ -21,7 +21,7 @@ export type PhysicalObservation = {
   inventoryDigest: string | null;
 };
 
-export type GateClosure = { runId: string; gateRevision: number; closedAt: string };
+export type GateClosure = { runId: string; gateRevision: number; payloadHash: string; closedAt: string };
 
 export type SupervisorClient = {
   closeGate(runId: string, payloadHash: string): GateClosure;

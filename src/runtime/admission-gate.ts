@@ -6,14 +6,24 @@ export type DispatchPermit = {
   admittedAt: number;
 };
 
-export type AdmissionClosure = RuntimeGateClosure & { payloadHash: string };
+export type AdmissionClosure = RuntimeGateClosure;
 export type GateClosure = AdmissionClosure;
+
+export type DispatchOutcome = {
+  runId: string;
+  permit: DispatchPermit;
+  status: "receipt" | "unknown";
+  receipt?: unknown;
+  error?: unknown;
+};
 
 export type AdmissionGate = {
   grant(runId: string): DispatchPermit;
   close(runId: string, payloadHash: string): AdmissionClosure;
   isClosed(runId: string): boolean;
   closure(runId: string): AdmissionClosure | undefined;
+  dispatch(permit: DispatchPermit, action: () => unknown | Promise<unknown>): Promise<DispatchOutcome>;
+  consume(permit: DispatchPermit, action: () => unknown | Promise<unknown>): Promise<DispatchOutcome>;
 };
 
 export type AdmissionGateOptions = {
@@ -31,6 +41,8 @@ export function createAdmissionGate(options: AdmissionGateOptions = {}): Admissi
   const clock = options.clock ?? monotonicMilliseconds;
   const wallClock = options.wallClock ?? (() => new Date().toISOString());
   const states = new Map<string, { gateRevision: number; closure?: AdmissionClosure }>();
+  const permits = new Map<string, Set<DispatchPermit>>();
+  const outcomes = new WeakMap<object, DispatchOutcome>();
 
   function requireRun(runId: string): void {
     if (typeof runId !== "string" || runId.length === 0) throw new Error("执行 runId 必须是非空字符串");
@@ -43,7 +55,11 @@ export function createAdmissionGate(options: AdmissionGateOptions = {}): Admissi
       if (state?.closure) throw new Error("执行准入已关闭");
       const gateRevision = state?.gateRevision ?? 0;
       if (!state) states.set(runId, { gateRevision });
-      return Object.freeze({ runId, gateRevision, admittedAt: clock() });
+      const permit = Object.freeze({ runId, gateRevision, admittedAt: clock() });
+      const issued = permits.get(runId) ?? new Set<DispatchPermit>();
+      issued.add(permit);
+      permits.set(runId, issued);
+      return permit;
     },
 
     close(runId, payloadHash) {
@@ -71,5 +87,25 @@ export function createAdmissionGate(options: AdmissionGateOptions = {}): Admissi
     closure(runId) {
       return states.get(runId)?.closure;
     },
+
+    async dispatch(permit, action) {
+      if (!permit || typeof permit !== "object" || !permits.get(permit.runId)?.has(permit)) throw new Error("发送许可无效");
+      const previous = outcomes.get(permit);
+      if (previous) return previous;
+      const state = states.get(permit.runId);
+      if (!state || permit.gateRevision !== (state.closure ? state.closure.gateRevision - 1 : state.gateRevision)) throw new Error("发送许可版本无效");
+      try {
+        const receipt = await action();
+        const outcome = { runId: permit.runId, permit, status: "receipt" as const, receipt };
+        outcomes.set(permit, outcome);
+        return outcome;
+      } catch (error) {
+        const outcome = { runId: permit.runId, permit, status: "unknown" as const, error };
+        outcomes.set(permit, outcome);
+        return outcome;
+      }
+    },
+
+    consume(permit, action) { return this.dispatch(permit, action); },
   };
 }

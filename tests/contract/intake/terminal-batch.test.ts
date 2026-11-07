@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { createAdmissionGate } from "../../../src/runtime/admission-gate.js";
 import { createTerminalIntake, isAuthorityUnavailable, validateFinalBatch } from "../../../src/runtime/terminal-intake.js";
+import { createStopCoordinator } from "../../../src/runtime/stop-coordinator.js";
 import { digest, type DeliveryEnvelope } from "../../../src/runtime/spool.js";
+import { FakeClock } from "../../helpers/clock.js";
 
 const body = {
   engagementId: "018f2a9e-5c3b-7abc-8def-0123456789ab",
@@ -17,8 +19,14 @@ const body = {
   historyWatermark: { sessionId: "历史一", branchId: "main" as const, throughSequence: 0 },
 };
 
-function envelope(): DeliveryEnvelope {
-  return { id: "交付一", runId: "执行一", payloadHash: digest(body), body, supervisorIncarnation: "监管一", createdAt: "2026-11-07T00:00:00Z" };
+function envelope(overrides: Partial<DeliveryEnvelope> = {}): DeliveryEnvelope {
+  return { id: "交付一", runId: "执行一", payloadHash: digest(body), body, supervisorIncarnation: "监管一", createdAt: "2026-11-07T00:00:00Z", ...overrides };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
 }
 
 test("final 与工具混合时整批拒绝", () => {
@@ -29,7 +37,17 @@ test("final 与工具混合时整批拒绝", () => {
 });
 
 test("普通工具批次不触发终态", () => {
-  expect(validateFinalBatch([{ name: "record_assignment_progress", arguments: {} }])).toBe("normal");
+  expect(validateFinalBatch([{ name: "record_assignment_progress", arguments: { progress: "一" } }])).toBe("normal");
+});
+
+test("工具批次严格拒绝空值、缺参数和未知字段", () => {
+  expect(() => validateFinalBatch(null as never)).toThrow("工具批次");
+  expect(() => validateFinalBatch([null] as never)).toThrow("工具调用");
+  expect(() => validateFinalBatch([{ name: "submit_assignment_final" }] as never)).toThrow("arguments");
+  expect(() => validateFinalBatch([{ name: "submit_assignment_final", arguments: null }] as never)).toThrow("arguments");
+  expect(() => validateFinalBatch([{ name: "submit_assignment_final", arguments: {} }])).toThrow("arguments");
+  expect(() => validateFinalBatch([{ name: "submit_assignment_final", arguments: { report: "一" }, extra: true } as never])).toThrow("未知字段");
+  expect(() => validateFinalBatch([{ name: "未知工具", arguments: { value: "一" } }])).toThrow("工具名");
 });
 
 test("关门后不再授予新的发送许可", () => {
@@ -43,11 +61,13 @@ test("关门后不再授予新的发送许可", () => {
 test("Authority 断连只返回本地 pending_commit 且先关闭停止门", async () => {
   const calls: string[] = [];
   const gate = createAdmissionGate();
+  const permit = gate.grant("执行一");
   const intake = createTerminalIntake({
     gate,
+    permit,
     stop: { request: (runId) => { calls.push(`stop:${runId}`); } },
     spool: { put: async (item) => { calls.push("spool"); return { id: item.id, payloadHash: item.payloadHash, state: "pending_commit" }; } },
-    deliver: async () => { calls.push("deliver"); throw Object.assign(new Error("authority 断连"), { code: "ECONNRESET" }); },
+    deliver: async () => { calls.push("deliver"); throw Object.assign(new Error("authority transport 断连"), { code: "manager_disconnect", source: "authority_transport" }); },
   });
   await expect(intake.accept(envelope())).resolves.toEqual({ status: "PENDING_COMMIT", receiptId: "交付一", runStatus: "stopping" });
   expect(calls[0]).toBe("stop:执行一");
@@ -68,4 +88,45 @@ test("业务拒绝保持原错误且 spool 失败记录独立 gap", async () => 
   await expect(intake.accept(envelope())).rejects.toBeInstanceOf(Error);
   expect(errors).toHaveLength(1);
   expect(isAuthorityUnavailable(businessError)).toBe(false);
+});
+
+test("业务 timeout 不得冒充 Authority pending，明确 transport timeout 才可 pending", () => {
+  expect(isAuthorityUnavailable({ code: "timeout" })).toBe(false);
+  expect(isAuthorityUnavailable(new Error("request timeout"))).toBe(false);
+  expect(isAuthorityUnavailable({ code: "request_timeout", source: "authority_transport" })).toBe(true);
+  expect(isAuthorityUnavailable({ code: "manager_disconnect", source: "authority_transport" })).toBe(true);
+  expect(isAuthorityUnavailable(new Error("transport timeout"))).toBe(true);
+  expect(isAuthorityUnavailable(new Error("IPC 请求超时"))).toBe(false);
+  expect(isAuthorityUnavailable(new Error("Authority transport request timeout"))).toBe(true);
+});
+
+test("spool 永久 pending 时 hard 动作仍独立触发", () => {
+  const clock = new FakeClock();
+  const hard: string[] = [];
+  const spool = deferred<{ id: string; payloadHash: string; state: "pending_commit" }>();
+  const stop = createStopCoordinator({ clock, onHard: (runId) => { hard.push(runId); } });
+  const intake = createTerminalIntake({
+    gate: createAdmissionGate({ clock: () => clock.now() }),
+    stop,
+    spool: { put: () => spool.promise },
+    deliver: async () => ({ status: "REPORT_ACCEPTED" }),
+  });
+  void intake.accept(envelope());
+  clock.advance(10_000);
+  expect(hard).toEqual(["执行一"]);
+  spool.resolve({ id: "交付一", payloadHash: digest(body), state: "pending_commit" });
+});
+
+test("丢回执后同 run 异 hash 仍被锁定", async () => {
+  const gate = createAdmissionGate();
+  const stop = { request: () => undefined };
+  const intake = createTerminalIntake({
+    gate,
+    stop,
+    spool: { put: async (item) => ({ id: item.id, payloadHash: item.payloadHash, state: "pending_commit" }) },
+    deliver: async () => { throw { code: "request_timeout", source: "authority_transport" }; },
+  });
+  await intake.accept(envelope());
+  const changed = { ...body, reportBytesBase64: "5Y+R5oGv5LqM" };
+  await expect(intake.accept(envelope({ body: changed, payloadHash: digest(changed) }))).rejects.toThrow("终态摘要冲突");
 });

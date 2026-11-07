@@ -25,7 +25,7 @@ export class Supervisor implements SupervisorClient {
       if (existing.payloadHash !== payloadHash) throw new Error("同一 run 的关门摘要冲突");
       return existing.closure;
     }
-    const closure = { runId, gateRevision: 1, closedAt: (this.options.clock ?? (() => new Date().toISOString()))() };
+    const closure = { runId, gateRevision: 1, payloadHash, closedAt: (this.options.clock ?? (() => new Date().toISOString()))() };
     this.gates.set(runId, { payloadHash, closure });
     return closure;
   }

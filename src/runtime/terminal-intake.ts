@@ -1,7 +1,8 @@
 import { assertDeliveryEnvelope, type DeliveryEnvelope, type Spool, type SpoolReceipt } from "./spool.js";
-import type { AdmissionGate } from "./admission-gate.js";
+import type { AdmissionGate, DispatchPermit } from "./admission-gate.js";
 import type { StopCoordinator } from "./stop-coordinator.js";
 import type { JsonObject } from "../types/json.js";
+import { assertJsonValue } from "../types/delivery.js";
 
 export type ToolCall = { name: string; arguments: unknown };
 export type TerminalDeliver = (envelope: DeliveryEnvelope) => Promise<JsonObject>;
@@ -12,29 +13,72 @@ export type TerminalIntakeOptions = {
   spool: Pick<Spool, "put">;
   stop: Pick<StopCoordinator, "request">;
   deliver: TerminalDeliver;
+  /** 可选的既有发送许可；提供后交付必须经过同一发送屏障。 */
+  permit?: DispatchPermit;
   /** 诊断写入是独立 gap，不能改变停止顺序；回调不得阻塞 accept。 */
   onGap?: (gap: TerminalGap) => void | Promise<void>;
 };
 
+function isJsonValue(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (!value || typeof value !== "object" || ancestors.has(value)) return false;
+  if (Array.isArray(value)) {
+    ancestors.add(value);
+    const keys = Reflect.ownKeys(value);
+    const valid = keys.length === value.length + 1 && keys.every((key) => key === "length" || (typeof key === "string" && /^\d+$/.test(key) && Number(key) < value.length && key === String(Number(key)))) && value.every((item) => isJsonValue(item, ancestors));
+    ancestors.delete(value);
+    return valid;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  ancestors.add(value);
+  const keys = Reflect.ownKeys(value);
+  const valid = keys.every((key) => {
+    if (typeof key !== "string") return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return Boolean(descriptor?.enumerable && descriptor && "value" in descriptor && isJsonValue(descriptor.value, ancestors));
+  });
+  ancestors.delete(value);
+  return valid;
+}
+
+function validateCall(call: unknown): asserts call is ToolCall {
+  if (!call || typeof call !== "object" || Array.isArray(call)) throw new Error("工具调用必须是普通对象");
+  const object = call as Record<string, unknown>;
+  const keys = Reflect.ownKeys(object);
+  if (!("name" in object)) throw new Error("工具调用缺少 name");
+  if (!("arguments" in object)) throw new Error("工具调用缺少 arguments");
+  if (keys.length !== 2 || keys.some((key) => typeof key !== "string" || (key !== "name" && key !== "arguments"))) throw new Error("工具调用含未知字段");
+  if (typeof object.name !== "string" || object.name.length === 0) throw new Error("工具名必须是非空字符串");
+  if (!object.arguments || typeof object.arguments !== "object" || Array.isArray(object.arguments) || !isJsonValue(object.arguments)) throw new Error("工具 arguments 必须是严格 JSON 对象");
+  try { assertJsonValue(object.arguments, "工具 arguments"); } catch { throw new Error("工具 arguments 必须是严格 JSON 对象"); }
+  const allowed = new Set(["bash", "record_assignment_progress", "submit_assignment_final"]);
+  if (!allowed.has(object.name)) throw new Error("工具名不在允许集合");
+  const args = object.arguments as Record<string, unknown>;
+  if (Object.keys(args).length === 0) throw new Error(`${object.name} arguments 不能为空`);
+}
+
 export function validateFinalBatch(calls: readonly ToolCall[]): "normal" | "final" {
-  const finalCount = calls.filter((call) => call && call.name === "submit_assignment_final").length;
+  if (!Array.isArray(calls)) throw new Error("工具批次必须是数组");
+  const rawHasFinal = calls.some((call) => !!call && typeof call === "object" && !Array.isArray(call) && (call as Record<string, unknown>).name === "submit_assignment_final");
+  if (rawHasFinal && calls.length !== 1) throw new Error("最终提交必须独占工具批次");
+  calls.forEach(validateCall);
+  const finalCount = calls.filter((call) => call.name === "submit_assignment_final").length;
   if (finalCount === 0) return "normal";
   if (finalCount !== 1 || calls.length !== 1) throw new Error("最终提交必须独占工具批次");
   return "final";
 }
 
-const AUTHORITY_UNAVAILABLE_CODES = new Set([
-  "ECONNRESET", "ECONNREFUSED", "EPIPE", "ENOTCONN", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT",
-  "timeout", "timed_out", "connect_timeout", "authority_unavailable", "transport_unavailable",
-]);
+const AUTHORITY_UNAVAILABLE_CODES = new Set(["authority_unavailable", "manager_disconnect", "connection_refused", "request_timeout"]);
 
 /** 只将明确的断连/超时映射为待提交，业务拒绝保持原错误。 */
 export function isAuthorityUnavailable(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  const candidate = error as { code?: unknown; name?: unknown; message?: unknown };
-  if (typeof candidate.code === "string" && AUTHORITY_UNAVAILABLE_CODES.has(candidate.code)) return true;
-  if (candidate.name === "TimeoutError" || candidate.name === "ConnectTimeoutError") return true;
-  if (typeof candidate.message === "string" && /(?:authority|manager|连接|传输).*(?:timeout|timed out|超时|断连|不可用)|(?:timeout|timed out|超时|断连|不可用).*(?:authority|manager|连接|传输)/i.test(candidate.message)) return true;
+  const candidate = error as { code?: unknown; source?: unknown; name?: unknown; message?: unknown };
+  if (candidate.source === "authority_transport" && typeof candidate.code === "string" && AUTHORITY_UNAVAILABLE_CODES.has(candidate.code)) return true;
+  if ((candidate.name === "TimeoutError" || candidate.name === "ConnectTimeoutError") && candidate.source === "authority_transport") return true;
+  if (typeof candidate.message === "string" && /(?:authority|manager|transport|连接|传输).*(?:timeout|timed out|超时|断连|不可用)|(?:timeout|timed out|超时|断连|不可用).*(?:authority|manager|transport|连接|传输)/i.test(candidate.message)) return true;
   return false;
 }
 
@@ -60,7 +104,9 @@ export function createTerminalIntake(options: TerminalIntakeOptions): { accept(e
       options.stop.request(envelope.runId, closure);
 
       const spoolPromise = Promise.resolve().then(() => options.spool.put(envelope));
-      const deliverPromise = Promise.resolve().then(() => options.deliver(envelope));
+      const deliverPromise = options.permit
+        ? options.gate.dispatch(options.permit, () => options.deliver(envelope)).then((result) => result.status === "receipt" ? result.receipt as JsonObject : Promise.reject(result.error ?? new Error("交付结果未知")))
+        : Promise.resolve().then(() => options.deliver(envelope));
       const [spoolResult, deliverResult] = await Promise.allSettled([spoolPromise, deliverPromise]);
 
       if (spoolResult.status === "rejected") {
