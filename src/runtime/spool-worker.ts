@@ -34,8 +34,9 @@ async function ensureKey(options: SpoolOptions): Promise<Buffer> {
     await chmod(options.keyPath, 0o600);
     return key;
   }
-  const existing = (await readdir(join(options.root, "records"))).filter((name) => name.endsWith(".spool"));
-  if (existing.length > 0) fail("key_missing", "已有收件记录但密钥缺失");
+  const existingRecords = (await readdir(join(options.root, "records"))).filter((name) => name.endsWith(".spool"));
+  const existingAcks = (await readdir(join(options.root, "acks"))).filter((name) => name.endsWith(".ack"));
+  if (existingRecords.length > 0 || existingAcks.length > 0) fail("key_missing", "已有 spool 状态但密钥缺失");
   const key = randomBytes(32);
   const handle = await open(options.keyPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
   try { await handle.writeFile(key); await handle.sync(); } finally { await handle.close(); }
