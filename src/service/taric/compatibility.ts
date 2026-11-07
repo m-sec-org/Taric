@@ -21,14 +21,15 @@ export function calculateApprovedBuildDigest(manifest: BuildManifest): string {
 }
 
 export function verifyCompatibility(expected: BuildManifest, observed: BuildManifest): void {
-  const fields: (keyof BuildManifest)[] = ["upstreamCommit", "patchCommit", "extensionContractVersion", "registryDigest", "coreSchemaDigest", "apiContractVersion", "adapterContractVersion", "schemaVersion", "storageContractVersion", "sqlSchemaVersion", "approvedBuildDigest"];
+  const fields: (keyof BuildManifest)[] = ["upstreamCommit", "patchCommit", "extensionContractVersion", "registryDigest", "coreSchemaDigest", "apiContractVersion", "adapterContractVersion", "adapterRuntimeVersion", "schemaVersion", "storageContractVersion", "sqlSchemaVersion", "approvedBuildDigest"];
   for (const field of fields) if (expected[field] !== observed[field]) throw new Error(`构建兼容性不匹配: ${String(field)}`);
   const expectedPackages = expected.packages ?? {};
   const observedPackages = observed.packages ?? {};
+  if (Object.keys(expectedPackages).sort().join("\0") !== Object.keys(observedPackages).sort().join("\0")) throw new Error("构建兼容性不匹配: package 闭包");
   for (const name of Object.keys(expectedPackages).sort()) {
     const left = expectedPackages[name];
     const right = observedPackages[name];
-    if (!right || left.sha512 !== right.sha512 || left.integrity !== right.integrity || left.filename !== right.filename) throw new Error(`构建兼容性不匹配: package.${name}`);
+    if (!right || left.sha512 !== right.sha512 || left.integrity !== right.integrity || left.filename !== right.filename || left.bytes !== right.bytes) throw new Error(`构建兼容性不匹配: package.${name}`);
   }
 }
 
