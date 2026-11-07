@@ -28,6 +28,8 @@ import { ArtifactContentStore, ARTIFACT_CHUNK_BYTES, type ArtifactBeginInput, ty
 import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { loadPinnedQualityReleaseActivation } from "./quality-release-activation.js";
+import { appendHistory, historyBarrier, installContext, queryContext } from "./ez-buddy/history.js";
+import type { EbContextInstallRequest, EbContextQueryRequest, EbHistoryAppendRequest, EbHistoryBarrierRequest, JsonObject } from "@taric/schemas";
 export { API_CONTRACT_VERSION };
 export type PrincipalRole = "model" | "host" | "reviewer" | "writer" | "operator";
 /** principal 只能由 transport 创建，不能由请求 body 自行声明权限。 */
@@ -1911,6 +1913,10 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.assignment.query") return queryAssignment(tx, actor, String(request.assignmentId));
                         if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
                         if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);
+                        if (operation === "eb.history.append") return appendHistory(tx, actor, request as unknown as EbHistoryAppendRequest) as unknown as JsonObject;
+                        if (operation === "eb.history.barrier") return historyBarrier(tx, actor, request as unknown as EbHistoryBarrierRequest) as unknown as JsonObject;
+                        if (operation === "eb.context.install") return installContext(tx, actor, request as unknown as EbContextInstallRequest) as unknown as JsonObject;
+                        if (operation === "eb.context.query") return queryContext(tx, actor, request as unknown as EbContextQueryRequest) as unknown as JsonObject;
                         if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);
                         if (operation === "eb.assignment.create") return createAssignment(tx, actor, request as unknown as EbAssignmentCreateRequest);
                         if (operation === "eb.job.enqueue") return enqueueJob(tx, actor, request as unknown as EbJobEnqueueRequest);

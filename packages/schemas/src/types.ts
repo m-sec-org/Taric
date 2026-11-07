@@ -38,6 +38,62 @@ export type EbAuthorityActivateRequest = { engagementId: string; requestId: stri
 export type EbAuthorityReadyRequest = { engagementId: string; requestId: string; expectedRevision: number; managerEpoch: number; reconciliationReceipt: EbReconciliationReceipt };
 export type EbAuthorityResult = { managerEpoch: number; revision: number; executionGeneration: number };
 
+export type EbHistorySourceRef = {
+  ref: string;
+  hash: Sha256;
+  watermark: number;
+  visibility: "shared";
+  assignmentId: null;
+};
+export type EbHistoryAppendRequest = {
+  engagementId: Uuid;
+  requestId: string;
+  sessionId: string;
+  branchId: "main";
+  sequence: number;
+  previousHash: Sha256 | null;
+  event: JsonObject;
+};
+export type EbHistoryAppendResult = EbHistorySourceRef & {
+  sessionId: string;
+  branchId: "main";
+  sequence: number;
+  sourceRef: EbHistorySourceRef;
+};
+export type EbHistoryBarrierRequest = {
+  engagementId: Uuid;
+  sessionId: string;
+  branchId: "main";
+  throughSequence: number;
+};
+export type EbHistoryBarrierResult = {
+  sessionId: string;
+  branchId: "main";
+  complete: boolean;
+  watermark: number;
+  headHash: Sha256 | null;
+};
+export type EbContextInstallRequest = {
+  engagementId: Uuid;
+  requestId: string;
+  sessionId: string;
+  expectedRevision: number;
+  sourceWatermark: number;
+  messages: JsonValue[];
+};
+export type EbContextInstallResult = {
+  sessionId: string;
+  revision: number;
+  digest: Sha256;
+  sourceWatermark: number;
+  messages: JsonValue[];
+};
+export type EbContextQueryRequest = {
+  engagementId: Uuid;
+  sessionId: string;
+};
+export type EbContextQueryResult = EbContextInstallResult;
+
 export type Uuid = string;
 export type Timestamp = string;
 export type Sha256 = string;

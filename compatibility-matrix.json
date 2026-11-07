@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:37a495aca312fbd409a23ecd0c27537eee796abb3f989e2f0ddba30c124a7a27",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/3",
+      "implementation_digest": "sha256:3a4bceccb8917d644c3e04026fc19e4bbc1c6c20b035155417462773de471750",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/4",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -24,7 +24,11 @@
         "eb.job.commit",
         "eb.job.query",
         "eb.authority.activate",
-        "eb.authority.ready"
+        "eb.authority.ready",
+        "eb.history.append",
+        "eb.history.barrier",
+        "eb.context.install",
+        "eb.context.query"
       ],
       "evidence": [
         "packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts",
@@ -455,6 +459,83 @@
       ],
       "idempotent": true,
       "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.history.append",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebHistoryAppendRequest",
+      "response_schema": "ebHistoryAppendResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.history.barrier",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebHistoryBarrierRequest",
+      "response_schema": "ebHistoryBarrierResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "conflict"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.context.install",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebContextInstallRequest",
+      "response_schema": "ebContextInstallResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.context.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebContextQueryRequest",
+      "response_schema": "ebContextQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
       "engagement_scoped": true
     },
     {

@@ -4,6 +4,122 @@
   "title": "Taric Core Contracts v1",
   "description": "Phase 1 单机首发领域合同。所有合同都是严格的：缺失字段、额外字段、格式错误和非法枚举一律拒绝。",
   "$defs": {
+    "ebJsonValue": {
+      "anyOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "number" },
+        { "type": "string" },
+        { "type": "array", "items": { "$ref": "#/$defs/ebJsonValue" } },
+        { "type": "object", "additionalProperties": { "$ref": "#/$defs/ebJsonValue" } }
+      ]
+    },
+    "ebJsonObject": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/ebJsonValue" }
+    },
+    "ebHistorySourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": { "$ref": "#/$defs/nonEmptyString" },
+        "hash": { "$ref": "#/$defs/sha256" },
+        "watermark": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "visibility": { "const": "shared" },
+        "assignmentId": { "type": "null" }
+      },
+      "required": ["ref", "hash", "watermark", "visibility", "assignmentId"]
+    },
+    "ebHistoryAppendRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "requestId": { "$ref": "#/$defs/nonEmptyString" },
+        "sessionId": { "$ref": "#/$defs/nonEmptyString" },
+        "branchId": { "const": "main" },
+        "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "previousHash": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "event": { "$ref": "#/$defs/ebJsonObject" }
+      },
+      "required": ["engagementId", "requestId", "sessionId", "branchId", "sequence", "previousHash", "event"]
+    },
+    "ebHistoryAppendResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/nonEmptyString" },
+        "branchId": { "const": "main" },
+        "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "ref": { "$ref": "#/$defs/nonEmptyString" },
+        "hash": { "$ref": "#/$defs/sha256" },
+        "watermark": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "visibility": { "const": "shared" },
+        "assignmentId": { "type": "null" },
+        "sourceRef": { "$ref": "#/$defs/ebHistorySourceRef" }
+      },
+      "required": ["sessionId", "branchId", "sequence", "ref", "hash", "watermark", "visibility", "assignmentId", "sourceRef"]
+    },
+    "ebHistoryBarrierRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "sessionId": { "$ref": "#/$defs/nonEmptyString" },
+        "branchId": { "const": "main" },
+        "throughSequence": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+      },
+      "required": ["engagementId", "sessionId", "branchId", "throughSequence"]
+    },
+    "ebHistoryBarrierResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/nonEmptyString" },
+        "branchId": { "const": "main" },
+        "complete": { "type": "boolean" },
+        "watermark": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "headHash": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] }
+      },
+      "required": ["sessionId", "branchId", "complete", "watermark", "headHash"]
+    },
+    "ebContextInstallRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "requestId": { "$ref": "#/$defs/nonEmptyString" },
+        "sessionId": { "$ref": "#/$defs/nonEmptyString" },
+        "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "sourceWatermark": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/ebJsonValue" } }
+      },
+      "required": ["engagementId", "requestId", "sessionId", "expectedRevision", "sourceWatermark", "messages"]
+    },
+    "ebContextInstallResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/nonEmptyString" },
+        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "digest": { "$ref": "#/$defs/sha256" },
+        "sourceWatermark": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/ebJsonValue" } }
+      },
+      "required": ["sessionId", "revision", "digest", "sourceWatermark", "messages"]
+    },
+    "ebContextQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "sessionId": { "$ref": "#/$defs/nonEmptyString" }
+      },
+      "required": ["engagementId", "sessionId"]
+    },
+    "ebContextQueryResult": {
+      "$ref": "#/$defs/ebContextInstallResult"
+    },
     "ebChecklistResult": {
       "type": "object",
       "properties": {

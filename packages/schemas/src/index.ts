@@ -13,6 +13,7 @@ export const contractNames = [
   "ebChecklistResult", "ebEvidenceDeclaration", "ebReportHistoryWatermark", "ebReportContent", "ebReportAcceptRequest", "ebReportAcceptResult", "ebReportQueryRequest", "ebAssignmentQueryRequest", "ebAssignmentQueryResult",
   "ebProcessingAuthorizeRequest", "ebProcessingAuthorizeResult", "ebJobInput", "ebJobRef", "ebJobClaimRequest", "ebJobCommitRequest", "ebJobQueryRequest", "ebJobQueryResult", "ebTaskManifest", "ebAssignmentCreateRequest", "ebAssignmentCreateResult", "ebProcessingReadRequest", "ebJobEnqueueRequest",
   "ebAuthorityActivateRequest", "ebAuthorityReadyRequest", "ebAuthorityResult", "ebReconciliationReceipt", "ebPrincipal", "ebFence", "ebJobExecution",
+  "ebHistoryAppendRequest", "ebHistoryAppendResult", "ebHistoryBarrierRequest", "ebHistoryBarrierResult", "ebContextInstallRequest", "ebContextInstallResult", "ebContextQueryRequest", "ebContextQueryResult", "ebHistorySourceRef",
   "scope",
   "scopeRevision",
   "scopeInvalidation",
