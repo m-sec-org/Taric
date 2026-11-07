@@ -138,7 +138,16 @@ export class DirectSpool {
     if (partials.length > 0 || ackPartials.length > 0) fail("partial_write", "发现未完成的 spool 临时记录");
     const spool = new DirectSpool(options, key);
     await validateAcks(options.root);
-    for (const file of (await readdir(join(options.root, "records"))).filter((name) => name.endsWith(".spool"))) await decodeRecord(key, join(options.root, "records", file));
+    for (const file of (await readdir(join(options.root, "records"))).filter((name) => name.endsWith(".spool"))) {
+      const path = join(options.root, "records", file);
+      const envelope = await decodeRecord(key, path);
+      const acknowledged = await readAck(options.root, envelope.id);
+      if (acknowledged) {
+        if (acknowledged.payloadHash !== envelope.payloadHash) fail("integrity_error", "ACK receipt 与正文摘要不一致");
+        await unlink(path);
+      }
+    }
+    await syncDirectory(join(options.root, "records"));
     return spool;
   }
   #ensureOpen(): void { if (this.#closed) fail("closed", "spool 已关闭"); }

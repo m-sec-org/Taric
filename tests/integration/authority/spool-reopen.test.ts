@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { digest, openSpool, type DeliveryEnvelope } from "../../../src/runtime/spool.js";
@@ -62,5 +62,28 @@ test("冷重开缺少密钥或发现半写记录时显式拒绝", async () => {
     await expect(openSpool(partialOptions)).rejects.toMatchObject({ code: "partial_write" });
   } finally {
     await rm(partialRoot, { recursive: true, force: true });
+  }
+});
+
+test("ACK 已落盘但正文删除中断时冷重开继续完成删除", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ez-spool-ack-recovery-"));
+  const options = { root: dir, keyPath: join(dir, "key"), policy };
+  let spool = await openSpool(options);
+  try {
+    const item = makeEnvelope();
+    await spool.put(item);
+    await spool.close();
+    const record = join(dir, "records", (await readdir(join(dir, "records"))).find((name) => name.endsWith(".spool"))!);
+    const backup = join(dir, "record-backup");
+    await copyFile(record, backup);
+    spool = await openSpool(options);
+    await spool.ack(item.id, { receiptId: "ack-recovery" });
+    await spool.close();
+    await copyFile(backup, record);
+    spool = await openSpool(options);
+    expect(await spool.pending()).toEqual([]);
+  } finally {
+    await spool.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

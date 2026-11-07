@@ -18,7 +18,7 @@
 
 | argv | 退出码 | 结果与噪声 |
 | --- | ---: | --- |
-| `bun test tests/contract/intake/spool.test.ts tests/integration/authority/spool-reopen.test.ts` | 0 | `6 pass / 0 fail / 15 expect`；覆盖冷重开、幂等冲突、ACK 持久删除、已确认 ID 重入队、坏 tag、密钥缺失、半写、配额和终态预留。stderr 仅 worker 关闭期间无业务错误。 |
+| `bun test tests/contract/intake/spool.test.ts tests/integration/authority/spool-reopen.test.ts` | 0 | `7 pass / 0 fail / 16 expect`；覆盖冷重开、幂等冲突、ACK 持久删除、ACK 落盘后删除中断恢复、已确认 ID 重入队、坏 tag、密钥缺失、半写、配额和终态预留。stderr 仅 worker 关闭期间无业务错误。 |
 | `npx tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck src/types/delivery.ts src/config/spool-policy.ts src/runtime/spool.ts src/runtime/spool-worker.ts` | 0 | 新增模块类型检查通过。 |
 | `npm run build` | 0 | 五个 workspace 构建通过。 |
 | `npm run typecheck` | 0 | 五个 workspace 类型检查通过。 |
