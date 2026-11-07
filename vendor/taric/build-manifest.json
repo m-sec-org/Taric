@@ -1,7 +1,7 @@
 {
   "manifestVersion": "taric-approved-build/1",
   "upstreamCommit": "19fb4ac69dcf4deeee41de9fa45b4f87f2f8e66",
-  "patchCommit": "db43de3d79eb2861e0bb4ee6381eea858d0892ec",
+  "patchCommit": "69ccaa8c772da9ab6c79667e41786e43e01739ab",
   "extensionContractVersion": "ez-buddy-lifecycle/1",
   "registryDigest": "sha256:7387d1053745f0011acaa2872d3f97b807eee0e839b94a928fbb85435d0ba0d1",
   "coreSchemaDigest": "sha256:2cb1b9341aabbfb6f837354e34132cc3c8d2081fb0625f977196716861a9217f",
@@ -21,9 +21,9 @@
     },
     "@taric/core": {
       "filename": "taric-core-1.1.0-approved-p0-06.tgz",
-      "sha512": "e36e82fa5502a0de54e16d339af59fc6547c850fd6826ab6cd00d578dfb86e346061377107f5af19f9a8e3dd571011ac6605642966080f31aa178a3868f8d74b",
-      "integrity": "sha512-426C+lUCoN5U4W0zmvWfxlR8hQ/Wgmq2zQDVeN+4bjRgYTdxB/WvGfmo491XEBGsZgVkKWYIDzGqF4o4aPjXSw==",
-      "bytes": 447837
+      "sha512": "16dd1ebe0e2fc76bf5f20d6265db6672d08efff1591cfe705e18fea96229cc799abec8c43242e8cdd643980e7e0c1a65e59f258d1af4117886308d245f4b9b7a",
+      "integrity": "sha512-Ft0evg4vx2v18g1iZdtmctCO//FZHP5wXhj+qWIpzHmavsjEMkLozdZDmA5+DBpl5Z8ljRr0EXiGMI0kX0ubeg==",
+      "bytes": 448033
     },
     "@taric/driver-bun-sqlite": {
       "filename": "taric-driver-bun-sqlite-1.1.0-approved-p0-06.tgz",
@@ -46,7 +46,7 @@
   },
   "build": {
     "toolchain": "bun 1.3.13; npm 11.6.2",
-    "generatedAt": "2026-11-07T11:08:46.472Z"
+    "generatedAt": "2026-11-07T11:29:35.011Z"
   },
-  "approvedBuildDigest": "sha256:1790e4ef0f32395a421280cceb884b7c0eb885ef2117e6b04d722ef085555468"
+  "approvedBuildDigest": "sha256:22813ca1349be836db3b56d55ca405a14cc69be99e08c4d4d6298881a1299be2"
 }

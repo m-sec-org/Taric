@@ -2155,9 +2155,15 @@ function defaultContentRoot(store: AuthorityStore): string {
     if (store.filename === ":postgresql:") throw new ContractValidationError("validation_error", "shared authority requires an explicit content root");
     return store.filename === ":memory:" ? join(tmpdir(), "taric-content", uuidv7()) : join(dirname(store.filename), "content");
 }
+function strictJsonValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map((item) => item === undefined ? null : strictJsonValue(item));
+    if (!value || typeof value !== "object") return value === undefined ? null : value;
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([, item]) => item !== undefined).map(([key, item]) => [key, strictJsonValue(item)]));
+}
 async function safe<T>(operation: () => ApiResponse<T> | Promise<ApiResponse<T>>): Promise<ApiResponse<T>> {
     try {
-        return await operation();
+        const response = await operation();
+        return response.ok ? { ...response, data: strictJsonValue(response.data) as T } : response;
     }
     catch (cause) {
         if (cause instanceof ContractValidationError) {

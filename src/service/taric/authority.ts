@@ -1,7 +1,10 @@
-import { mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import type { Principal as CorePrincipal, PrincipalRole as CorePrincipalRole, CoreService, CanonicalRecord } from "@taric/core";
+import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { tmpdir } from "node:os";
+import type { Principal as CorePrincipal, PrincipalRole as CorePrincipalRole, CoreService } from "@taric/core";
 import type { JsonObject, JsonValue } from "../../types/json.js";
 import type { Principal, PrincipalRole } from "../../types/identity.js";
 import { DomainError } from "../../types/errors.js";
@@ -34,7 +37,7 @@ export type AuthorityPort = {
   readonly bootstrap: BootstrapContext;
   readonly manifest: BuildManifest;
 };
-export type TestAuthorityContext = { readonly reconciliationKey: Uint8Array; createRecord(record: Omit<CanonicalRecord, "id"> & { id?: never }, trustLevel?: "L1" | "L2"): Promise<JsonObject> };
+export type TestAuthorityContext = { readonly reconciliationKey: Uint8Array; readonly runtimeRoot: string };
 
 function requireJsonValue(value: unknown, ancestors = new Set<object>()): asserts value is JsonValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return;
@@ -61,12 +64,48 @@ export function requireJsonObject(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new DomainError("invalid_input", "Core 返回值必须是 JSON 对象");
   return value as JsonObject;
 }
-async function loadRuntime(): Promise<{ AuthorityStore: typeof import("@taric/core").AuthorityStore; createCoreService: typeof import("@taric/core").createCoreService; registerTransportPrincipal: typeof import("@taric/core").registerTransportPrincipal; BunSqliteAuthorityDriver: typeof import("@taric/driver-bun-sqlite").BunSqliteAuthorityDriver }> {
-  const runtimeRoot = process.env.EZ_BUDDY_TARIC_RUNTIME_ROOT;
-  if (!runtimeRoot) return { ...(await import("@taric/core")), BunSqliteAuthorityDriver: (await import("@taric/driver-bun-sqlite")).BunSqliteAuthorityDriver };
+const execFileAsync = promisify(execFile);
+type LoadedRuntime = {
+  AuthorityStore: typeof import("@taric/core").AuthorityStore;
+  createCoreService: typeof import("@taric/core").createCoreService;
+  registerTransportPrincipal: typeof import("@taric/core").registerTransportPrincipal;
+  BunSqliteAuthorityDriver: typeof import("@taric/driver-bun-sqlite").BunSqliteAuthorityDriver;
+  runtimeRoot: string;
+  cleanup(): Promise<void>;
+};
+
+async function loadRuntimeModules(runtimeRoot: string, cleanup: () => Promise<void>): Promise<LoadedRuntime> {
   const core = await import(pathToFileURL(join(resolve(runtimeRoot), "node_modules/@taric/core/dist/index.js")).href) as typeof import("@taric/core");
   const driver = await import(pathToFileURL(join(resolve(runtimeRoot), "node_modules/@taric/driver-bun-sqlite/dist/index.js")).href) as typeof import("@taric/driver-bun-sqlite");
-  return { ...core, BunSqliteAuthorityDriver: driver.BunSqliteAuthorityDriver };
+  return { ...core, BunSqliteAuthorityDriver: driver.BunSqliteAuthorityDriver, runtimeRoot: resolve(runtimeRoot), cleanup };
+}
+
+async function loadRuntime(): Promise<LoadedRuntime> {
+  const configuredRoot = process.env.EZ_BUDDY_TARIC_RUNTIME_ROOT;
+  if (configuredRoot) return loadRuntimeModules(configuredRoot, async () => {});
+  const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  const vendorRoot = join(projectRoot, "vendor", "taric");
+  const stagingRoot = await mkdtemp(join(tmpdir(), "ez-buddy-approved-consumer-"));
+  const consumerRoot = join(stagingRoot, "consumer");
+  try {
+    await mkdir(consumerRoot, { recursive: true });
+    for (const filename of [
+      "package.json",
+      "bun.lock",
+    ]) await copyFile(join(vendorRoot, "consumer", filename), join(consumerRoot, filename));
+    for (const filename of [
+      "taric-schemas-1.1.0-approved-p0-06.tgz",
+      "taric-core-1.1.0-approved-p0-06.tgz",
+      "taric-driver-bun-sqlite-1.1.0-approved-p0-06.tgz",
+    ]) await copyFile(join(vendorRoot, filename), join(stagingRoot, filename));
+    await execFileAsync(process.env.BUN_BIN ?? "bun", ["install", "--frozen-lockfile"], { cwd: consumerRoot, maxBuffer: 8 * 1024 * 1024 });
+    return await loadRuntimeModules(consumerRoot, async () => {
+      await rm(stagingRoot, { recursive: true, force: true });
+    });
+  } catch (error) {
+    await rm(stagingRoot, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function scopedPrincipal(binding: Omit<CorePrincipal, "transport_verified">, engagementId: string): Principal {
@@ -76,16 +115,17 @@ function scopedPrincipal(binding: Omit<CorePrincipal, "transport_verified">, eng
 
 async function createAuthority(options: AuthorityOptions): Promise<{ authority: AuthorityPort; test: TestAuthorityContext }> {
   const runtime = await loadRuntime();
-  const contentRoot = resolve(options.contentRoot);
-  const cursorKeyPath = resolve(options.cursorKeyPath);
-  if (cursorKeyPath !== join(contentRoot, ".taric-context-cursor-key.v1")) throw new DomainError("validation_error", "cursorKeyPath 必须是 contentRoot 下的固定游标密钥路径");
-  await mkdir(contentRoot, { recursive: true });
-  const expected = await readBuildManifest(options.approvedManifestPath);
-  const observed = await observeCompatibility(expected, options.approvedManifestPath, process.env.EZ_BUDDY_TARIC_RUNTIME_ROOT);
-  verifyCompatibility(expected, observed);
-  const store = new runtime.AuthorityStore(new runtime.BunSqliteAuthorityDriver(options.databasePath));
+  let store: InstanceType<typeof runtime.AuthorityStore> | undefined;
   let core: CoreService | undefined;
   try {
+    const contentRoot = resolve(options.contentRoot);
+    const cursorKeyPath = resolve(options.cursorKeyPath);
+    if (cursorKeyPath !== join(contentRoot, ".taric-context-cursor-key.v1")) throw new DomainError("validation_error", "cursorKeyPath 必须是 contentRoot 下的固定游标密钥路径");
+    await mkdir(contentRoot, { recursive: true });
+    const expected = await readBuildManifest(options.approvedManifestPath);
+    const observed = await observeCompatibility(expected, options.approvedManifestPath, runtime.runtimeRoot);
+    verifyCompatibility(expected, observed);
+    store = new runtime.AuthorityStore(new runtime.BunSqliteAuthorityDriver(options.databasePath));
     core = await runtime.createCoreService(store, contentRoot, { approvedBuildDigests: [expected.approvedBuildDigest], approvalVersion: expected.approvalVersion, reconciliationKey: Uint8Array.from(options.reconciliationKey) });
     const configured = options.identities;
     const globalOperator = configured.find((item) => item.role === "operator" && item.engagement_id === undefined);
@@ -138,12 +178,15 @@ async function createAuthority(options: AuthorityOptions): Promise<{ authority: 
           throw error;
         }
       },
-      async close() { await core!.close(); },
+      async close() {
+        try { await core!.close(); } finally { await runtime.cleanup(); }
+      },
     };
-    const test: TestAuthorityContext = { reconciliationKey: Uint8Array.from(options.reconciliationKey), async createRecord(record, trustLevel = "L1") { return requireJsonObject(await store.createRecord(record, trustLevel)); } };
+    const test: TestAuthorityContext = { reconciliationKey: Uint8Array.from(options.reconciliationKey), runtimeRoot: runtime.runtimeRoot };
     return { authority, test };
   } catch (error) {
-    if (core) await core.close(); else await store.close();
+    if (core) await core.close(); else if (store) await store.close();
+    await runtime.cleanup();
     throw error;
   }
 }

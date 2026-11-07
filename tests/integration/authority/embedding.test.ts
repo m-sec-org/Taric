@@ -27,6 +27,7 @@ test("批准构建来源字段被篡改时独立观察仍拒绝", async () => {
 
 test("嵌入真实 Authority 可创建带租约的分工", async () => {
   await withRealAuthority(async (authority, bootstrap, test) => {
+    expect(test.runtimeRoot).toContain("ez-buddy-approved-consumer-");
     const fixture = await createAuthorizedFixture(authority, bootstrap, test);
     expect(fixture.fence.runId).toBeString();
     expect(fixture.fence.generation).toBeGreaterThan(0);

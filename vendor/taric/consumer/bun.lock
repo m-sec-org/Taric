@@ -16,7 +16,7 @@
     "@taric/schemas": "file:../taric-schemas-1.1.0-approved-p0-06.tgz",
   },
   "packages": {
-    "@taric/core": ["@taric/core@../taric-core-1.1.0-approved-p0-06.tgz", { "dependencies": { "@taric/schemas": "1.1.0", "ajv": "^8.20.0", "ajv-formats": "^3.0.1", "pg": "^8.23.1" } }, "sha512-K5OeYbXHKq69jINSXmbbF68kkbuFstwJA+sOyiKMPsh5UXXnwaX+g0IiYMuGoLdhMjVVtp7WJCnMG2Bb5ep6Bg=="],
+    "@taric/core": ["@taric/core@../taric-core-1.1.0-approved-p0-06.tgz", { "dependencies": { "@taric/schemas": "1.1.0", "ajv": "^8.20.0", "ajv-formats": "^3.0.1", "pg": "^8.23.1" } }, "sha512-Ft0evg4vx2v18g1iZdtmctCO//FZHP5wXhj+qWIpzHmavsjEMkLozdZDmA5+DBpl5Z8ljRr0EXiGMI0kX0ubeg=="],
 
     "@taric/driver-bun-sqlite": ["@taric/driver-bun-sqlite@../taric-driver-bun-sqlite-1.1.0-approved-p0-06.tgz", { "peerDependencies": { "@taric/core": "1.1.0" } }, "sha512-TF5onwFapUOUeUhwn45o890yTUy1zZR/15x/XjUDZXw8nlO0bMvjBEvXiEfn5UGIbyzPAZIKorDfLwJZ471EZg=="],
 

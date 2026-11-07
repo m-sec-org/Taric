@@ -1,6 +1,6 @@
 {
   "upstreamCommit": "19fb4ac69dcf4deeee41de9fa45b4f87f2f8e66",
-  "patchCommit": "db43de3d79eb2861e0bb4ee6381eea858d0892ec",
+  "patchCommit": "69ccaa8c772da9ab6c79667e41786e43e01739ab",
   "extensionContractVersion": "ez-buddy-lifecycle/1",
   "approvalVersion": "ez-buddy-p0-06/1",
   "packages": {
@@ -28,6 +28,6 @@
   },
   "build": {
     "toolchain": "bun 1.3.13; npm 11.6.2",
-    "generatedAt": "2026-11-07T11:08:46.472Z"
+    "generatedAt": "2026-11-07T11:29:35.011Z"
   }
 }

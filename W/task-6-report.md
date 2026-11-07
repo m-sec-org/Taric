@@ -48,3 +48,23 @@
 | `npm run verify:matrix` | 0 | 矩阵重新生成并校验通过；implementation digest=`sha256:089de901c82de3005dcaba530f162a78cabbc64c4a0623426f8206134ca89b1e` |
 
 首次修复 RED 的精确失败包括：缺少 `release-metadata.json`、observed upstream 仍为篡改值、bootstrap 暴露 `reconciliationKey`、malformed claim 未拒绝、consumer probe 从 workspace 解析而非隔离 node_modules。上述失败均已由对应实现和 GREEN 命令闭合。
+
+## 修复轮 2（FIX_BASE=`69ccaa8c772da9ab6c79667e41786e43e01739ab`）
+
+- C1：默认 `openAuthority` 不再动态导入 workspace。无 `EZ_BUDDY_TARIC_RUNTIME_ROOT` 时创建临时 `ez-buddy-approved-consumer-*`，复制 vendor 固定三包、package.json 和 bun.lock，运行 `bun install --frozen-lockfile` 后从临时 `node_modules/@taric/*` 动态导入；Authority 关闭或打开失败都会清理临时目录。显式环境变量只供隔离 consumer 探针使用。`TestAuthorityContext.runtimeRoot` 仅用于测试证明实际解析根，不进入生产端口。
+- M2：`JobService.claim` 在严格 wire 解析后固定要求 `fence.owner === host.id`；合法形状但其他 owner 的回执拒绝为 `authorization_error`。
+- Core 严格 JSON：批准 Core 的统一 `safe` 边界递归移除对象 `undefined`、将数组空值规范为 `null`，使实际 `resource.revise` 等回执满足宿主严格 JSON 门；宿主适配器未放宽。
+
+轮2 RED→GREEN 记录：
+
+| 命令 | 退出码 | 结果 |
+| --- | ---: | --- |
+| `bun test tests/service/lifecycle/jobs.test.ts tests/integration/authority/embedding.test.ts`（新增默认 consumer 与错误 owner 负例） | 1 | C1 缺少 `runtimeRoot`、M2 错误 owner 未拒绝，按要求保留 RED |
+| `bun test tests/service/lifecycle/jobs.test.ts tests/integration/authority/embedding.test.ts`（实现后、重打包前） | 1 | 默认批准 tgz 暴露 `artifact.store.commit` 非严格 JSON，精确复现并修复 Core release 边界 |
+| `bun run build:taric-release` | 0 | 重建三包；Core tgz `448033` bytes，manifest/SHA-512/SRI/approved digest 更新 |
+| `bun run import:taric-release --verify-runtime` | 0 | 固定 tgz 冻结安装 3 个直接包（23 个总包），隔离 probe 实际通过；finally 清理 `node_modules`/probe 数据 |
+| `bun test tests/service/lifecycle/jobs.test.ts tests/integration/authority/embedding.test.ts` | 0 | 10 pass，15 assertions；默认临时 consumer、真实 Core fixture、双冷重开、越权身份和 owner 负例通过 |
+| `npm run typecheck` | 0 | 五个 Taric workspace 类型检查通过 |
+| `npm run verify:matrix`（生成后 `--check`） | 0 | Core 严格 JSON 变更后的矩阵摘要一致，implementation digest=`sha256:37a495aca312fbd409a23ecd0c27537eee796abb3f989e2f0ddba30c124a7a27` |
+
+轮2中先发现 consumer lock 的 Core tarball SHA 与实际字节不一致；删除临时 consumer lock/node_modules 后重新生成锁，随后 frozen 安装使用当前批准字节。最终未提交任何 `node_modules`；实际默认运行路径由临时目录断言和真实 fixture 共同证明。当前仍仅认证本机 Bun SQLite profile，Linux/多主机/PostgreSQL/宿主适配器生产认证不在本任务范围。

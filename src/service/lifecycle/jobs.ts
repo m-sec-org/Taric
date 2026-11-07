@@ -36,7 +36,9 @@ export function createJobService(authority: AuthorityPort, host: Principal): Job
     async claim(jobId: string, owner?: Principal): Promise<JobExecution | null> {
       assertOwner(host, owner);
       const result = await authority.dispatch("eb.job.claim", host, { engagementId: host.engagementId, jobId });
-      return parseClaim(result);
+      const execution = parseClaim(result);
+      if (execution && execution.fence.owner !== host.id) throw new DomainError("authorization_error", "执行栅栏 owner 不属于固定宿主");
+      return execution;
     },
     async commit(execution: JobExecution, result: JsonObject): Promise<JsonObject> {
       if (execution.fence.owner !== host.id) throw new DomainError("authorization_error", "执行栅栏 owner 不属于固定宿主");
