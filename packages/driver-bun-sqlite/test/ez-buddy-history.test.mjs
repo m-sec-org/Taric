@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { digest, uuidv7 } from "../../dist/index.js";
-import { withEbAuthority, createEbAssignment } from "../helpers/ez-buddy.mjs";
+import { digest, uuidv7 } from "@taric/core";
+import { withEbAuthority, createEbAssignment } from "../../core/test/helpers/ez-buddy.mjs";
 
 test("连续历史原文按 previousHash 推进水位并支持幂等重放", async () => {
   await withEbAuthority(async (f) => {
