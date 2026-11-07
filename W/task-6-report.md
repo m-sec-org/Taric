@@ -68,3 +68,5 @@
 | `npm run verify:matrix`（生成后 `--check`） | 0 | Core 严格 JSON 变更后的矩阵摘要一致，implementation digest=`sha256:37a495aca312fbd409a23ecd0c27537eee796abb3f989e2f0ddba30c124a7a27` |
 
 轮2中先发现 consumer lock 的 Core tarball SHA 与实际字节不一致；删除临时 consumer lock/node_modules 后重新生成锁，随后 frozen 安装使用当前批准字节。最终未提交任何 `node_modules`；实际默认运行路径由临时目录断言和真实 fixture 共同证明。当前仍仅认证本机 Bun SQLite profile，Linux/多主机/PostgreSQL/宿主适配器生产认证不在本任务范围。
+
+最终提交后再次执行 `bun run build:taric-release`（退出码 0），manifest/release-metadata 的 `patchCommit=8d4cf7421e8d4d5bbda01fecb24bf8b1266f2e56`，最终 `approvedBuildDigest=sha256:59d4b91940df3c827204070c21d9845da0c06eb5709d503c3f4a76518bc33936`；三包字节未因提交元数据改变。随后 `bun run import:taric-release --verify-runtime`（0）、三文件 Bun 测试（11 pass/17 assertions，0）、`npm run typecheck`（0）和 `npm run verify:matrix`（0）全部通过。

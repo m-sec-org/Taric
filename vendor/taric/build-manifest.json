@@ -1,7 +1,7 @@
 {
   "manifestVersion": "taric-approved-build/1",
   "upstreamCommit": "19fb4ac69dcf4deeee41de9fa45b4f87f2f8e66",
-  "patchCommit": "69ccaa8c772da9ab6c79667e41786e43e01739ab",
+  "patchCommit": "8d4cf7421e8d4d5bbda01fecb24bf8b1266f2e56",
   "extensionContractVersion": "ez-buddy-lifecycle/1",
   "registryDigest": "sha256:7387d1053745f0011acaa2872d3f97b807eee0e839b94a928fbb85435d0ba0d1",
   "coreSchemaDigest": "sha256:2cb1b9341aabbfb6f837354e34132cc3c8d2081fb0625f977196716861a9217f",
@@ -46,7 +46,7 @@
   },
   "build": {
     "toolchain": "bun 1.3.13; npm 11.6.2",
-    "generatedAt": "2026-11-07T11:29:35.011Z"
+    "generatedAt": "2026-11-07T11:33:24.178Z"
   },
-  "approvedBuildDigest": "sha256:22813ca1349be836db3b56d55ca405a14cc69be99e08c4d4d6298881a1299be2"
+  "approvedBuildDigest": "sha256:59d4b91940df3c827204070c21d9845da0c06eb5709d503c3f4a76518bc33936"
 }
