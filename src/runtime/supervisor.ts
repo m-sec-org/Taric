@@ -19,7 +19,7 @@ export class Supervisor implements SupervisorClient {
   constructor(options: SupervisorOptions = {}) { this.options = options; }
 
   closeGate(runId: string, payloadHash: string): GateClosure {
-    if (!runId || !payloadHash) throw new Error("关门请求缺少 runId 或 payloadHash");
+    if (!runId || typeof payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(payloadHash)) throw new Error("关门请求 payloadHash 必须是 sha256 摘要");
     const existing = this.gates.get(runId);
     if (existing) {
       if (existing.payloadHash !== payloadHash) throw new Error("同一 run 的关门摘要冲突");

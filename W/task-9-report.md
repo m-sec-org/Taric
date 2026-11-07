@@ -10,12 +10,13 @@
 - `FIX-GREEN`：增加 `AdmissionGate.dispatch/consume` 发送前重验和 receipt/unknown 结果；严格封闭工具调用对象、允许工具名和非空 JSON arguments；Authority unavailable 要求 `source:authority_transport` 与固定 transport code；公共 `GateClosure` 固定 payloadHash。
 - `FIX2-RED`：复现无来源 authority/transport message 误判、跨 run permit 交付、缺 hash closure 接受和同 permit 并发 action 重复执行。
 - `FIX2-GREEN`：删除无来源 message 推断；Terminal Intake 在 close/request 前校验 permit runId；StopCoordinator 严格校验 closure 字段、摘要、revision 和 UTC 时间；dispatch 增加 in-flight 单飞并发保护；Gate close 固定 sha256 payloadHash。
+- `FIX3-RED/GREEN`：Supervisor `closeGate` 增加 sha256 摘要格式反例并实现与 AdmissionGate 一致的严格校验。
 
 ## 精确验证
 
 | argv | 退出码 | 结果与噪声 |
 | --- | ---: | --- |
-| `bun test tests/contract/intake/terminal-batch.test.ts tests/contract/intake/stop-coordinator.test.ts tests/contract/intake/permit-race.test.ts` | 0 | `21 pass / 0 fail / 59 expect`；覆盖 barrier、spool 永久 pending hard、ignored abort、丢回执 hash 锁定、跨 run permit、closure 严格校验、并发 dispatch 和 timeout 来源正负例；旧 permit 重复 dispatch 返回同一 receipt/unknown；无业务 stderr 噪声。 |
+| `bun test tests/contract/runtime/supervisor.test.ts tests/contract/intake/terminal-batch.test.ts tests/contract/intake/stop-coordinator.test.ts tests/contract/intake/permit-race.test.ts` | 0 | `23 pass / 0 fail / 64 expect`；额外覆盖 Supervisor 非法 payloadHash；无业务 stderr 噪声。 |
 | `npx tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types node src/types/runtime.ts src/runtime/incarnation.ts src/runtime/supervisor.ts src/runtime/supervisor-ipc.ts src/runtime/admission-gate.ts src/runtime/stop-coordinator.ts src/runtime/terminal-intake.ts` | 0 | P0-07/P0-09 runtime 模块严格类型检查通过。 |
 | `npm run build` | 0 | 五个 workspace 构建通过；无新增警告。 |
 | `npm run typecheck` | 0 | 五个 workspace 类型检查通过。 |
