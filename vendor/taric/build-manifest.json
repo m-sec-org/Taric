@@ -1,0 +1,52 @@
+{
+  "manifestVersion": "taric-approved-build/1",
+  "upstreamCommit": "19fb4ac69dcf4deeee41de9fa45b4f87f2f8e66",
+  "patchCommit": "19fb4acc69dcf4deeee41de9fa45b4f87f2f8e66",
+  "extensionContractVersion": "ez-buddy-lifecycle/1",
+  "registryDigest": "sha256:7387d1053745f0011acaa2872d3f97b807eee0e839b94a928fbb85435d0ba0d1",
+  "coreSchemaDigest": "sha256:2cb1b9341aabbfb6f837354e34132cc3c8d2081fb0625f977196716861a9217f",
+  "apiContractVersion": "1.5.0",
+  "adapterContractVersion": "1.1",
+  "adapterRuntimeVersion": "1.1",
+  "schemaVersion": "1.0.0",
+  "storageContractVersion": "authority-storage/5+ez-buddy-lifecycle/3",
+  "sqlSchemaVersion": "authority-sql/5+ez-buddy-lifecycle/3",
+  "approvalVersion": "ez-buddy-p0-06/1",
+  "packages": {
+    "@taric/schemas": {
+      "filename": "taric-schemas-1.1.0-approved-p0-06.tgz",
+      "sha512": "0c2956d46f3e2bf2d5f313a87f2a33dca559061c13a3f16526bcc71afdbefe027f343468a9b5a00f2c4b946f29027f69ecc5d29257b406a805c33ba59ef0a7dd",
+      "integrity": "sha512-DClW1G8+K/LV8xOofyoz3KVZBhwTo/FlJrzHGv2+/gJ/NDRoqbWgDyxLlG8pAn9p7MXSkle0BqgFwzulnvCn3Q==",
+      "bytes": 79878
+    },
+    "@taric/core": {
+      "filename": "taric-core-1.1.0-approved-p0-06.tgz",
+      "sha512": "2b939e61b5c72aaebd8c83525e66db17af2491bb85b2dc0903eb0eca228c3ec8795175e7c1a5fe83422260cb86a0b761323555b69ed62429cc1b605be5ea7a06",
+      "integrity": "sha512-K5OeYbXHKq69jINSXmbbF68kkbuFstwJA+sOyiKMPsh5UXXnwaX+g0IiYMuGoLdhMjVVtp7WJCnMG2Bb5ep6Bg==",
+      "bytes": 447810
+    },
+    "@taric/driver-bun-sqlite": {
+      "filename": "taric-driver-bun-sqlite-1.1.0-approved-p0-06.tgz",
+      "sha512": "4c5e689f015aa543947948709f8e68f3dd324d4cb5cd947fd79c7f5e3503657c3c9e53b46ccbe3044bd78847e7e541886f2ccf01920aa2b0df2f0259e3bd4466",
+      "integrity": "sha512-TF5onwFapUOUeUhwn45o890yTUy1zZR/15x/XjUDZXw8nlO0bMvjBEvXiEfn5UGIbyzPAZIKorDfLwJZ471EZg==",
+      "bytes": 6045
+    }
+  },
+  "conformance": {
+    "commands": [
+      "npm run build",
+      "npm run typecheck",
+      "npm run verify:matrix",
+      "bun test packages/driver-bun-sqlite/test"
+    ],
+    "refs": [
+      "packages/core/test/ez-buddy",
+      "packages/driver-bun-sqlite/test/embedding-smoke.test.ts"
+    ]
+  },
+  "build": {
+    "toolchain": "bun 1.3.13; npm 11.6.2",
+    "generatedAt": "2026-11-07T10:27:03.744Z"
+  },
+  "approvedBuildDigest": "sha256:9d74e63fde1c0020482056a95f227f32a8c85f34bcb50c9ec1dc57469140e58b"
+}
