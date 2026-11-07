@@ -75,31 +75,31 @@ function serializeRecord(key: Buffer, envelope: DeliveryEnvelope): Buffer {
 }
 
 function parseHeader(value: unknown): Header {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail("corrupt_record", "spool 记录头不是对象");
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail("integrity_error", "spool 记录头不是对象");
   const candidate = value as Record<string, unknown>;
-  if (Object.keys(candidate).length !== headerKeys.length || headerKeys.some((key) => !Object.prototype.hasOwnProperty.call(candidate, key))) fail("corrupt_record", "spool 记录头字段无效");
-  if (candidate.version !== 1 || typeof candidate.id !== "string" || !candidate.id || typeof candidate.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(candidate.payloadHash) || typeof candidate.nonce !== "string" || typeof candidate.tag !== "string") fail("corrupt_record", "spool 记录头字段无效");
+  if (Object.keys(candidate).length !== headerKeys.length || headerKeys.some((key) => !Object.prototype.hasOwnProperty.call(candidate, key))) fail("integrity_error", "spool 记录头字段无效");
+  if (candidate.version !== 1 || typeof candidate.id !== "string" || !candidate.id || typeof candidate.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(candidate.payloadHash) || typeof candidate.nonce !== "string" || typeof candidate.tag !== "string") fail("integrity_error", "spool 记录头字段无效");
   let nonce: Buffer; let tag: Buffer;
-  try { nonce = strictBase64(candidate.nonce, 12); tag = strictBase64(candidate.tag, 16); } catch { fail("corrupt_record", "spool nonce 或 tag 编码无效"); }
-  if (nonce.length !== 12 || tag.length !== 16) fail("corrupt_record", "spool nonce 或 tag 长度无效");
+  try { nonce = strictBase64(candidate.nonce, 12); tag = strictBase64(candidate.tag, 16); } catch { fail("integrity_error", "spool nonce 或 tag 编码无效"); }
+  if (nonce.length !== 12 || tag.length !== 16) fail("integrity_error", "spool nonce 或 tag 长度无效");
   return candidate as Header;
 }
 
 function strictBase64(value: unknown, expectedBytes?: number): Buffer {
-  if (typeof value !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/.test(value)) fail("corrupt_record", "base64 编码不是规范形式");
+  if (typeof value !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/.test(value)) fail("integrity_error", "base64 编码不是规范形式");
   const bytes = Buffer.from(value, "base64");
-  if (expectedBytes !== undefined && bytes.length !== expectedBytes) fail("corrupt_record", "base64 字节长度不符合合同");
-  if (bytes.toString("base64") !== value) fail("corrupt_record", "base64 编码不是规范形式");
+  if (expectedBytes !== undefined && bytes.length !== expectedBytes) fail("integrity_error", "base64 字节长度不符合合同");
+  if (bytes.toString("base64") !== value) fail("integrity_error", "base64 编码不是规范形式");
   return bytes;
 }
 
 async function decodeRecord(key: Buffer, path: string): Promise<DeliveryEnvelope> {
   let bytes: Buffer;
-  try { bytes = await readFile(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") fail("gap", "spool 记录不存在"); fail("corrupt_record", `spool 记录无法读取: ${(error as Error).message}`); }
+  try { bytes = await readFile(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") fail("gap", "spool 记录不存在"); fail("integrity_error", `spool 记录无法读取: ${(error as Error).message}`); }
   const newline = bytes.indexOf(10);
-  if (newline <= 0 || newline === bytes.length - 1) fail("corrupt_record", "spool 记录缺少完整密文");
+  if (newline <= 0 || newline === bytes.length - 1) fail("integrity_error", "spool 记录缺少完整密文");
   let header: Header;
-  try { header = parseHeader(JSON.parse(bytes.subarray(0, newline).toString("utf8"))); } catch (error) { if (error instanceof SpoolError) throw error; fail("corrupt_record", "spool 记录头 JSON 无效"); }
+  try { header = parseHeader(JSON.parse(bytes.subarray(0, newline).toString("utf8"))); } catch (error) { if (error instanceof SpoolError) throw error; fail("integrity_error", "spool 记录头 JSON 无效"); }
   const nonce = Buffer.from(header.nonce, "base64"); const tag = Buffer.from(header.tag, "base64");
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, nonce);

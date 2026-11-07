@@ -127,6 +127,33 @@ test("已有 ACK 且残留正文损坏时重试必须返回完整性错误", asy
   }
 });
 
+test("已有 ACK 的截断、坏头 JSON 和坏头字段残留统一返回完整性错误", async () => {
+  const corruptions: Array<[string, (bytes: Uint8Array) => Uint8Array]> = [
+    ["截断密文", (bytes) => bytes.slice(0, -3)],
+    ["无效头 JSON", (bytes) => { const newline = bytes.indexOf(10); const bad = new TextEncoder().encode("{坏头"); const result = new Uint8Array(bad.length + 1 + bytes.length - newline - 1); result.set(bad); result[bad.length] = 10; result.set(bytes.slice(newline + 1), bad.length + 1); return result; }],
+    ["坏头字段", (bytes) => { const newline = bytes.indexOf(10); const bad = new TextEncoder().encode('{"version":2}'); const result = new Uint8Array(bad.length + 1 + bytes.length - newline - 1); result.set(bad); result[bad.length] = 10; result.set(bytes.slice(newline + 1), bad.length + 1); return result; }],
+  ];
+  for (const [label, mutate] of corruptions) {
+    const dir = await mkdtemp(join(tmpdir(), `ez-spool-ack-${label}-`));
+    const options = { root: dir, keyPath: join(dir, "key"), policy };
+    let spool = await openSpool(options);
+    try {
+      const item = makeEnvelope();
+      await spool.put(item);
+      await spool.close();
+      const record = join(dir, "records", (await readdir(join(dir, "records"))).find((name) => name.endsWith(".spool"))!);
+      const backup = new Uint8Array(await Bun.file(record).arrayBuffer());
+      spool = await openSpool(options);
+      await spool.ack(item.id, { receiptId: `ack-${label}` });
+      await writeFile(record, mutate(backup));
+      await expect(spool.ack(item.id, { receiptId: `ack-${label}` })).rejects.toMatchObject({ code: "integrity_error" });
+    } finally {
+      await spool.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("已有 ACK 字节占用后新的正文仍受总 quota 限制", async () => {
   const dir = await mkdtemp(join(tmpdir(), "ez-spool-ack-quota-"));
   const quotaPolicy = { maxBytes: 1800, maxEnvelopeBytes: 900, terminalReserveBytes: 0, retentionMs: 1000 };
