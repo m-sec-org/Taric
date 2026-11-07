@@ -56,9 +56,20 @@ function resolveClock(value: StopCoordinatorOptions["clock"]): StopClock {
   return value;
 }
 
-function payloadHashOf(closure: GateClosure): string | undefined {
-  const candidate = closure as GateClosure & { payloadHash?: unknown };
-  return typeof candidate.payloadHash === "string" ? candidate.payloadHash : undefined;
+function assertClosure(value: unknown, runId: string): asserts value is GateClosure {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("停止 closure 必须是对象");
+  const candidate = value as Record<string, unknown>;
+  if (!("payloadHash" in candidate)) throw new Error("停止 closure 缺少 payloadHash");
+  if (!("closedAt" in candidate)) throw new Error("停止 closure 缺少 closedAt");
+  if (!("gateRevision" in candidate)) throw new Error("停止 closure 缺少 gateRevision");
+  const keys = Reflect.ownKeys(candidate);
+  if (keys.length !== 4 || keys.some((key) => typeof key !== "string" || !["runId", "gateRevision", "payloadHash", "closedAt"].includes(key))) throw new Error("停止 closure 字段无效");
+  if (candidate.runId !== runId) throw new Error("停止关门记录与 runId 不匹配");
+  if (typeof candidate.gateRevision !== "number" || !Number.isSafeInteger(candidate.gateRevision) || candidate.gateRevision < 1) throw new Error("停止 closure gateRevision 无效");
+  if (typeof candidate.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(candidate.payloadHash)) throw new Error("停止 closure payloadHash 无效");
+  if (typeof candidate.closedAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(candidate.closedAt)) throw new Error("停止 closure closedAt 无效");
+  const parsed = new Date(candidate.closedAt);
+  if (Number.isNaN(parsed.getTime()) || (parsed.toISOString() !== candidate.closedAt && parsed.toISOString().replace(".000Z", "Z") !== candidate.closedAt)) throw new Error("停止 closure closedAt 无效");
 }
 
 export function createStopCoordinator(options: StopCoordinatorOptions = {}): StopCoordinator {
@@ -90,12 +101,10 @@ export function createStopCoordinator(options: StopCoordinatorOptions = {}): Sto
   const coordinator: StopCoordinator = {
     request(runId, closure) {
       if (typeof runId !== "string" || runId.length === 0) throw new Error("停止 runId 必须是非空字符串");
-      if (!closure || closure.runId !== runId) throw new Error("停止关门记录与 runId 不匹配");
+      assertClosure(closure, runId);
       const existing = statuses.get(runId);
       if (existing) {
-        const oldHash = payloadHashOf(existing.closure);
-        const newHash = payloadHashOf(closure);
-        if (oldHash !== undefined && newHash !== undefined && oldHash !== newHash) throw new Error("同一 run 的停止摘要冲突");
+        if (existing.closure.payloadHash !== closure.payloadHash) throw new Error("同一 run 的停止摘要冲突");
         if (existing.closure.gateRevision !== closure.gateRevision) throw new Error("同一 run 的停止关门版本冲突");
         return;
       }

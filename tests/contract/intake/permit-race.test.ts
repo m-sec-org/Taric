@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { createAdmissionGate } from "../../../src/runtime/admission-gate.js";
 
-const HASH_A = "sha256:f62369e3942b1ea3381c69e8bafdab6dd956f11fbc374371e2b870431776bd9";
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
+const HASH_A = "sha256:f62369e3942b1ea3381c69e8bafdab6dd956f11fbc374371e2b870431776bd90";
 const HASH_B = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 test("已授予许可在关门后仍保留绑定信息", () => {
@@ -47,4 +53,18 @@ test("被忽略的 abort 只登记 unknown，不清空关闭门", async () => {
   const result = await gate.dispatch!(permit, async () => { throw Object.assign(new Error("已忽略"), { name: "AbortError" }); });
   expect(result.status).toBe("unknown");
   expect(gate.isClosed("执行四")).toBe(true);
+});
+
+test("同一 permit 并发 dispatch 只执行一次并共享 outcome", async () => {
+  const gate = createAdmissionGate();
+  const permit = gate.grant("执行五");
+  const pending = deferred<{ receiptId: string }>();
+  let actions = 0;
+  const first = gate.dispatch!(permit, async () => { actions += 1; return pending.promise; });
+  const second = gate.dispatch!(permit, async () => { actions += 1; return { receiptId: "不应发送" }; });
+  pending.resolve({ receiptId: "回执并发" });
+  const outcomes = await Promise.all([first, second]);
+  expect(actions).toBe(1);
+  expect(outcomes[0]).toEqual(outcomes[1]);
+  expect(outcomes[0]).toMatchObject({ status: "receipt", receipt: { receiptId: "回执并发" } });
 });

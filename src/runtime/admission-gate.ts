@@ -43,6 +43,7 @@ export function createAdmissionGate(options: AdmissionGateOptions = {}): Admissi
   const states = new Map<string, { gateRevision: number; closure?: AdmissionClosure }>();
   const permits = new Map<string, Set<DispatchPermit>>();
   const outcomes = new WeakMap<object, DispatchOutcome>();
+  const inFlight = new WeakMap<object, Promise<DispatchOutcome>>();
 
   function requireRun(runId: string): void {
     if (typeof runId !== "string" || runId.length === 0) throw new Error("执行 runId 必须是非空字符串");
@@ -64,7 +65,7 @@ export function createAdmissionGate(options: AdmissionGateOptions = {}): Admissi
 
     close(runId, payloadHash) {
       requireRun(runId);
-      if (typeof payloadHash !== "string" || payloadHash.length === 0) throw new Error("终态 payloadHash 必须是非空字符串");
+      if (typeof payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(payloadHash)) throw new Error("终态 payloadHash 必须是 sha256 摘要");
       const state = states.get(runId) ?? { gateRevision: 0 };
       if (state.closure) {
         if (state.closure.payloadHash !== payloadHash) throw new Error("同一 run 的终态摘要冲突");
@@ -94,15 +95,23 @@ export function createAdmissionGate(options: AdmissionGateOptions = {}): Admissi
       if (previous) return previous;
       const state = states.get(permit.runId);
       if (!state || permit.gateRevision !== (state.closure ? state.closure.gateRevision - 1 : state.gateRevision)) throw new Error("发送许可版本无效");
+      const running = inFlight.get(permit);
+      if (running) return running;
+      const operation = (async () => {
+        try {
+          const receipt = await action();
+          return { runId: permit.runId, permit, status: "receipt" as const, receipt };
+        } catch (error) {
+          return { runId: permit.runId, permit, status: "unknown" as const, error };
+        }
+      })();
+      inFlight.set(permit, operation);
       try {
-        const receipt = await action();
-        const outcome = { runId: permit.runId, permit, status: "receipt" as const, receipt };
+        const outcome = await operation;
         outcomes.set(permit, outcome);
         return outcome;
-      } catch (error) {
-        const outcome = { runId: permit.runId, permit, status: "unknown" as const, error };
-        outcomes.set(permit, outcome);
-        return outcome;
+      } finally {
+        inFlight.delete(permit);
       }
     },
 

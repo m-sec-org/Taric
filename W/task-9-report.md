@@ -8,12 +8,14 @@
 - `VERIFIED`：grace 3 秒、hard 10 秒由单调 `FakeClock` 推进；挂起 grace 回调、挂起 spool 和重复 final 均不会重置 hard 期限或重开门。
 - `FIX-RED`：独立审查复现 permit 无发送屏障、畸形 batch 绕过、业务 `code:timeout` 冒充 pending、公共 closure 缺 hash 四项失败。
 - `FIX-GREEN`：增加 `AdmissionGate.dispatch/consume` 发送前重验和 receipt/unknown 结果；严格封闭工具调用对象、允许工具名和非空 JSON arguments；Authority unavailable 要求 `source:authority_transport` 与固定 transport code；公共 `GateClosure` 固定 payloadHash。
+- `FIX2-RED`：复现无来源 authority/transport message 误判、跨 run permit 交付、缺 hash closure 接受和同 permit 并发 action 重复执行。
+- `FIX2-GREEN`：删除无来源 message 推断；Terminal Intake 在 close/request 前校验 permit runId；StopCoordinator 严格校验 closure 字段、摘要、revision 和 UTC 时间；dispatch 增加 in-flight 单飞并发保护；Gate close 固定 sha256 payloadHash。
 
 ## 精确验证
 
 | argv | 退出码 | 结果与噪声 |
 | --- | ---: | --- |
-| `bun test tests/contract/intake/terminal-batch.test.ts tests/contract/intake/stop-coordinator.test.ts tests/contract/intake/permit-race.test.ts` | 0 | `17 pass / 0 fail / 45 expect`；覆盖 barrier、spool 永久 pending hard、ignored abort、丢回执 hash 锁定和 timeout 正负例；旧 permit 重复 dispatch 返回同一 receipt/unknown；无业务 stderr 噪声。 |
+| `bun test tests/contract/intake/terminal-batch.test.ts tests/contract/intake/stop-coordinator.test.ts tests/contract/intake/permit-race.test.ts` | 0 | `21 pass / 0 fail / 59 expect`；覆盖 barrier、spool 永久 pending hard、ignored abort、丢回执 hash 锁定、跨 run permit、closure 严格校验、并发 dispatch 和 timeout 来源正负例；旧 permit 重复 dispatch 返回同一 receipt/unknown；无业务 stderr 噪声。 |
 | `npx tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types node src/types/runtime.ts src/runtime/incarnation.ts src/runtime/supervisor.ts src/runtime/supervisor-ipc.ts src/runtime/admission-gate.ts src/runtime/stop-coordinator.ts src/runtime/terminal-intake.ts` | 0 | P0-07/P0-09 runtime 模块严格类型检查通过。 |
 | `npm run build` | 0 | 五个 workspace 构建通过；无新增警告。 |
 | `npm run typecheck` | 0 | 五个 workspace 类型检查通过。 |

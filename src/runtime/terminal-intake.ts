@@ -78,7 +78,6 @@ export function isAuthorityUnavailable(error: unknown): boolean {
   const candidate = error as { code?: unknown; source?: unknown; name?: unknown; message?: unknown };
   if (candidate.source === "authority_transport" && typeof candidate.code === "string" && AUTHORITY_UNAVAILABLE_CODES.has(candidate.code)) return true;
   if ((candidate.name === "TimeoutError" || candidate.name === "ConnectTimeoutError") && candidate.source === "authority_transport") return true;
-  if (typeof candidate.message === "string" && /(?:authority|manager|transport|连接|传输).*(?:timeout|timed out|超时|断连|不可用)|(?:timeout|timed out|超时|断连|不可用).*(?:authority|manager|transport|连接|传输)/i.test(candidate.message)) return true;
   return false;
 }
 
@@ -98,6 +97,7 @@ export function createTerminalIntake(options: TerminalIntakeOptions): { accept(e
     async accept(envelope) {
       assertDeliveryEnvelope(envelope);
       if (envelope.body.submissionKind !== "final") throw new Error("Terminal Intake 只接受 final 报告");
+      if (options.permit && options.permit.runId !== envelope.runId) throw new Error("permit 与 envelope runId 不匹配");
 
       // close 与 request 在同一同步调用点完成，后续 I/O 不得延迟 hard stop。
       const closure = options.gate.close(envelope.runId, envelope.payloadHash);

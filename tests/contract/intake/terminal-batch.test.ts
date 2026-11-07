@@ -53,7 +53,7 @@ test("工具批次严格拒绝空值、缺参数和未知字段", () => {
 test("关门后不再授予新的发送许可", () => {
   const gate = createAdmissionGate();
   const old = gate.grant("执行一");
-  gate.close("执行一", "sha256:f62369e3942b1ea3381c69e8bafdab6dd956f11fbc374371e2b870431776bd9");
+  gate.close("执行一", "sha256:f62369e3942b1ea3381c69e8bafdab6dd956f11fbc374371e2b870431776bd90");
   expect(() => gate.grant("执行一")).toThrow("执行准入已关闭");
   expect(old.runId).toBe("执行一");
 });
@@ -93,11 +93,30 @@ test("业务拒绝保持原错误且 spool 失败记录独立 gap", async () => 
 test("业务 timeout 不得冒充 Authority pending，明确 transport timeout 才可 pending", () => {
   expect(isAuthorityUnavailable({ code: "timeout" })).toBe(false);
   expect(isAuthorityUnavailable(new Error("request timeout"))).toBe(false);
+  expect(isAuthorityUnavailable(new Error("authority timeout"))).toBe(false);
+  expect(isAuthorityUnavailable(new Error("authority request timed out"))).toBe(false);
+  expect(isAuthorityUnavailable(new Error("transport timeout"))).toBe(false);
   expect(isAuthorityUnavailable({ code: "request_timeout", source: "authority_transport" })).toBe(true);
   expect(isAuthorityUnavailable({ code: "manager_disconnect", source: "authority_transport" })).toBe(true);
-  expect(isAuthorityUnavailable(new Error("transport timeout"))).toBe(true);
+  expect(isAuthorityUnavailable(new Error("transport timeout"))).toBe(false);
   expect(isAuthorityUnavailable(new Error("IPC 请求超时"))).toBe(false);
-  expect(isAuthorityUnavailable(new Error("Authority transport request timeout"))).toBe(true);
+  expect(isAuthorityUnavailable(new Error("Authority transport request timeout"))).toBe(false);
+  expect(isAuthorityUnavailable({ name: "TimeoutError", source: "authority_transport" })).toBe(true);
+});
+
+test("跨 run permit 在关门前即被拒绝且不触发停止或交付", async () => {
+  const gate = createAdmissionGate();
+  const permit = gate.grant("执行二");
+  const calls: string[] = [];
+  const intake = createTerminalIntake({
+    gate,
+    permit,
+    stop: { request: () => { calls.push("stop"); } },
+    spool: { put: async () => { calls.push("spool"); return { id: "交付一", payloadHash: digest(body), state: "pending_commit" }; } },
+    deliver: async () => { calls.push("deliver"); return { ok: true }; },
+  });
+  await expect(intake.accept(envelope())).rejects.toThrow("permit 与 envelope runId 不匹配");
+  expect(calls).toEqual([]);
 });
 
 test("spool 永久 pending 时 hard 动作仍独立触发", () => {
