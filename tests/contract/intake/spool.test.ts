@@ -54,6 +54,7 @@ test("同一正文重复收件保持 pending_commit 且 ACK 持久后才删除",
     spool = await openSpool(options);
     expect(await spool.pending()).toEqual([]);
     await expect(spool.ack(item.id, receipt)).resolves.toBeUndefined();
+    await expect(spool.put(item)).rejects.toMatchObject({ code: "already_acked" });
   } finally {
     await spool.close();
     await rm(dir, { recursive: true, force: true });

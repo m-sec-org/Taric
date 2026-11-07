@@ -3,7 +3,7 @@
 ## 阶段
 
 - `RED`：2026-11-07，`bun test tests/contract/intake/spool.test.ts tests/integration/authority/spool-reopen.test.ts`，退出码 `1`；实现缺失，`0 pass / 2 fail`，日志为两个测试无法导入 `src/runtime/spool.ts`。
-- `IMPLEMENTED`：新增严格 DeliveryEnvelope、固定 spool policy、AES-256-GCM 加密记录、原子耐久提交、ACK receipt 和独立 worker 子进程。
+- `IMPLEMENTED`：新增严格 DeliveryEnvelope、固定 spool policy、AES-256-GCM 加密记录、原子耐久提交、ACK receipt 和独立 worker 子进程；已确认交付的 ID 不能重新入队。
 - `VERIFIED`：指定 Bun 用例、模块 TypeScript 检查、全仓 build/typecheck/matrix 已执行。
 
 ## 实现边界
@@ -18,7 +18,7 @@
 
 | argv | 退出码 | 结果与噪声 |
 | --- | ---: | --- |
-| `bun test tests/contract/intake/spool.test.ts tests/integration/authority/spool-reopen.test.ts` | 0 | `6 pass / 0 fail / 14 expect`；覆盖冷重开、幂等冲突、ACK 持久删除、坏 tag、密钥缺失、半写、配额和终态预留。stderr 仅 worker 关闭期间无业务错误。 |
+| `bun test tests/contract/intake/spool.test.ts tests/integration/authority/spool-reopen.test.ts` | 0 | `6 pass / 0 fail / 15 expect`；覆盖冷重开、幂等冲突、ACK 持久删除、已确认 ID 重入队、坏 tag、密钥缺失、半写、配额和终态预留。stderr 仅 worker 关闭期间无业务错误。 |
 | `npx tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck src/types/delivery.ts src/config/spool-policy.ts src/runtime/spool.ts src/runtime/spool-worker.ts` | 0 | 新增模块类型检查通过。 |
 | `npm run build` | 0 | 五个 workspace 构建通过。 |
 | `npm run typecheck` | 0 | 五个 workspace 类型检查通过。 |

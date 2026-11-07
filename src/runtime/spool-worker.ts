@@ -112,6 +112,19 @@ async function validateAcks(root: string): Promise<void> {
   }
 }
 
+async function readAck(root: string, id: string): Promise<{ payloadHash: string } | null> {
+  try {
+    const parsed = JSON.parse((await readFile(ackPath(root, id))).toString("utf8")) as Record<string, unknown>;
+    if (!parsed || Object.keys(parsed).length !== 4 || parsed.version !== 1 || parsed.id !== id || typeof parsed.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(parsed.payloadHash) || !parsed.authorityReceipt || typeof parsed.authorityReceipt !== "object" || Array.isArray(parsed.authorityReceipt)) fail("integrity_error", "ACK receipt 字段损坏");
+    assertJsonObject(parsed.authorityReceipt, "authorityReceipt");
+    return { payloadHash: parsed.payloadHash };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (error instanceof SpoolError) throw error;
+    fail("integrity_error", "ACK receipt 无法读取");
+  }
+}
+
 export class DirectSpool {
   readonly #options: SpoolOptions;
   readonly #key: Buffer;
@@ -146,6 +159,11 @@ export class DirectSpool {
       }
     }
     assertDeliveryEnvelope(envelope);
+    const acknowledged = await readAck(this.#options.root, envelope.id);
+    if (acknowledged) {
+      if (acknowledged.payloadHash !== envelope.payloadHash) fail("idempotency_conflict", "已确认交付的摘要不能替换");
+      fail("already_acked", "交付已存在持久 Authority receipt");
+    }
     const plaintextSize = Buffer.byteLength(canonicalJson(envelope), "utf8");
     if (plaintextSize > this.#options.policy.maxEnvelopeBytes) fail("quota_exceeded", "envelope 超过大小上限");
     const path = recordPath(this.#options.root, envelope.id);
