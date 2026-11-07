@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { startSupervisorProcess } from "../../helpers/supervisor.js";
+import { acquireOwnerLock } from "../../../src/runtime/incarnation.js";
 
 const linuxOnly = process.platform === "linux" ? test : test.skip;
 
@@ -63,6 +64,18 @@ linuxOnly("incarnation 持久写入失败时 owner 不得公布就绪", async ()
     await mkdir(incarnationPath);
     await expect(startSupervisorProcess({ dataRoot, lockPath, incarnationPath })).rejects.toThrow();
   } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+linuxOnly("同一 owner 锁路径不能产生两个排他 token", async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), "ez-buddy-owner-token-"));
+  const lockPath = join(dataRoot, "supervisor.lock");
+  const first = await acquireOwnerLock(lockPath);
+  try {
+    await expect(acquireOwnerLock(lockPath)).rejects.toThrow("owner 锁启动失败");
+  } finally {
+    await first.release();
     await rm(dataRoot, { recursive: true, force: true });
   }
 });

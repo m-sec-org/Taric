@@ -1,7 +1,8 @@
-import { chmod, lstat, mkdir, unlink, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createConnection, createServer, type Socket } from "node:net";
 import type { SupervisorClient } from "../types/runtime.js";
+import { isOwnerLock, type OwnerLock } from "./incarnation.js";
 
 export type SupervisorIpcCommand = "closeGate" | "observe" | "stop";
 export type SupervisorIpcRequest = {
@@ -15,7 +16,7 @@ export type SupervisorIpcRequest = {
 
 export type SupervisorIpcOptions = {
   socketPath: string;
-  ownerLock: FileHandle;
+  ownerLock: OwnerLock;
   supervisor: SupervisorClient;
   capabilities: ReadonlyMap<string, string>;
   verifyPeer: (socket: Socket) => boolean | Promise<boolean>;
@@ -65,7 +66,7 @@ async function removeStaleSocket(socketPath: string): Promise<void> {
 
 export async function createSupervisorIpcServer(options: SupervisorIpcOptions): Promise<{ close(): Promise<void>; socketPath: string }> {
   if (!options.verifyPeer) throw new Error("IPC 必须提供可信 peer 验证器");
-  if (!options.ownerLock) throw new Error("IPC 必须由固定 owner 锁持有者启动");
+  if (!isOwnerLock(options.ownerLock)) throw new Error("IPC 必须提供排他 owner token");
   const max = options.maxMessageBytes ?? 64 * 1024;
   const deadline = options.deadlineMs ?? 5_000;
   await mkdir(dirname(options.socketPath), { recursive: true, mode: 0o700 });
