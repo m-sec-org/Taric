@@ -1,11 +1,11 @@
-import { chmod, lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, rename, unlink, type FileHandle } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export async function readBootId(path = "/proc/sys/kernel/random/boot_id"): Promise<string> {
   const value = (await readFile(path, "utf8")).trim();
-  if (!value || !/^[0-9a-fA-F-]{8,}$/.test(value)) throw new Error("无法读取可信 boot_id");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) throw new Error("无法读取可信 boot_id");
   return value;
 }
 
@@ -49,13 +49,18 @@ export async function advanceIncarnation(path: string): Promise<string> {
   return next;
 }
 
-export async function ensureFixedLockFile(path: string): Promise<void> {
+export async function openFixedLock(path: string): Promise<FileHandle> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await chmod(dirname(path), 0o700);
   const handle = await open(path, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-  await handle.close();
   const info = await lstat(path);
-  if (!info.isFile()) throw new Error("监管锁路径必须是固定普通文件");
+  if (!info.isFile()) { await handle.close(); throw new Error("监管锁路径必须是固定普通文件"); }
+  return handle;
+}
+
+export async function ensureFixedLockFile(path: string): Promise<void> {
+  const handle = await openFixedLock(path);
+  await handle.close();
 }
 
 export async function removeIncarnationForTest(path: string): Promise<void> {

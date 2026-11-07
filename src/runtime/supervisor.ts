@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ensureFixedLockFile, readBootId, advanceIncarnation } from "./incarnation.js";
+import { openFixedLock, readBootId, advanceIncarnation } from "./incarnation.js";
 import { assertPhysicalObservation, type GateClosure, type PhysicalObservation, type RuntimeIdentity, type SupervisorClient } from "../types/runtime.js";
 
 export type SupervisorOptions = {
@@ -13,6 +13,7 @@ export type SupervisorOptions = {
 export class Supervisor implements SupervisorClient {
   private readonly gates = new Map<string, { payloadHash: string; closure: GateClosure }>();
   private readonly stopped = new Set<string>();
+  private readonly stopping = new Map<string, Promise<void>>();
   private readonly options: SupervisorOptions;
 
   constructor(options: SupervisorOptions = {}) { this.options = options; }
@@ -41,8 +42,20 @@ export class Supervisor implements SupervisorClient {
   async stop(runId: string): Promise<void> {
     if (!runId) throw new Error("停止请求缺少 runId");
     if (this.stopped.has(runId)) return;
-    this.stopped.add(runId);
-    if (this.options.stop) await this.options.stop(runId);
+    const existing = this.stopping.get(runId);
+    if (existing) return existing;
+    const operation = (async () => {
+      if (this.options.stop) await this.options.stop(runId);
+      this.stopped.add(runId);
+    })();
+    this.stopping.set(runId, operation);
+    try {
+      await operation;
+    } catch (error) {
+      this.stopping.delete(runId);
+      throw error;
+    }
+    this.stopping.delete(runId);
   }
 }
 
@@ -53,9 +66,7 @@ export type LockedSupervisorOptions = {
   bootIdPath?: string;
 };
 
-export async function runLockedSupervisor(options: LockedSupervisorOptions): Promise<void> {
-  if (process.platform !== "linux") throw new Error("固定 flock 监管入口仅支持 Linux");
-  await ensureFixedLockFile(options.lockPath);
+async function runOwnedSupervisor(options: LockedSupervisorOptions): Promise<void> {
   const bootId = await readBootId(options.bootIdPath);
   const incarnation = await advanceIncarnation(options.incarnationPath ?? `${options.dataRoot}/supervisor.incarnation`);
   process.stdout.write(`${JSON.stringify({ ready: true, bootId, supervisorIncarnation: incarnation })}\n`);
@@ -70,8 +81,13 @@ export type LockedSupervisorProcess = { pid: number; ready: Promise<boolean>; st
 
 export async function spawnLockedSupervisor(options: LockedSupervisorOptions): Promise<LockedSupervisorProcess> {
   if (process.platform !== "linux") throw new Error("固定 flock 监管入口仅支持 Linux");
-  await ensureFixedLockFile(options.lockPath);
-  const child = spawn("flock", ["--exclusive", "--nonblock", options.lockPath, process.execPath, fileURLToPath(import.meta.url), "--owned-supervisor", JSON.stringify(options)], { stdio: ["ignore", "pipe", "pipe"] });
+  const lockHandle = await openFixedLock(options.lockPath);
+  let child;
+  try {
+    child = spawn("flock", ["--exclusive", "--nonblock", "3", process.execPath, fileURLToPath(import.meta.url), "--owned-supervisor", JSON.stringify(options)], { stdio: ["ignore", "pipe", "pipe", lockHandle.fd] });
+  } finally {
+    await lockHandle.close();
+  }
   const ready = new Promise<boolean>((resolve, reject) => {
     let output = "";
     const timer = setTimeout(() => reject(new Error("监管进程就绪超时")), 5_000);
@@ -98,5 +114,5 @@ export async function spawnLockedSupervisor(options: LockedSupervisorOptions): P
 
 if (process.argv[2] === "--owned-supervisor") {
   const options = JSON.parse(process.argv[3] ?? "{}") as LockedSupervisorOptions;
-  await runLockedSupervisor(options);
+  await runOwnedSupervisor(options);
 }

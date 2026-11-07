@@ -31,6 +31,21 @@ test("缺失 boot_id 不能伪造启动身份", async () => {
   await expect(readBootId("/不存在的/boot_id")).rejects.toThrow();
 });
 
+test("boot_id 必须是规范 Linux UUID", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ez-buddy-boot-id-"));
+  try {
+    const path = join(root, "boot_id");
+    await writeFile(path, "--------\n");
+    await expect(readBootId(path)).rejects.toThrow("boot_id");
+    await writeFile(path, "550E8400-E29B-41D4-A716-446655440000\n");
+    await expect(readBootId(path)).rejects.toThrow("boot_id");
+    await writeFile(path, "550e8400-e29b-41d4-a716-446655440000\n");
+    await expect(readBootId(path)).resolves.toBe("550e8400-e29b-41d4-a716-446655440000");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("固定锁路径拒绝符号链接避免替换物理 inode", async () => {
   const root = await mkdtemp(join(tmpdir(), "ez-buddy-lock-link-"));
   try {
