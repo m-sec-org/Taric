@@ -1,0 +1,210 @@
+import { constants } from "node:fs";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { chmod, mkdir, open, readdir, readFile, rename, rm, stat, unlink, lstat } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { assertSpoolPolicy, type SpoolPolicy } from "../config/spool-policy.js";
+import { assertDeliveryEnvelope, assertJsonObject, canonicalJson, digest, SpoolError, type DeliveryEnvelope, type SpoolReceipt } from "../types/delivery.js";
+import type { JsonObject } from "../types/json.js";
+
+type SpoolOptions = { root: string; keyPath: string; policy: SpoolPolicy };
+type Header = { version: 1; id: string; payloadHash: string; nonce: string; tag: string };
+const headerKeys = ["version", "id", "payloadHash", "nonce", "tag"];
+const protocol = "ez-buddy-spool/1";
+
+function fail(code: string, message: string, details: JsonObject = {}): never { throw new SpoolError(code, message, details); }
+function encodedId(id: string): string { return Buffer.from(id, "utf8").toString("hex"); }
+function recordPath(root: string, id: string): string { return join(root, "records", `${encodedId(id)}.spool`); }
+function ackPath(root: string, id: string): string { return join(root, "acks", `${encodedId(id)}.ack`); }
+async function syncDirectory(path: string): Promise<void> { const handle = await open(path, "r"); try { await handle.sync(); } finally { await handle.close(); } }
+
+async function ensureKey(options: SpoolOptions): Promise<Buffer> {
+  await mkdir(options.root, { recursive: true, mode: 0o700 });
+  await chmod(options.root, 0o700);
+  await mkdir(join(options.root, "records"), { recursive: true, mode: 0o700 });
+  await mkdir(join(options.root, "acks"), { recursive: true, mode: 0o700 });
+  await chmod(join(options.root, "records"), 0o700); await chmod(join(options.root, "acks"), 0o700);
+  let info;
+  try { info = await lstat(options.keyPath); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (info) {
+    if (!info.isFile() || info.isSymbolicLink()) fail("key_invalid", "密钥路径必须是普通文件");
+    const key = await readFile(options.keyPath);
+    if (key.length !== 32) fail("key_invalid", "密钥必须是 32 字节 AES-256 密钥");
+    await chmod(options.keyPath, 0o600);
+    return key;
+  }
+  const existing = (await readdir(join(options.root, "records"))).filter((name) => name.endsWith(".spool"));
+  if (existing.length > 0) fail("key_missing", "已有收件记录但密钥缺失");
+  const key = randomBytes(32);
+  const handle = await open(options.keyPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+  try { await handle.writeFile(key); await handle.sync(); } finally { await handle.close(); }
+  await chmod(options.keyPath, 0o600); await syncDirectory(dirname(options.keyPath));
+  return key;
+}
+
+async function atomicWrite(path: string, bytes: Buffer): Promise<void> {
+  const temporary = `${path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+  const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+  try { await handle.write(bytes); await handle.sync(); } finally { await handle.close(); }
+  try { await rename(temporary, path); await syncDirectory(dirname(path)); } catch (error) { await rm(temporary, { force: true }); throw error; }
+}
+
+function serializeRecord(key: Buffer, envelope: DeliveryEnvelope): Buffer {
+  const plaintext = Buffer.from(canonicalJson(envelope), "utf8");
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(Buffer.from(`${protocol}:${envelope.id}:${envelope.payloadHash}`, "utf8"));
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const header: Header = { version: 1, id: envelope.id, payloadHash: envelope.payloadHash, nonce: nonce.toString("base64"), tag: cipher.getAuthTag().toString("base64") };
+  return Buffer.concat([Buffer.from(canonicalJson(header as unknown as JsonObject), "utf8"), Buffer.from("\n"), ciphertext]);
+}
+
+function parseHeader(value: unknown): Header {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail("corrupt_record", "spool 记录头不是对象");
+  const candidate = value as Record<string, unknown>;
+  if (Object.keys(candidate).length !== headerKeys.length || headerKeys.some((key) => !Object.prototype.hasOwnProperty.call(candidate, key))) fail("corrupt_record", "spool 记录头字段无效");
+  if (candidate.version !== 1 || typeof candidate.id !== "string" || !candidate.id || typeof candidate.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(candidate.payloadHash) || typeof candidate.nonce !== "string" || typeof candidate.tag !== "string") fail("corrupt_record", "spool 记录头字段无效");
+  let nonce: Buffer; let tag: Buffer;
+  try { nonce = Buffer.from(candidate.nonce, "base64"); tag = Buffer.from(candidate.tag, "base64"); } catch { fail("corrupt_record", "spool nonce 或 tag 编码无效"); }
+  if (nonce.length !== 12 || tag.length !== 16) fail("corrupt_record", "spool nonce 或 tag 长度无效");
+  return candidate as Header;
+}
+
+async function decodeRecord(key: Buffer, path: string): Promise<DeliveryEnvelope> {
+  let bytes: Buffer;
+  try { bytes = await readFile(path); } catch (error) { fail("corrupt_record", `spool 记录无法读取: ${(error as Error).message}`); }
+  const newline = bytes.indexOf(10);
+  if (newline <= 0 || newline === bytes.length - 1) fail("corrupt_record", "spool 记录缺少完整密文");
+  let header: Header;
+  try { header = parseHeader(JSON.parse(bytes.subarray(0, newline).toString("utf8"))); } catch (error) { if (error instanceof SpoolError) throw error; fail("corrupt_record", "spool 记录头 JSON 无效"); }
+  const nonce = Buffer.from(header.nonce, "base64"); const tag = Buffer.from(header.tag, "base64");
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", key, nonce);
+    decipher.setAAD(Buffer.from(`${protocol}:${header.id}:${header.payloadHash}`, "utf8"));
+    decipher.setAuthTag(tag);
+    const plaintext = Buffer.concat([decipher.update(bytes.subarray(newline + 1)), decipher.final()]);
+    const text = plaintext.toString("utf8");
+    if (!Buffer.from(text, "utf8").equals(plaintext)) fail("integrity_error", "spool 明文不是完整 UTF-8");
+    const parsed = JSON.parse(text) as unknown;
+    assertDeliveryEnvelope(parsed);
+    if (parsed.id !== header.id || parsed.payloadHash !== header.payloadHash || digest(parsed.body) !== parsed.payloadHash) fail("integrity_error", "spool 明文摘要或身份不匹配");
+    return parsed;
+  } catch (error) {
+    if (error instanceof SpoolError) throw error;
+    fail("integrity_error", "spool 密文认证失败");
+  }
+}
+
+async function recordBytes(root: string): Promise<number> {
+  const files = (await readdir(join(root, "records"))).filter((name) => name.endsWith(".spool"));
+  let total = 0; for (const file of files) total += (await stat(join(root, "records", file))).size; return total;
+}
+
+async function validateAcks(root: string): Promise<void> {
+  for (const file of (await readdir(join(root, "acks"))).filter((name) => name.endsWith(".ack"))) {
+    let parsed: unknown;
+    try { parsed = JSON.parse((await readFile(join(root, "acks", file))).toString("utf8")); } catch { fail("integrity_error", "ACK receipt JSON 损坏"); }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail("integrity_error", "ACK receipt 不是对象");
+    const value = parsed as Record<string, unknown>;
+    if (Object.keys(value).length !== 4 || value.version !== 1 || typeof value.id !== "string" || typeof value.payloadHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(value.payloadHash) || !value.authorityReceipt || typeof value.authorityReceipt !== "object" || Array.isArray(value.authorityReceipt)) fail("integrity_error", "ACK receipt 字段损坏");
+    assertJsonObject(value.authorityReceipt, "authorityReceipt");
+  }
+}
+
+export class DirectSpool {
+  readonly #options: SpoolOptions;
+  readonly #key: Buffer;
+  #closed = false;
+  private constructor(options: SpoolOptions, key: Buffer) { this.#options = options; this.#key = key; }
+  static async open(options: SpoolOptions): Promise<DirectSpool> {
+    assertSpoolPolicy(options.policy);
+    const key = await ensureKey(options);
+    const partials = (await readdir(join(options.root, "records"))).filter((name) => name.endsWith(".tmp"));
+    const ackPartials = (await readdir(join(options.root, "acks"))).filter((name) => name.endsWith(".tmp"));
+    if (partials.length > 0 || ackPartials.length > 0) fail("partial_write", "发现未完成的 spool 临时记录");
+    const spool = new DirectSpool(options, key);
+    await validateAcks(options.root);
+    for (const file of (await readdir(join(options.root, "records"))).filter((name) => name.endsWith(".spool"))) await decodeRecord(key, join(options.root, "records", file));
+    return spool;
+  }
+  #ensureOpen(): void { if (this.#closed) fail("closed", "spool 已关闭"); }
+  async put(envelope: DeliveryEnvelope): Promise<SpoolReceipt> {
+    this.#ensureOpen();
+    const candidate = envelope as unknown as Record<string, unknown>;
+    if (candidate && typeof candidate === "object" && typeof candidate.id === "string" && candidate.id.length > 0) {
+      const path = recordPath(this.#options.root, candidate.id);
+      try {
+        await stat(path);
+        const existing = await decodeRecord(this.#key, path);
+        if (typeof candidate.payloadHash !== "string" || candidate.payloadHash !== existing.payloadHash || !candidate.body || canonicalJson(existing.body) !== canonicalJson(candidate.body as never)) fail("idempotency_conflict", "同一交付 ID 的正文或摘要不一致");
+        assertDeliveryEnvelope(envelope);
+        return { id: envelope.id, payloadHash: envelope.payloadHash, state: "pending_commit" };
+      } catch (error) {
+        if (error instanceof SpoolError) throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    assertDeliveryEnvelope(envelope);
+    const plaintextSize = Buffer.byteLength(canonicalJson(envelope), "utf8");
+    if (plaintextSize > this.#options.policy.maxEnvelopeBytes) fail("quota_exceeded", "envelope 超过大小上限");
+    const path = recordPath(this.#options.root, envelope.id);
+    const bytes = serializeRecord(this.#key, envelope);
+    const used = await recordBytes(this.#options.root);
+    if (bytes.length > this.#options.policy.maxBytes || used + bytes.length + this.#options.policy.terminalReserveBytes > this.#options.policy.maxBytes) fail("quota_exceeded", "spool 配额不足，终态预留不可占用");
+    await atomicWrite(path, bytes);
+    return { id: envelope.id, payloadHash: envelope.payloadHash, state: "pending_commit" };
+  }
+  async pending(): Promise<DeliveryEnvelope[]> {
+    this.#ensureOpen(); const result: DeliveryEnvelope[] = [];
+    for (const file of (await readdir(join(this.#options.root, "records"))).filter((name) => name.endsWith(".spool")).sort()) {
+      const item = await decodeRecord(this.#key, join(this.#options.root, "records", file));
+      if (Date.now() - Date.parse(item.createdAt) > this.#options.policy.retentionMs) process.stderr.write(`告警：spool 收件 ${item.id} 已超过待交付保留期，仍保留未 ACK 数据\n`);
+      result.push(item);
+    }
+    return result.sort((a, b) => a.id.localeCompare(b.id));
+  }
+  async ack(id: string, authorityReceipt: JsonObject): Promise<void> {
+    this.#ensureOpen(); if (typeof id !== "string" || !id) fail("invalid_input", "ACK id 必须是非空字符串"); assertJsonObject(authorityReceipt, "authorityReceipt");
+    const path = recordPath(this.#options.root, id); const receiptPath = ackPath(this.#options.root, id);
+    try { await stat(receiptPath); return; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    let envelope: DeliveryEnvelope;
+    try { await stat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") fail("gap", "ACK 对应正文不存在"); throw error; }
+    envelope = await decodeRecord(this.#key, path);
+    const persisted = canonicalJson({ version: 1, id, payloadHash: envelope.payloadHash, authorityReceipt } as unknown as JsonObject);
+    await atomicWrite(receiptPath, Buffer.from(persisted, "utf8"));
+    await unlink(path); await syncDirectory(join(this.#options.root, "records"));
+  }
+  async close(): Promise<void> { this.#closed = true; }
+}
+
+type Request = { requestId: number; command: "init" | "put" | "pending" | "ack" | "close"; options?: SpoolOptions; envelope?: DeliveryEnvelope; id?: string; authorityReceipt?: JsonObject };
+let direct: DirectSpool | undefined;
+function respond(requestId: number, result?: unknown, error?: unknown): void {
+  const body = error instanceof SpoolError ? { requestId, ok: false, error: { code: error.code, message: error.message, details: error.details } } : error ? { requestId, ok: false, error: { code: "io_error", message: error instanceof Error ? error.message : "spool worker 失败" } } : { requestId, ok: true, result };
+  process.stdout.write(`${JSON.stringify(body)}\n`);
+}
+
+export function startSpoolWorkerProcess(): void {
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", async (chunk: string) => {
+    buffer += chunk;
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1); newline = buffer.indexOf("\n");
+      let request: Request;
+      try { request = JSON.parse(line) as Request; } catch { process.stderr.write("spool worker 收到无效 IPC JSON\n"); continue; }
+      try {
+        if (request.command === "init") { if (!request.options) fail("invalid_input", "worker 初始化缺少选项"); direct = await DirectSpool.open(request.options); respond(request.requestId, null); }
+        else if (!direct) fail("not_initialized", "worker 尚未初始化");
+        else if (request.command === "put") respond(request.requestId, await direct.put(request.envelope!));
+        else if (request.command === "pending") respond(request.requestId, await direct.pending());
+        else if (request.command === "ack") respond(request.requestId, await direct.ack(request.id!, request.authorityReceipt!));
+        else { await direct.close(); respond(request.requestId, null); process.exitCode = 0; process.stdin.pause(); }
+      } catch (error) { respond(request.requestId, undefined, error); }
+    }
+  });
+}
+
+if (process.argv.includes("--worker")) startSpoolWorkerProcess();
