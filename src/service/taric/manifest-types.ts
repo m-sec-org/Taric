@@ -18,3 +18,12 @@ export type BuildManifest = {
   conformance: { commands: string[]; refs: string[] };
   build: { toolchain: string; generatedAt: string };
 };
+export type ReleaseMetadata = {
+  upstreamCommit: string;
+  patchCommit: string;
+  extensionContractVersion: string;
+  approvalVersion: string;
+  packages: Record<string, { filename: string }>;
+  conformance: { commands: string[]; refs: string[] };
+  build: { toolchain: string; generatedAt: string };
+};

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
-import { openAuthority, type AuthorityPort, type BootstrapContext } from "../../src/service/taric/authority.js";
+import { openAuthorityForTests, type AuthorityPort, type BootstrapContext, type TestAuthorityContext } from "../../src/service/taric/authority.js";
 import type { BuildManifest } from "../../src/service/taric/manifest-types.js";
 
 export function readApprovedManifest(): BuildManifest {
@@ -11,14 +11,14 @@ export function readApprovedManifest(): BuildManifest {
   return JSON.parse(readFileSync(path, "utf8")) as BuildManifest;
 }
 
-export async function withRealAuthority(run: (authority: AuthorityPort, bootstrap: BootstrapContext) => Promise<void>): Promise<void> {
+export async function withRealAuthority(run: (authority: AuthorityPort, bootstrap: BootstrapContext, test: TestAuthorityContext) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "ez-buddy-p0-06-"));
   const contentRoot = join(root, "content");
   const databasePath = join(root, "authority.sqlite");
   const key = randomBytes(32);
   let authority: AuthorityPort | undefined;
   try {
-    authority = await openAuthority({
+    const opened = await openAuthorityForTests({
       databasePath,
       contentRoot,
       cursorKeyPath: join(contentRoot, ".taric-context-cursor-key.v1"),
@@ -31,14 +31,15 @@ export async function withRealAuthority(run: (authority: AuthorityPort, bootstra
         { role: "writer", id: "测试写入员", capabilities: ["read", "propose", "admit", "writer"] },
       ],
     });
-    await run(authority, authority.bootstrap);
+    authority = opened.authority;
+    await run(authority, authority.bootstrap, opened.test);
   } finally {
     if (authority) await authority.close();
     await rm(root, { recursive: true, force: true });
   }
 }
 
-export async function withColdAuthority(run: (authority: AuthorityPort, bootstrap: BootstrapContext) => Promise<void>): Promise<void> {
+export async function withColdAuthority(run: (authority: AuthorityPort, bootstrap: BootstrapContext, test: TestAuthorityContext) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "ez-buddy-p0-06-cold-"));
   const contentRoot = join(root, "content");
   const databasePath = join(root, "authority.sqlite");
@@ -46,13 +47,17 @@ export async function withColdAuthority(run: (authority: AuthorityPort, bootstra
   const manifestPath = resolve(new URL("../../vendor/taric/build-manifest.json", import.meta.url).pathname);
   const base = { databasePath, contentRoot, cursorKeyPath: join(contentRoot, ".taric-context-cursor-key.v1"), approvedManifestPath: manifestPath, reconciliationKey: key };
   let first: AuthorityPort | undefined;
+  let firstTest: TestAuthorityContext | undefined;
   let second: AuthorityPort | undefined;
+  let secondTest: TestAuthorityContext | undefined;
   try {
-    first = await openAuthority({ ...base, identities: [{ role: "operator", id: "冷恢复操作员", capabilities: ["operator", "audit", "read", "propose", "admit", "writer", "content"] }, { role: "host", id: "冷恢复主机", capabilities: ["work", "read", "propose", "content"] }, { role: "reviewer", id: "冷恢复审核员", capabilities: ["read", "review"] }, { role: "writer", id: "冷恢复写入员", capabilities: ["read", "writer", "propose", "admit"] }] });
+    const firstOpened = await openAuthorityForTests({ ...base, identities: [{ role: "operator", id: "冷恢复操作员", capabilities: ["operator", "audit", "read", "propose", "admit", "writer", "content"] }, { role: "host", id: "冷恢复主机", capabilities: ["work", "read", "propose", "content"] }, { role: "reviewer", id: "冷恢复审核员", capabilities: ["read", "review"] }, { role: "writer", id: "冷恢复写入员", capabilities: ["read", "writer", "propose", "admit"] }] });
+    first = firstOpened.authority; firstTest = firstOpened.test;
     const engagementId = first.bootstrap.engagementId;
     await first.close(); first = undefined;
-    second = await openAuthority({ ...base, identities: [{ role: "operator", id: "冷恢复操作员", engagement_id: engagementId, capabilities: ["operator", "audit", "read", "propose", "admit", "writer", "content"] }, { role: "host", id: "冷恢复主机", engagement_id: engagementId, capabilities: ["work", "read", "propose", "content"] }, { role: "reviewer", id: "冷恢复审核员", engagement_id: engagementId, capabilities: ["read", "review"] }, { role: "writer", id: "冷恢复写入员", engagement_id: engagementId, capabilities: ["read", "writer", "propose", "admit"] }] });
-    await run(second, second.bootstrap);
+    const secondOpened = await openAuthorityForTests({ ...base, identities: [{ role: "operator", id: "冷恢复操作员", engagement_id: engagementId, capabilities: ["operator", "audit", "read", "propose", "admit", "writer", "content"] }, { role: "host", id: "冷恢复主机", engagement_id: engagementId, capabilities: ["work", "read", "propose", "content"] }, { role: "reviewer", id: "冷恢复审核员", engagement_id: engagementId, capabilities: ["read", "review"] }, { role: "writer", id: "冷恢复写入员", engagement_id: engagementId, capabilities: ["read", "writer", "propose", "admit"] }] });
+    second = secondOpened.authority; secondTest = secondOpened.test;
+    await run(second, second.bootstrap, secondTest);
   } finally {
     if (first) await first.close();
     if (second) await second.close();

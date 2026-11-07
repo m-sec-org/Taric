@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION, EZ_BUDDY_LIFECYCLE_VERSION, SCHEMA_VERSION, coreSchema, operationContracts } from "@taric/schemas";
-import { AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_STORAGE_CONTRACT_VERSION } from "@taric/core";
-import { ADAPTER_CONTRACT_VERSION as CORE_ADAPTER_CONTRACT_VERSION } from "@taric/core";
+import { pathToFileURL } from "node:url";
 import type { JsonValue } from "../../types/json.js";
-import type { BuildManifest } from "./manifest-types.js";
+import type { BuildManifest, ReleaseMetadata } from "./manifest-types.js";
 export type { BuildManifest } from "./manifest-types.js";
 
 function canonical(value: JsonValue): string {
@@ -21,8 +19,10 @@ export function calculateApprovedBuildDigest(manifest: BuildManifest): string {
 }
 
 export function verifyCompatibility(expected: BuildManifest, observed: BuildManifest): void {
-  const fields: (keyof BuildManifest)[] = ["upstreamCommit", "patchCommit", "extensionContractVersion", "registryDigest", "coreSchemaDigest", "apiContractVersion", "adapterContractVersion", "adapterRuntimeVersion", "schemaVersion", "storageContractVersion", "sqlSchemaVersion", "approvedBuildDigest"];
+  const fields: (keyof BuildManifest)[] = ["manifestVersion", "upstreamCommit", "patchCommit", "extensionContractVersion", "registryDigest", "coreSchemaDigest", "apiContractVersion", "adapterContractVersion", "adapterRuntimeVersion", "schemaVersion", "storageContractVersion", "sqlSchemaVersion", "approvalVersion", "approvedBuildDigest"];
   for (const field of fields) if (expected[field] !== observed[field]) throw new Error(`构建兼容性不匹配: ${String(field)}`);
+  if (canonical(expected.conformance as unknown as JsonValue) !== canonical(observed.conformance as unknown as JsonValue)) throw new Error("构建兼容性不匹配: conformance");
+  if (canonical(expected.build as unknown as JsonValue) !== canonical(observed.build as unknown as JsonValue)) throw new Error("构建兼容性不匹配: build");
   const expectedPackages = expected.packages ?? {};
   const observedPackages = observed.packages ?? {};
   if (Object.keys(expectedPackages).sort().join("\0") !== Object.keys(observedPackages).sort().join("\0")) throw new Error("构建兼容性不匹配: package 闭包");
@@ -37,26 +37,42 @@ export async function readBuildManifest(path: string): Promise<BuildManifest> {
   return JSON.parse(await readFile(resolve(path), "utf8")) as BuildManifest;
 }
 
-export async function observeCompatibility(expected: BuildManifest, manifestPath: string): Promise<BuildManifest> {
+async function loadRuntime(runtimeRoot?: string): Promise<{ schemas: typeof import("@taric/schemas"); core: typeof import("@taric/core") }> {
+  if (!runtimeRoot) return { schemas: await import("@taric/schemas"), core: await import("@taric/core") };
+  const schemas = await import(pathToFileURL(join(resolve(runtimeRoot), "node_modules/@taric/schemas/dist/src/index.js")).href) as typeof import("@taric/schemas");
+  const core = await import(pathToFileURL(join(resolve(runtimeRoot), "node_modules/@taric/core/dist/index.js")).href) as typeof import("@taric/core");
+  return { schemas, core };
+}
+
+export async function observeCompatibility(expected: BuildManifest, manifestPath: string, runtimeRoot?: string): Promise<BuildManifest> {
   const packageRoot = join(resolve(manifestPath, ".."));
+  const metadata = JSON.parse(await readFile(join(packageRoot, "release-metadata.json"), "utf8")) as ReleaseMetadata;
+  const runtime = await loadRuntime(runtimeRoot);
+  const { schemas, core } = runtime;
   const packages: BuildManifest["packages"] = {};
-  for (const [name, artifact] of Object.entries(expected.packages ?? {})) {
+  for (const [name, artifact] of Object.entries(metadata.packages)) {
     const bytes = await readFile(join(packageRoot, artifact.filename));
     const sha512 = createHash("sha512").update(bytes).digest("hex");
     packages[name] = { ...artifact, sha512, integrity: packageSha512(bytes), bytes: bytes.byteLength };
   }
   const observed: BuildManifest = {
-    ...expected,
-    registryDigest: sha256(canonical(operationContracts as unknown as JsonValue)),
-    coreSchemaDigest: sha256(canonical(coreSchema as unknown as JsonValue)),
-    apiContractVersion: API_CONTRACT_VERSION,
-    adapterContractVersion: ADAPTER_CONTRACT_VERSION,
-    schemaVersion: SCHEMA_VERSION,
-    extensionContractVersion: EZ_BUDDY_LIFECYCLE_VERSION,
-    storageContractVersion: AUTHORITY_STORAGE_CONTRACT_VERSION,
-    sqlSchemaVersion: AUTHORITY_SQL_SCHEMA_VERSION,
-    adapterRuntimeVersion: CORE_ADAPTER_CONTRACT_VERSION,
+    manifestVersion: "taric-approved-build/1",
+    upstreamCommit: metadata.upstreamCommit,
+    patchCommit: metadata.patchCommit,
+    extensionContractVersion: metadata.extensionContractVersion,
+    registryDigest: sha256(canonical(schemas.operationContracts as unknown as JsonValue)),
+    coreSchemaDigest: sha256(canonical(schemas.coreSchema as unknown as JsonValue)),
+    apiContractVersion: schemas.API_CONTRACT_VERSION,
+    adapterContractVersion: schemas.ADAPTER_CONTRACT_VERSION,
+    schemaVersion: schemas.SCHEMA_VERSION,
+    storageContractVersion: core.AUTHORITY_STORAGE_CONTRACT_VERSION,
+    sqlSchemaVersion: core.AUTHORITY_SQL_SCHEMA_VERSION,
+    adapterRuntimeVersion: core.ADAPTER_CONTRACT_VERSION,
+    approvalVersion: metadata.approvalVersion,
     packages,
+    conformance: metadata.conformance,
+    build: metadata.build,
+    approvedBuildDigest: "",
   };
   observed.approvedBuildDigest = calculateApprovedBuildDigest(observed);
   return observed;

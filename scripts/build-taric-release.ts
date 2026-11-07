@@ -61,5 +61,6 @@ const manifestBase = {
 };
 const manifest: BuildManifest = { ...manifestBase, approvedBuildDigest: "" };
 manifest.approvedBuildDigest = calculateApprovedBuildDigest(manifest);
+await writeFile(join(destination, "release-metadata.json"), `${JSON.stringify({ upstreamCommit, patchCommit, extensionContractVersion: manifest.extensionContractVersion, approvalVersion: manifest.approvalVersion, packages: Object.fromEntries(Object.entries(packages).map(([name, artifact]) => [name, { filename: artifact.filename }])), conformance: manifest.conformance, build: manifest.build }, null, 2)}\n`);
 await writeFile(join(destination, "build-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 console.log(`已生成批准 Taric 构建: ${Object.values(packages).map((item) => item.filename).join(", ")}`);

@@ -140,7 +140,7 @@ function containsCheckpointReasoning(value: unknown): boolean {
 }
 function publicArtifactMetadata(row: import("./artifact-content-store.js").ArtifactRow): Record<string, unknown> {
     const { relative_dir: _relativeDir, manifest_path: _manifestPath, ...metadata } = row;
-    return metadata;
+    return Object.fromEntries(Object.entries(metadata).filter(([, value]) => value !== undefined));
 }
 function sanitizeModelValue(value: unknown): unknown {
     if (Array.isArray(value))

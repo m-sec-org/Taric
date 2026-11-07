@@ -1,0 +1,14 @@
+{
+  "name": "ez-buddy-approved-consumer",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@taric/schemas": "file:../taric-schemas-1.1.0-approved-p0-06.tgz",
+    "@taric/core": "file:../taric-core-1.1.0-approved-p0-06.tgz",
+    "@taric/driver-bun-sqlite": "file:../taric-driver-bun-sqlite-1.1.0-approved-p0-06.tgz"
+  },
+  "overrides": {
+    "@taric/schemas": "file:../taric-schemas-1.1.0-approved-p0-06.tgz",
+    "@taric/core": "file:../taric-core-1.1.0-approved-p0-06.tgz"
+  }
+}

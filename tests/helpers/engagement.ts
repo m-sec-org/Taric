@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { digest } from "@taric/core";
-import type { AuthorityPort, BootstrapContext } from "../../src/service/taric/authority.js";
+import type { AuthorityPort, BootstrapContext, TestAuthorityContext } from "../../src/service/taric/authority.js";
 import type { Fence, Principal } from "../../src/types/identity.js";
 
 export type AuthorizedFixture = { engagementId: string; host: Principal; operator: Principal; reviewer: Principal; writer: Principal; assignmentId: string; fence: Fence; sessionId: string; scopeRevision: string; processingAuthorizationRef: string };
@@ -20,7 +20,7 @@ async function uploadRoe(authority: AuthorityPort, bootstrap: BootstrapContext, 
   return authority.dispatch("artifact.store.commit", bootstrap.host, { ...common, upload_id: String(begin.upload_id), total_bytes: bytes.byteLength, chunk_count: 1, content_hash: hash(bytes) }) as Promise<{ content_ref: string; version: number }>;
 }
 
-export async function createAuthorizedFixture(authority: AuthorityPort, bootstrap: BootstrapContext): Promise<AuthorizedFixture> {
+export async function createAuthorizedFixture(authority: AuthorityPort, bootstrap: BootstrapContext, test: TestAuthorityContext): Promise<AuthorizedFixture> {
   const sessionId = "授权正文";
   const roe = await uploadRoe(authority, bootstrap, sessionId);
   const revised = await authority.dispatch("scope.revise", bootstrap.operator, {
@@ -33,12 +33,11 @@ export async function createAuthorizedFixture(authority: AuthorityPort, bootstra
   const activated = await authority.dispatch("eb.authority.activate", bootstrap.host, { engagementId: bootstrap.engagementId, requestId: randomUUID(), expectedRevision: 0, supervisorIncarnation: "测试监管实例", recoveryIncarnation: "测试恢复实例", approvedBuildDigest: bootstrap.approvedBuildDigest });
   const receipt = { supervisorIncarnation: "测试监管实例", inventoryDigest: digest([]), observedAt: new Date().toISOString(), unresolvedIds: [] };
   const context = { protocol: "ez-buddy-lifecycle/1", operation: "eb.authority.ready", engagementId: bootstrap.engagementId, managerEpoch: Number(activated.managerEpoch), expectedRevision: Number(activated.revision), receipt };
-  const signature = createHmac("sha256", bootstrap.reconciliationKey).update(canonical(context)).digest("hex");
+  const signature = createHmac("sha256", test.reconciliationKey).update(canonical(context)).digest("hex");
   const ready = await authority.dispatch("eb.authority.ready", bootstrap.host, { engagementId: bootstrap.engagementId, requestId: randomUUID(), expectedRevision: Number(activated.revision), managerEpoch: Number(activated.managerEpoch), reconciliationReceipt: { ...receipt, signature } });
-  if (!authority.fixtureCreateRecord) throw new Error("测试 Authority 缺少受信记录构造入口");
-  const resource = await authority.fixtureCreateRecord({ schema_version: "1.0.0", engagement_id: bootstrap.engagementId, kind: "resource", asset_type: "endpoint", identity: { origin: "http://127.0.0.1", path: "/" }, revision: 1, provenance: { host_id: bootstrap.host.id, producer_id: bootstrap.host.id, source_kind: "host" } }, "L2");
+  const resource = await test.createRecord({ schema_version: "1.0.0", engagement_id: bootstrap.engagementId, kind: "resource", asset_type: "endpoint", identity: { origin: "http://127.0.0.1", path: "/" }, revision: 1, provenance: { host_id: bootstrap.host.id, producer_id: bootstrap.host.id, source_kind: "host" } }, "L2");
   const resourceId = String(resource.id);
-  const observation = await authority.fixtureCreateRecord({ schema_version: "1.0.0", engagement_id: bootstrap.engagementId, kind: "observation", resource_ref: resourceId, observed_at: new Date().toISOString(), statement: "回环目标可达性观察", artifact_refs: [], limitations: [], provenance: { host_id: bootstrap.host.id, producer_id: bootstrap.host.id, source_kind: "host" } }, "L1");
+  const observation = await test.createRecord({ schema_version: "1.0.0", engagement_id: bootstrap.engagementId, kind: "observation", resource_ref: resourceId, observed_at: new Date().toISOString(), statement: "回环目标可达性观察", artifact_refs: [], limitations: [], provenance: { host_id: bootstrap.host.id, producer_id: bootstrap.host.id, source_kind: "host" } }, "L1");
   const dimension = { resource_ref: resourceId, test_category: "授权检查", conditions: [] };
   const manifest = await authority.dispatch("coverage.manifest.commit", bootstrap.operator, { engagement_id: bootstrap.engagementId, scope_revision_ref: revision, policy_digest: policyDigest, expected_cells: [dimension], idempotency_key: randomUUID() });
   const cell = await authority.dispatch("coverage.record", bootstrap.host, { engagement_id: bootstrap.engagementId, ...dimension, scope_revision_ref: revision, policy_digest: policyDigest, status: "not_tested", limitations: [], expected_version: 0, idempotency_key: randomUUID() });

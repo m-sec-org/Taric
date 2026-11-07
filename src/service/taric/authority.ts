@@ -1,14 +1,14 @@
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { AuthorityStore, createCoreService, registerTransportPrincipal, type Principal as CorePrincipal, type PrincipalRole as CorePrincipalRole, type CoreService } from "@taric/core";
-import { BunSqliteAuthorityDriver } from "@taric/driver-bun-sqlite";
+import { pathToFileURL } from "node:url";
+import type { Principal as CorePrincipal, PrincipalRole as CorePrincipalRole, CoreService, CanonicalRecord } from "@taric/core";
 import type { JsonObject, JsonValue } from "../../types/json.js";
 import type { Principal, PrincipalRole } from "../../types/identity.js";
 import { DomainError } from "../../types/errors.js";
 import { observeCompatibility, readBuildManifest, verifyCompatibility } from "./compatibility.js";
 import type { BuildManifest } from "./manifest-types.js";
 
-type CoreTrustedOptions = NonNullable<Parameters<typeof createCoreService>[2]>;
+type CoreTrustedOptions = NonNullable<Parameters<typeof import("@taric/core").createCoreService>[2]>;
 export type AuthorityOptions = {
   databasePath: string;
   contentRoot: string;
@@ -23,7 +23,6 @@ export type BootstrapContext = {
   readonly scopeId: string;
   readonly approvedBuildDigest: string;
   readonly approvalVersion: string;
-  readonly reconciliationKey: Uint8Array;
   readonly operator: Principal;
   readonly host: Principal;
   readonly reviewer: Principal;
@@ -34,8 +33,8 @@ export type AuthorityPort = {
   close(): Promise<void>;
   readonly bootstrap: BootstrapContext;
   readonly manifest: BuildManifest;
-  readonly fixtureCreateRecord?: (record: JsonObject, trustLevel?: "L1" | "L2") => Promise<JsonObject>;
 };
+export type TestAuthorityContext = { readonly reconciliationKey: Uint8Array; createRecord(record: Omit<CanonicalRecord, "id"> & { id?: never }, trustLevel?: "L1" | "L2"): Promise<JsonObject> };
 
 function requireJsonValue(value: unknown, ancestors = new Set<object>()): asserts value is JsonValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return;
@@ -62,10 +61,12 @@ export function requireJsonObject(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new DomainError("invalid_input", "Core 返回值必须是 JSON 对象");
   return value as JsonObject;
 }
-function omitUndefined(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => item === undefined ? null : omitUndefined(item));
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([, item]) => item !== undefined).map(([key, item]) => [key, omitUndefined(item)]));
+async function loadRuntime(): Promise<{ AuthorityStore: typeof import("@taric/core").AuthorityStore; createCoreService: typeof import("@taric/core").createCoreService; registerTransportPrincipal: typeof import("@taric/core").registerTransportPrincipal; BunSqliteAuthorityDriver: typeof import("@taric/driver-bun-sqlite").BunSqliteAuthorityDriver }> {
+  const runtimeRoot = process.env.EZ_BUDDY_TARIC_RUNTIME_ROOT;
+  if (!runtimeRoot) return { ...(await import("@taric/core")), BunSqliteAuthorityDriver: (await import("@taric/driver-bun-sqlite")).BunSqliteAuthorityDriver };
+  const core = await import(pathToFileURL(join(resolve(runtimeRoot), "node_modules/@taric/core/dist/index.js")).href) as typeof import("@taric/core");
+  const driver = await import(pathToFileURL(join(resolve(runtimeRoot), "node_modules/@taric/driver-bun-sqlite/dist/index.js")).href) as typeof import("@taric/driver-bun-sqlite");
+  return { ...core, BunSqliteAuthorityDriver: driver.BunSqliteAuthorityDriver };
 }
 
 function scopedPrincipal(binding: Omit<CorePrincipal, "transport_verified">, engagementId: string): Principal {
@@ -73,18 +74,19 @@ function scopedPrincipal(binding: Omit<CorePrincipal, "transport_verified">, eng
   return { role: binding.role, id: binding.id, engagementId };
 }
 
-export async function openAuthority(options: AuthorityOptions): Promise<AuthorityPort> {
+async function createAuthority(options: AuthorityOptions): Promise<{ authority: AuthorityPort; test: TestAuthorityContext }> {
+  const runtime = await loadRuntime();
   const contentRoot = resolve(options.contentRoot);
   const cursorKeyPath = resolve(options.cursorKeyPath);
   if (cursorKeyPath !== join(contentRoot, ".taric-context-cursor-key.v1")) throw new DomainError("validation_error", "cursorKeyPath 必须是 contentRoot 下的固定游标密钥路径");
   await mkdir(contentRoot, { recursive: true });
   const expected = await readBuildManifest(options.approvedManifestPath);
-  const observed = await observeCompatibility(expected, options.approvedManifestPath);
+  const observed = await observeCompatibility(expected, options.approvedManifestPath, process.env.EZ_BUDDY_TARIC_RUNTIME_ROOT);
   verifyCompatibility(expected, observed);
-  const store = new AuthorityStore(new BunSqliteAuthorityDriver(options.databasePath));
+  const store = new runtime.AuthorityStore(new runtime.BunSqliteAuthorityDriver(options.databasePath));
   let core: CoreService | undefined;
   try {
-    core = await createCoreService(store, contentRoot, { approvedBuildDigests: [expected.approvedBuildDigest], approvalVersion: expected.approvalVersion, reconciliationKey: Uint8Array.from(options.reconciliationKey) });
+    core = await runtime.createCoreService(store, contentRoot, { approvedBuildDigests: [expected.approvedBuildDigest], approvalVersion: expected.approvalVersion, reconciliationKey: Uint8Array.from(options.reconciliationKey) });
     const configured = options.identities;
     const globalOperator = configured.find((item) => item.role === "operator" && item.engagement_id === undefined);
     const scopedIds = [...new Set(configured.map((item) => item.engagement_id).filter((item): item is string => typeof item === "string" && item.length > 0))];
@@ -94,7 +96,7 @@ export async function openAuthority(options: AuthorityOptions): Promise<Authorit
     if (engagementId && !(await store.get(engagementId))) throw new DomainError("authorization_error", "批准身份绑定的 Engagement 不存在");
     if (!engagementId) {
       if (!globalOperator) throw new DomainError("authorization_error", "新建 Engagement 必须提供全局 operator 绑定");
-      const operatorBinding = registerTransportPrincipal({ ...globalOperator, transport_verified: true as const });
+      const operatorBinding = runtime.registerTransportPrincipal({ ...globalOperator, transport_verified: true as const });
       const initialized = await core.dispatch("engagement.init", operatorBinding, { name: "EZ-Buddy 生命周期", scope: { allowed_targets: ["127.0.0.1"], excluded_targets: [], rules_of_engagement_ref: "roe:ez-buddy-local" } });
       if (!initialized.ok) throw new DomainError(initialized.error.code, "Engagement 初始化被拒绝");
       const result = requireJsonObject(initialized.data);
@@ -116,24 +118,21 @@ export async function openAuthority(options: AuthorityOptions): Promise<Authorit
     const host = scopedPrincipal(byRole("host"), engagementId);
     const reviewer = scopedPrincipal(byRole("reviewer"), engagementId);
     const writer = scopedPrincipal(byRole("writer"), engagementId);
-    const bootstrap: BootstrapContext = { contentRoot, engagementId, scopeId, approvedBuildDigest: expected.approvedBuildDigest, approvalVersion: expected.approvalVersion, reconciliationKey: Uint8Array.from(options.reconciliationKey), operator, host, reviewer, writer };
+    const bootstrap: BootstrapContext = { contentRoot, engagementId, scopeId, approvedBuildDigest: expected.approvedBuildDigest, approvalVersion: expected.approvalVersion, operator, host, reviewer, writer };
     const createTrusted = (principal: Principal): CorePrincipal => {
       const binding = allBindings.find((item) => item.role === principal.role && item.id === principal.id && (item.engagement_id === principal.engagementId || item.engagement_id === undefined && principal.role === "operator"));
       if (!binding) throw new DomainError("authorization_error", "调用身份没有可信绑定");
-      return registerTransportPrincipal({ ...binding, engagement_id: principal.engagementId, transport_verified: true as const });
+      return runtime.registerTransportPrincipal({ ...binding, engagement_id: principal.engagementId, transport_verified: true as const });
     };
-    return {
+    const authority: AuthorityPort = {
       bootstrap,
       manifest: expected,
-      async fixtureCreateRecord(record, trustLevel = "L1") {
-        return requireJsonObject(await store.createRecord(record as never, trustLevel));
-      },
       async dispatch(operation, principal, request) {
         const trusted = createTrusted(principal);
         const response = await core!.dispatch(operation, trusted, request as Record<string, unknown>);
         if (!response.ok) throw new DomainError(response.error.code, `权威操作被拒绝: ${response.error.message}`, { operation });
         try {
-          return requireJsonObject(omitUndefined(response.data));
+          return requireJsonObject(response.data);
         } catch (error) {
           if (error instanceof DomainError) throw new DomainError(error.code, error.message, { operation });
           throw error;
@@ -141,8 +140,17 @@ export async function openAuthority(options: AuthorityOptions): Promise<Authorit
       },
       async close() { await core!.close(); },
     };
+    const test: TestAuthorityContext = { reconciliationKey: Uint8Array.from(options.reconciliationKey), async createRecord(record, trustLevel = "L1") { return requireJsonObject(await store.createRecord(record, trustLevel)); } };
+    return { authority, test };
   } catch (error) {
     if (core) await core.close(); else await store.close();
     throw error;
   }
+}
+
+export async function openAuthority(options: AuthorityOptions): Promise<AuthorityPort> {
+  return (await createAuthority(options)).authority;
+}
+export async function openAuthorityForTests(options: AuthorityOptions): Promise<{ authority: AuthorityPort; test: TestAuthorityContext }> {
+  return createAuthority(options);
 }

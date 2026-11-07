@@ -7,6 +7,7 @@ import { readApprovedManifest, withColdAuthority, withRealAuthority } from "../.
 import { DomainError } from "../../../src/types/errors.js";
 import { openAuthority } from "../../../src/service/taric/authority.js";
 import { verifyCompatibility } from "../../../src/service/taric/compatibility.js";
+import { observeCompatibility } from "../../../src/service/taric/compatibility.js";
 import { createAuthorizedFixture } from "../../helpers/engagement.js";
 
 test("真实 registry 与批准摘要不符时禁止激活", () => {
@@ -15,9 +16,18 @@ test("真实 registry 与批准摘要不符时禁止激活", () => {
   expect(() => verifyCompatibility(expected, observed)).toThrow("构建兼容性不匹配");
 });
 
+test("批准构建来源字段被篡改时独立观察仍拒绝", async () => {
+  const expected = readApprovedManifest();
+  const tampered = { ...expected, upstreamCommit: "伪造上游", patchCommit: "伪造补丁", approvalVersion: "伪造批准", build: { ...expected.build, toolchain: "伪造工具链" }, conformance: { commands: ["伪造命令"], refs: ["伪造证据"] } };
+  const observed = await observeCompatibility(tampered, resolve(import.meta.dir, "../../../vendor/taric/build-manifest.json"));
+  expect(observed.upstreamCommit).toBe(expected.upstreamCommit);
+  expect(observed.patchCommit).toBe(expected.patchCommit);
+  expect(() => verifyCompatibility(tampered, observed)).toThrow("构建兼容性不匹配");
+});
+
 test("嵌入真实 Authority 可创建带租约的分工", async () => {
-  await withRealAuthority(async (authority, bootstrap) => {
-    const fixture = await createAuthorizedFixture(authority, bootstrap);
+  await withRealAuthority(async (authority, bootstrap, test) => {
+    const fixture = await createAuthorizedFixture(authority, bootstrap, test);
     expect(fixture.fence.runId).toBeString();
     expect(fixture.fence.generation).toBeGreaterThan(0);
   });
@@ -33,6 +43,13 @@ test("真实 Authority 冷重开保留 Core 生成的 Engagement ID", async () =
 test("未授权身份不能借请求字段取得宿主权限", async () => {
   await withRealAuthority(async (authority, bootstrap) => {
     await expect(authority.dispatch("engagement.status", { role: "host", id: "伪造主机", engagementId: bootstrap.engagementId }, { engagement_id: bootstrap.engagementId })).rejects.toMatchObject({ code: "authorization_error" } satisfies Partial<DomainError>);
+  });
+});
+
+test("AuthorityPort 不暴露密钥或任意记录写入口", async () => {
+  await withRealAuthority(async (authority) => {
+    expect(Object.keys(authority.bootstrap)).not.toContain("reconciliationKey");
+    expect("fixtureCreateRecord" in authority).toBe(false);
   });
 });
 
