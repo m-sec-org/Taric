@@ -50,6 +50,7 @@ test("Solver 分派与启动意图同事务且没有虚构物理身份", async (
 });
 
 import { createPrincipal, uuidv7 } from "@taric/core";
+import { digest } from "../../core/dist/ez-buddy/digest.js";
 import { readyEbAuthority, createEbScope, uploadEbArtifact, ebDigest, createEbAssignment } from "../../core/test/helpers/ez-buddy.mjs";
 
 async function processingJob(f: Fixture, sourceRefs: string[] = [], expiresAt = new Date(Date.now() + 7200000).toISOString()) {
@@ -70,6 +71,20 @@ async function bindProcessingSession(f: Fixture, execution: EbJobExecution, sess
   await f.dispatch("artifact.session.bind", host, { engagement_id: f.engagementId, session_id: sessionId, root: `${f.contentRoot}/${sessionId}`, mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: f.host.id });
   return host;
 }
+
+test("生产摘要直接用于处理授权和冻结任务且拒绝裸摘要或双前缀", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    await readyEbAuthority(f);
+    const authorizationRequest = { engagementId: f.engagementId, requestId: uuidv7(), roles: ["reviewer"], sourceRefs: [], expiresAt: new Date(Date.now() + 60000).toISOString(), budget: { tokens: 1000 }, policyDigest: digest({ policy: "固定策略" }) };
+    const authorization = await f.dispatch("eb.processing.authorize", f.operator, authorizationRequest);
+    const input = { reportId: "生产摘要合同" };
+    const request = { engagementId: f.engagementId, requestId: uuidv7(), kind: "review", input, inputDigest: digest(input), ...authorization, budget: authorizationRequest.budget };
+    const job = await f.dispatch("eb.job.enqueue", f.host, request);
+    expect((await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId })).input).toEqual(input);
+    for (const policyDigest of [authorizationRequest.policyDigest.slice(7), `sha256:${authorizationRequest.policyDigest}`]) await expect(f.dispatch("eb.processing.authorize", f.operator, { ...authorizationRequest, requestId: uuidv7(), policyDigest })).rejects.toMatchObject({ code: "validation_error" });
+    for (const inputDigest of [request.inputDigest.slice(7), `sha256:${request.inputDigest}`]) await expect(f.dispatch("eb.job.enqueue", f.host, { ...request, requestId: uuidv7(), inputDigest })).rejects.toMatchObject({ code: "validation_error" });
+  });
+});
 
 test("目标授权过期后批准审核仍可续租、绑定会话、发布并提交", async () => {
   await withEbAuthority(async (f: Fixture) => {
@@ -204,6 +219,24 @@ test("提交审计故障同时回滚结果、Job、WorkRun、Attempt 与请求�
   });
 });
 
+test("公开完成转换不能绕过行政和 Solver 任务结果的原子提交", async () => {
+  for (const kind of ["review", "solver"]) {
+    await withEbAuthority(async (f: Fixture) => {
+      const job = kind === "solver" ? await createEbAssignment(f) : await processingJob(f);
+      const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId });
+      await expect(f.dispatch("work.transition", f.host, { engagement_id: f.engagementId, work_run_id: execution.fence.runId, generation: execution.fence.generation, status: "completed" })).rejects.toMatchObject({ code: "conflict" });
+      expect((await f.store.getWorkRun(execution.fence.runId)).status).toBe("claimed");
+      expect((await f.driver.get("SELECT status FROM attempts WHERE attempt_id=?", execution.fence.attemptId)).status).toBe("claimed");
+      expect((await f.dispatch("eb.job.query", f.host, { engagementId: f.engagementId, jobId: job.jobId })).status).toBe("running");
+      const result = { summary: "通过共享提交完成" };
+      await f.dispatch("eb.job.commit", f.host, { engagementId: f.engagementId, requestId: uuidv7(), execution, result });
+      expect((await f.store.getWorkRun(execution.fence.runId)).status).toBe("completed");
+      expect((await f.store.get(execution.workItemId)).status).toBe("completed");
+      expect((await f.dispatch("eb.job.query", f.host, { engagementId: f.engagementId, jobId: job.jobId })).result).toEqual(result);
+    });
+  }
+});
+
 test("行政会话不能借基础正文或历史能力绕过来源集合", async () => {
   await withEbAuthority(async (f: Fixture) => {
     const job = await processingJob(f);
@@ -219,6 +252,34 @@ test("行政会话不能借基础正文或历史能力绕过来源集合", async
     await f.dispatch("work.transition", host, { engagement_id: f.engagementId, work_run_id: execution.fence.runId, generation: 1, status: "failed" });
     await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId });
     await expect(f.dispatch("artifact.content.read", host, raw)).rejects.toMatchObject({ code: "stale_version" });
+  });
+});
+
+test("同主机的执行会话不能替换其他任务执行参数或自行领取权限", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    await createEbScope(f);
+    const source = await uploadEbArtifact(f, "授权正文", "只批准乙会话读取的正文");
+    const a = await processingJob(f);
+    const b = await processingJob(f, [source.content_ref]);
+    const queued = await processingJob(f);
+    const claim = (jobId: string) => f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId });
+    const executionA = await claim(a.jobId);
+    const executionB = await claim(b.jobId);
+    const hostA = await bindProcessingSession(f, executionA, "会话甲");
+    const hostB = await bindProcessingSession(f, executionB, "会话乙");
+    const read = (execution: EbJobExecution) => ({ engagementId: f.engagementId, execution, sourceRef: source.content_ref });
+    expect(Buffer.from((await f.dispatch("eb.processing.read", hostB, read(executionB))).data, "base64").toString()).toBe("只批准乙会话读取的正文");
+    expect(Buffer.from((await f.dispatch("eb.processing.read", f.host, read(executionB))).data, "base64").toString()).toBe("只批准乙会话读取的正文");
+    await expect(f.dispatch("eb.processing.read", hostA, read(executionA))).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.processing.read", hostA, read(executionB))).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.job.commit", hostA, { engagementId: f.engagementId, requestId: uuidv7(), execution: executionB, result: {} })).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.job.query", hostA, { engagementId: f.engagementId, jobId: b.jobId })).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.job.claim", hostA, { engagementId: f.engagementId, jobId: queued.jobId })).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("work.claim", hostA, { engagement_id: f.engagementId, work_item_id: queued.workItemId, agent_id: "越权领取" })).rejects.toMatchObject({ code: "authorization_error" });
+    expect((await f.dispatch("eb.job.query", hostA, { engagementId: f.engagementId, jobId: a.jobId })).status).toBe("running");
+    await f.dispatch("eb.job.commit", hostA, { engagementId: f.engagementId, requestId: uuidv7(), execution: executionA, result: { summary: "甲完成" } });
+    await f.dispatch("eb.job.commit", hostB, { engagementId: f.engagementId, requestId: uuidv7(), execution: executionB, result: { summary: "乙完成" } });
+    expect((await claim(queued.jobId)).workItemId).toBe(queued.workItemId);
   });
 });
 

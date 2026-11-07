@@ -1826,6 +1826,21 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
                 return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => {
+                    const sessionId = verifiedTransportSessions.get(principal);
+                    if (principal.role === "host" && sessionId) {
+                        const binding = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", actor.engagementId, sessionId);
+                        if (!binding) throw new ContractValidationError("authorization_error", "可信会话缺少持久项目绑定");
+                        if (binding.mode === "run-bound") {
+                            if (binding.owner_host !== actor.id) throw new ContractValidationError("authorization_error", "执行会话不属于当前主机");
+                            if (operation === "eb.job.commit" || operation === "eb.processing.read") {
+                                const execution = request.execution as EbJobExecution;
+                                if (execution.fence.runId !== binding.work_run_id || execution.fence.attemptId !== binding.attempt_id || execution.fence.generation !== binding.generation || execution.fence.owner !== binding.owner_host) throw new ContractValidationError("authorization_error", "请求执行不属于当前可信会话");
+                            } else if (operation === "eb.job.query") {
+                                const job = await tx.sql.get<{ active_run_ref: string }>("SELECT active_run_ref FROM eb_jobs WHERE job_id=? AND engagement_id=?", request.jobId, actor.engagementId);
+                                if (job?.active_run_ref !== binding.work_run_id) throw new ContractValidationError("authorization_error", "查询任务不属于当前可信会话");
+                            } else throw new ContractValidationError("authorization_error", "执行会话不能取得新的控制或执行权限");
+                        }
+                    }
                     if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
                     if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);
                     if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);

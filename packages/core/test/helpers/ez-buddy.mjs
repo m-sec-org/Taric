@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac, createHash } from "node:crypto";
-import { AuthorityStore, createCoreService, createPrincipal, uuidv7 } from "../../dist/index.js";
+import { AuthorityStore, createCoreService, createPrincipal, uuidv7, digest } from "../../dist/index.js";
 
 export const approvedBuildDigest = "sha256:dcc87e5dbd822de845876e7f096548e2aecd538a971c881af172b64cad7cca28";
 const receiptKey = Buffer.from("测试监管密钥仅用于受控夹具三十二字节");
@@ -53,7 +53,7 @@ export async function readyEbAuthority(f) {
   const context = { engagementId: f.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
   return f.dispatch("eb.authority.ready", f.host, { ...context, requestId: "盘点一", reconciliationReceipt: signedReceipt(context) });
 }
-export const ebDigest = (value) => `sha256:${createHash("sha256").update(canonical(value)).digest("hex")}`;
+export const ebDigest = digest;
 export async function enqueueEbJob(f, kind, input) {
   await readyEbAuthority(f);
   const { processingAuthorizationRef } = await f.dispatch("eb.processing.authorize", f.operator, {

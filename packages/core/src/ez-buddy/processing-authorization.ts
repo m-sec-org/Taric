@@ -56,7 +56,7 @@ export async function validateJobProcessingBinding(tx: EbTransaction, principal:
 }
 export async function validateProcessingBinding(sql: AuthoritySqlDriver, job: JobRow, hostId?: string): Promise<ProcessingBinding> {
   await requireControl(sql, job.engagement_id, hostId);
-  if (job.status === "completed" || `sha256:${digest(JSON.parse(job.input_body))}` !== job.input_digest) throw new DomainError("stale_version", "任务已经完成或冻结输入摘要不符");
+  if (job.status === "completed" || digest(JSON.parse(job.input_body)) !== job.input_digest) throw new DomainError("stale_version", "任务已经完成或冻结输入摘要不符");
   const binding = await sql.get<ProcessingBinding>("SELECT * FROM eb_processing_bindings WHERE job_id=? AND work_item_id=?", job.job_id, job.work_item_id);
   if (!binding || PROCESSING_ROLES[job.kind as keyof typeof PROCESSING_ROLES] !== binding.role) throw new DomainError("authorization_error", "任务缺少明确的行政处理绑定");
   const row = await sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE authorization_ref=? AND engagement_id=?", binding.authorization_ref, job.engagement_id);
@@ -69,7 +69,7 @@ export async function processingRunBinding(sql: AuthoritySqlDriver, body: Record
   const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", body.work_item_id);
   if (!job) return false;
   const control = await requireControl(sql, job.engagement_id, hostId, job.kind === "solver");
-  if (job.active_run_ref !== body.run_id || body.eb_manager_epoch !== control.manager_epoch || job.status === "completed" || `sha256:${digest(JSON.parse(job.input_body))}` !== job.input_digest) throw new DomainError("stale_version", "任务执行绑定、epoch 或冻结输入已失效");
+  if (job.active_run_ref !== body.run_id || body.eb_manager_epoch !== control.manager_epoch || job.status === "completed" || digest(JSON.parse(job.input_body)) !== job.input_digest) throw new DomainError("stale_version", "任务执行绑定、epoch 或冻结输入已失效");
   if (job.kind === "solver") return false;
   await validateProcessingBinding(sql, job, hostId);
   return true;

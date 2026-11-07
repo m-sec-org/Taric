@@ -3151,8 +3151,11 @@ export class AuthorityStore {
             const owner = { host_id: input.host_id, agent_id: input.agent_id };
             const priorBody = prior?.body ? JSON.parse(prior.body) as Record<string, unknown> : {};
             const taskSessionRef = input.task_session_ref ?? (typeof priorBody.task_session_ref === "string" ? priorBody.task_session_ref : undefined);
-            if (taskSessionRef && !(await this.sql.get("SELECT 1 FROM artifact_sessions WHERE engagement_id=? AND session_id=?", input.engagement_id, taskSessionRef)))
-                throw new ContractValidationError("authorization_error", "WorkRun task session is not registered in this Engagement");
+            if (taskSessionRef) {
+                const session = await this.sql.get<{ mode: string; work_run_id: string; owner_host: string }>("SELECT mode,work_run_id,owner_host FROM artifact_sessions WHERE engagement_id=? AND session_id=?", input.engagement_id, taskSessionRef);
+                if (!session) throw new ContractValidationError("authorization_error", "WorkRun task session is not registered in this Engagement");
+                if (session.mode === "run-bound" && (session.work_run_id !== runId || session.owner_host !== input.host_id)) throw new ContractValidationError("authorization_error", "执行会话不能领取其他 WorkRun");
+            }
             const body: Record<string, unknown> = { run_id: runId, work_item_id: input.work_item_id, engagement_id: input.engagement_id, status: "claimed", owner, generation, lease_expires_at: expiry, heartbeat_at: now.toISOString(), read_seq: Number(((await this.sql.get("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events")) as any).seq), work_item_version: Number(workItemRow.version), target_version: Number(item.target_version ?? workItemRow.version) };
             if (taskSessionRef)
                 body.task_session_ref = taskSessionRef;
@@ -4476,6 +4479,14 @@ export class AuthorityStore {
                 throw new ContractValidationError("conflict", `illegal work run transition: ${priorStatus} -> ${status}`);
             const body = JSON.parse(row.body) as Record<string, unknown>;
             const processing = await this.ezBuddyProcessingRun(body, hostId, status === "failed" || status === "cancelled");
+            if (status === "completed") {
+                const job = await this.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE work_item_id=?", row.work_item_id);
+                if (job) {
+                    const result = await this.sql.get<{ execution_body: string }>("SELECT execution_body FROM eb_job_results WHERE job_id=?", job.job_id);
+                    const execution = result ? JSON.parse(result.execution_body) as import("@taric/schemas").EbJobExecution : undefined;
+                    if (!execution || execution.fence.runId !== runId || execution.fence.attemptId !== body.attempt_ref || execution.fence.generation !== generation || execution.fence.owner !== hostId || execution.fence.managerEpoch !== body.eb_manager_epoch) throw new ContractValidationError("conflict", "任务完成必须在共享结果提交事务内执行");
+                }
+            }
             if (!processing && ["running", "checkpointed", "completed"].includes(status)) {
                 const itemRow = (await this.sql.get("SELECT body FROM records WHERE id=? AND kind='work_item'", row.work_item_id)) as { body?: string } | undefined;
                 const item = itemRow?.body ? JSON.parse(itemRow.body) as Record<string, unknown> : {};

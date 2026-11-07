@@ -50,7 +50,7 @@ export async function createEbTransaction(sql: AuthoritySqlDriver, principal: Eb
       if (inputDigest !== undefined) {
         const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=? AND engagement_id=?", fence.workItemId, actor.engagementId);
         const item = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=? AND kind='work_item'", fence.workItemId, actor.engagementId);
-        if (!job || !item || job.active_run_ref !== fence.runId || job.status === "completed" || job.input_digest !== inputDigest || `sha256:${digest(JSON.parse(job.input_body))}` !== inputDigest || body?.eb_manager_epoch !== fence.managerEpoch) throw new DomainError("stale_version", "当前 Job、WorkItem 与冻结输入绑定不符");
+        if (!job || !item || job.active_run_ref !== fence.runId || job.status === "completed" || job.input_digest !== inputDigest || digest(JSON.parse(job.input_body)) !== inputDigest || body?.eb_manager_epoch !== fence.managerEpoch) throw new DomainError("stale_version", "当前 Job、WorkItem 与冻结输入绑定不符");
       }
     },
   };

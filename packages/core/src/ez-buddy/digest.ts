@@ -40,5 +40,5 @@ export function canonicalJson(value: JsonValue): string {
   return serialize(value);
 }
 export function digest(value: JsonValue): string {
-  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+  return `sha256:${createHash("sha256").update(canonicalJson(value)).digest("hex")}`;
 }

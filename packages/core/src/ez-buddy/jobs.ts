@@ -10,7 +10,7 @@ import { digest } from "./digest.js";
 import { PROCESSING_ROLES, requireControl, requireProcessingSource, validateJobProcessingBinding, validateProcessingBinding, priorRequest, rememberRequest } from "./processing-authorization.js";
 import type { JobRow } from "./processing-authorization.js";
 
-export const inputDigest = (value: JsonObject): string => `sha256:${digest(value)}`;
+export const inputDigest = (value: JsonObject): string => digest(value);
 export async function readCurrentJob(sql: AuthoritySqlDriver, jobId: string): Promise<JobRow> {
   const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE job_id=?", jobId);
   if (!job) throw new DomainError("conflict", "任务不存在");
