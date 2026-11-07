@@ -27,7 +27,8 @@ for (const submissionKind of ["final", "incremental"]) {
   });
 }
 
-import { createPrincipal, uuidv7 } from "@taric/core";
+import { createPrincipal, uuidv7, compileSchema } from "@taric/core";
+import { coreSchema } from "@taric/schemas";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -313,3 +314,24 @@ test("全字节读取后的目录变化必须在短提交事务重新拒绝", as
     await f.driver.exec("DROP TRIGGER eb_report_catalog_changes");
   });
 });
+
+const validateReportContent = compileSchema({ ...coreSchema, $id: "https://taric.dev/test/report-base64", $ref: "#/$defs/ebReportContent" });
+
+for (const { bytes, canonical, noncanonical } of [
+  { bytes: [0], canonical: "AA==", noncanonical: "AB==" },
+  { bytes: [0, 0], canonical: "AAA=", noncanonical: "AAB=" },
+]) {
+  test(`真实报告原字节保持规范编码与锁定摘要一致并拒绝 ${noncanonical}`, async () => {
+    await withEbAuthority(async (f: Fixture) => {
+      const a = await prepareEbReport(f, { bytes: Buffer.from(bytes), chunkBytes: 1 });
+      expect(a.content.reportBytesBase64).toBe(canonical);
+      expect(validateReportContent(a.content)).toBe(true);
+      expect(validateReportContent({ ...a.content, reportBytesBase64: noncanonical })).toBe(false);
+      expect(a.acceptRequest.payloadHash).toBe(ebDigest({ ...a.content, reportBytesBase64: canonical }));
+      expect(a.acceptRequest.payloadHash).not.toBe(ebDigest({ ...a.content, reportBytesBase64: noncanonical }));
+      expect(await f.dispatch("eb.report.accept", a.host, a.acceptRequest)).toMatchObject({ status: "REPORT_ACCEPTED" });
+      const stored = await f.driver.get("SELECT payload_hash FROM eb_reports WHERE report_id=?", a.acceptRequest.reportId);
+      expect(stored.payload_hash).toBe(a.acceptRequest.payloadHash);
+    });
+  });
+}

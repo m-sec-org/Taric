@@ -173,3 +173,17 @@ test("Artifact references require either an external locator or an opaque conten
   assert.equal(validate({ media_type: "application/octet-stream" }), false);
   assert.equal(validate({ ...local, arbitrary_path: "/tmp/payload" }), false);
 });
+
+for (const reportBytesBase64 of ["AB==", "AAB="]) {
+  test(`报告内容合同拒绝尾部未使用位非零的编码 ${reportBytesBase64}`, () => {
+    const validate = compileSchema("ebReportContent");
+    assert.equal(validate({ ...fixtures.ebReportContent(), reportBytesBase64 }), false);
+  });
+}
+
+test("报告内容合同接受两类规范 padding 及无 padding 原字节编码", () => {
+  const validate = compileSchema("ebReportContent");
+  for (const reportBytesBase64 of ["", "AA==", "AQ==", "Ag==", "Aw==", "AAA=", "AAE=", "AAI=", "AAM=", "AAQ=", "AAU=", "AAY=", "AAc=", "AAg=", "AAk=", "AAo=", "AAs=", "AAw=", "AA0=", "AA4=", "AA8=", "AAAA"]) {
+    assert.equal(validate({ ...fixtures.ebReportContent(), reportBytesBase64 }), true, reportBytesBase64);
+  }
+});
