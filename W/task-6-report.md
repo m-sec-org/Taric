@@ -28,3 +28,23 @@
 - 未运行网络下载或外部 registry 发布；包来自当前工作树实际 `dist`，没有复用旧 tarball。
 - 当前测试使用 Bun SQLite 与本机临时目录；没有把 SQLite 结果冒充 Linux/Docker/多主机/PostgreSQL 生产认证。`verify:matrix` 仅说明当前扩展摘要和已执行范围，宿主 profile 仍未认证。
 - 构建日志中的 npm/Bun 版本和既有矩阵 JSON 是工具链输出，不包含 reconciliation key；密钥不写入 manifest、请求或报告。
+
+## 修复轮 1（FIX_BASE=`06ad48835e0fcde8337229fc7910d3c63d6a5db9`）
+
+- C1：新增 `vendor/taric/consumer/package.json`、冻结 `vendor/taric/consumer/bun.lock` 和 `probe.mjs`。`bun run import:taric-release --verify-runtime` 在隔离目录执行 `bun install --frozen-lockfile`，解析路径实际为 `vendor/taric/consumer/node_modules/@taric/{schemas,core,driver-bun-sqlite}`；随后设置 `EZ_BUDDY_TARIC_RUNTIME_ROOT`，Authority 动态加载这三个已安装包并完成真实 Engagement bootstrap。脚本 finally 删除 `node_modules` 和 probe 数据，不提交运行时目录。
+- I1：`observeCompatibility` 不再 spread expected；从 `release-metadata.json`、实际三包字节和实际安装 Core/schemas 导出常量显式构造 observed，并独立计算 `approvedBuildDigest`。测试覆盖 registry、upstream、patch、approval、toolchain、conformance 篡改拒绝及包闭包缺失拒绝。
+- I2：`AuthorityPort.bootstrap` 移除 reconciliation key；生产 AuthorityPort 移除任意 `fixtureCreateRecord`。测试专用 `TestAuthorityContext` 在 helper 闭包中承载 key 和受信 fixture seed，不出现在生产端口对象或 `Object.keys`。
+- M1：dispatch 直接执行 `requireJsonObject(response.data)`；Core `publicArtifactMetadata` 同时过滤未定义可选字段，保证真实 JSON 响应不需要宿主静默修剪。
+- M2：JobService claim 对 null、顶层字段、fence 字段、generation/epoch、input 和额外字段执行严格 wire 校验；malformed claim 测试先 RED 后 GREEN。
+
+修复轮命令与结果：
+
+| 命令 | 退出码 | 结果 |
+| --- | ---: | --- |
+| `bun run build:taric-release` | 0 | 重建三包；Core tgz 447837 bytes，manifest approved digest=`sha256:1790e4ef0f32395a421280cceb884b7c0eb885ef2117e6b04d722ef085555468` |
+| `bun run import:taric-release --verify-runtime` | 0 | frozen lock 安装 23 packages；隔离 consumer 实际运行包校验通过 |
+| `bun test tests/integration/authority/embedding.test.ts tests/integration/authority/clean-consumer.test.ts tests/service/lifecycle/jobs.test.ts` | 0 | 10 pass，15 assertions |
+| `npm run typecheck` | 0 | 五个 Taric workspace 类型检查通过 |
+| `npm run verify:matrix` | 0 | 矩阵重新生成并校验通过；implementation digest=`sha256:089de901c82de3005dcaba530f162a78cabbc64c4a0623426f8206134ca89b1e` |
+
+首次修复 RED 的精确失败包括：缺少 `release-metadata.json`、observed upstream 仍为篡改值、bootstrap 暴露 `reconciliationKey`、malformed claim 未拒绝、consumer probe 从 workspace 解析而非隔离 node_modules。上述失败均已由对应实现和 GREEN 命令闭合。

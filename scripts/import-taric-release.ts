@@ -28,5 +28,6 @@ if (verifyRuntime) {
     console.log("隔离 consumer 运行包校验通过");
   } finally {
     await rm(join(consumerRoot, "node_modules"), { recursive: true, force: true });
+    await rm(join(consumerRoot, "probe-data"), { recursive: true, force: true });
   }
 }

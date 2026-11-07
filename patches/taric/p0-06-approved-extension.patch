@@ -1,7 +1,7 @@
 From ee36fd76395a96f1c66479316ff67e01d36117cb Mon Sep 17 00:00:00 2001
 From: liuhongtao <liuhongtao@nsfocus.com>
 Date: Sat, 7 Nov 2026 14:40:09 +0800
-Subject: [PATCH 1/7] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
+Subject: [PATCH 1/8] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
  =?UTF-8?q?=EF=BC=9A=E5=A2=9E=E5=8A=A0=E5=8F=97=E6=8E=A7=E4=BA=8B=E5=8A=A1?=
  =?UTF-8?q?=E4=B8=8E=E6=8E=A7=E5=88=B6=E5=99=A8=E6=BF=80=E6=B4=BB?=
 MIME-Version: 1.0
@@ -1304,7 +1304,7 @@ index bc74fa8..6e8a554 100644
 From a9ab94b69e74838db8ea0b23886db5b9a2a983da Mon Sep 17 00:00:00 2001
 From: liuhongtao <liuhongtao@nsfocus.com>
 Date: Sat, 7 Nov 2026 15:48:53 +0800
-Subject: [PATCH 2/7] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
+Subject: [PATCH 2/8] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
  =?UTF-8?q?=EF=BC=9A=E5=A4=8D=E7=94=A8=E6=89=A7=E8=A1=8C=E7=A7=9F=E7=BA=A6?=
  =?UTF-8?q?=E5=B9=B6=E9=9A=94=E7=A6=BB=E8=A1=8C=E6=94=BF=E5=A4=84=E7=90=86?=
  =?UTF-8?q?=E6=9D=83=E9=99=90?=
@@ -2962,7 +2962,7 @@ index 0bc0782..c803012 100644
 From f2443706e4462abf72b1561e180130aa516fd9ed Mon Sep 17 00:00:00 2001
 From: liuhongtao <liuhongtao@nsfocus.com>
 Date: Sat, 7 Nov 2026 16:25:30 +0800
-Subject: [PATCH 3/7] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
+Subject: [PATCH 3/8] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
  =?UTF-8?q?=EF=BC=9A=E5=B0=81=E9=97=AD=E4=BB=BB=E5=8A=A1=E5=AE=8C=E6=88=90?=
  =?UTF-8?q?=E4=B8=8E=E4=BC=9A=E8=AF=9D=E8=B6=8A=E6=9D=83=E5=B9=B6=E7=BB=9F?=
  =?UTF-8?q?=E4=B8=80=E6=91=98=E8=A6=81=E5=90=88=E5=90=8C?=
@@ -3247,7 +3247,7 @@ index c3da2b3..1ece64d 100644
 From 713d57750fd55a6008a5bad85ee1ac596a4e869d Mon Sep 17 00:00:00 2001
 From: liuhongtao <liuhongtao@nsfocus.com>
 Date: Sat, 7 Nov 2026 17:02:55 +0800
-Subject: [PATCH 4/7] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
+Subject: [PATCH 4/8] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
  =?UTF-8?q?=EF=BC=9A=E5=8E=9F=E5=AD=90=E6=8E=A5=E6=94=B6=E6=8A=A5=E5=91=8A?=
  =?UTF-8?q?=E5=B9=B6=E5=88=9B=E5=BB=BA=E5=AE=A1=E6=A0=B8=E4=B8=8E=E5=81=9C?=
  =?UTF-8?q?=E6=AD=A2=E6=84=8F=E5=9B=BE?=
@@ -4491,7 +4491,7 @@ index c803012..aacef33 100644
 From 55d57fc390b84d2d74c31ee52a6e5145296bf570 Mon Sep 17 00:00:00 2001
 From: liuhongtao <liuhongtao@nsfocus.com>
 Date: Sat, 7 Nov 2026 17:15:12 +0800
-Subject: [PATCH 5/7] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
+Subject: [PATCH 5/8] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
  =?UTF-8?q?=EF=BC=9A=E4=B8=A5=E6=A0=BC=E6=A0=A1=E9=AA=8C=E6=8A=A5=E5=91=8A?=
  =?UTF-8?q?=E6=AD=A3=E6=96=87=E8=A7=84=E8=8C=83base64=E5=A1=AB=E5=85=85?=
  =?UTF-8?q?=E4=BD=8D?=
@@ -4586,7 +4586,7 @@ index 92ed77b..a3aeb11 100644
 From 27c46e41b038462bce74b6cda25debd178a74480 Mon Sep 17 00:00:00 2001
 From: liuhongtao <liuhongtao@nsfocus.com>
 Date: Sat, 7 Nov 2026 17:52:36 +0800
-Subject: [PATCH 6/7] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
+Subject: [PATCH 6/8] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
  =?UTF-8?q?=EF=BC=9A=E5=A2=9E=E5=8A=A0=E5=89=AF=E4=BD=9C=E7=94=A8=E7=A1=AE?=
  =?UTF-8?q?=E8=AE=A4=E4=B8=8E=E5=8E=86=E5=8F=B2=E6=81=A2=E5=A4=8D=E4=BA=8B?=
  =?UTF-8?q?=E5=8A=A1?=
@@ -6947,7 +6947,7 @@ index aacef33..80ad7ec 100644
 From 19fb4acc69dcf4deeee41de9fa45b4f87f2f8e66 Mon Sep 17 00:00:00 2001
 From: liuhongtao <liuhongtao@nsfocus.com>
 Date: Sat, 7 Nov 2026 18:10:45 +0800
-Subject: [PATCH 7/7] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
+Subject: [PATCH 7/8] =?UTF-8?q?=E7=94=9F=E5=91=BD=E5=91=A8=E6=9C=9F?=
  =?UTF-8?q?=EF=BC=9A=E4=BF=AE=E5=A4=8D=E6=81=A2=E5=A4=8D=E4=BC=9A=E8=AF=9D?=
  =?UTF-8?q?=E5=86=85=E9=83=A8=E6=91=84=E5=8F=96=E6=A0=85=E6=A0=8F?=
 MIME-Version: 1.0
@@ -7045,6 +7045,37 @@ index e0ae4a6..171922a 100644
  test("真实双连接竞争领取只有一方成功且领取后冷重开保留原回执", async () => {
    await withEbAuthority(async (f: any) => {
      const a = await prepareEbReport(f), manager = await currentEbManager(f);
+-- 
+2.39.2 (Apple Git-143)
+
+
+From db43de3d79eb2861e0bb4ee6381eea858d0892ec Mon Sep 17 00:00:00 2001
+From: liuhongtao <liuhongtao@nsfocus.com>
+Date: Sat, 7 Nov 2026 19:08:15 +0800
+Subject: [PATCH 8/8] =?UTF-8?q?=E4=BF=AE=E5=A4=8D=EF=BC=9A=E8=AE=A9?=
+ =?UTF-8?q?=E6=89=B9=E5=87=86=E6=9E=84=E5=BB=BA=E8=BF=9B=E5=85=A5=E9=9A=94?=
+ =?UTF-8?q?=E7=A6=BB=E8=BF=90=E8=A1=8C=E6=97=B6=E9=97=AD=E5=8C=85?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ packages/core/src/service.ts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/core/src/service.ts b/packages/core/src/service.ts
+index 761f879..1b3e9c1 100644
+--- a/packages/core/src/service.ts
++++ b/packages/core/src/service.ts
+@@ -140,7 +140,7 @@ function containsCheckpointReasoning(value: unknown): boolean {
+ }
+ function publicArtifactMetadata(row: import("./artifact-content-store.js").ArtifactRow): Record<string, unknown> {
+     const { relative_dir: _relativeDir, manifest_path: _manifestPath, ...metadata } = row;
+-    return metadata;
++    return Object.fromEntries(Object.entries(metadata).filter(([, value]) => value !== undefined));
+ }
+ function sanitizeModelValue(value: unknown): unknown {
+     if (Array.isArray(value))
 -- 
 2.39.2 (Apple Git-143)
 
