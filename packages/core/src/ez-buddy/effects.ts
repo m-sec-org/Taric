@@ -59,9 +59,9 @@ export async function verifyPhysical(tx: EbTransaction, control: EbControlRow, o
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected) || proof.observerSupervisorIncarnation !== control.supervisor_incarnation || !Number.isFinite(observed) || !Number.isFinite(expires) || observed > now || now - observed > 30000 || expires <= observed || expires > observed + 30000 || now >= expires) throw new DomainError("invalid_receipt", "监管证明签名、当前观察者或时效无效");
   const used = await tx.sql.get("SELECT receipt_id FROM eb_physical_receipts WHERE operation=? AND receipt_id=?", operation, proof.receiptId);
   if (used) throw new DomainError("invalid_receipt", "该操作的物理证明已被使用");
-  validateObservation(proof.observation);
+  validatePhysicalObservation(proof.observation);
 }
-function validateObservation(observation: EbPhysicalObservation): void {
+export function validatePhysicalObservation(observation: EbPhysicalObservation): void {
   const { identity, outcome } = observation;
   if ((outcome === "running" || outcome === "exited") && (identity.state !== "bound" || !identity.processStartIdentity) || outcome === "running" && observation.treeExited || outcome === "never_started" && (identity.state !== "bound" || identity.processStartIdentity !== null) || outcome === "absent" && (identity.state !== "unbound" || !observation.inventoryDigest || !observation.treeExited || !observation.channelsClosed || !observation.ownedJobsReconciled)) throw new DomainError("invalid_receipt", "物理观察与真实启动身份或完整盘点不符");
 }

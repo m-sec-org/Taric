@@ -3,6 +3,7 @@ import { uuidv7, createPrincipal, compileSchema } from "../../core/dist/index.js
 import { coreSchema } from "@taric/schemas";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { validatePhysicalObservation } from "../../core/dist/ez-buddy/effects.js";
 // @ts-expect-error 测试夹具由工作区构建后的真实公开模块提供。
 import { withEbAuthority, prepareEbReport, expireExecution, physicalProof, signEbPhysical, currentEbManager, prepareEbSpool, claimEbStop, ackEbEffect, ingestEbSpool, signEbSpool, enqueueEbJob, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
 
@@ -35,6 +36,29 @@ test("恢复上传操作必须存在且不接受未签名的旧来源", async ()
     const result = await f.dispatch("eb.recovery.ingest", f.host, { ...spool.manager, requestId: "恢复正文", spoolProof: spool.proof, entryId: "正文", path: "正文" });
     expect(result).toMatchObject({ recoverySessionId: spool.sessionId, entryId: "正文", byteHash: spool.proof.entries[1].byteHash, byteLength: a.bytes.length });
   });
+});
+
+test("带受信 transport session 的主机仍可写入派生恢复会话", async () => {
+  await withEbAuthority(async (f: any) => {
+    const a = await prepareEbReport(f);
+    const spool = await prepareEbSpool(f, a);
+    const transportHost = createPrincipal("host", f.host.id, f.engagementId, ["content_read"], undefined, "稳定传输会话");
+    await f.dispatch("artifact.session.bind", transportHost, { engagement_id: f.engagementId, session_id: "稳定传输会话", root: join(f.contentRoot, "稳定传输会话"), mode: "host-session" });
+    const request = { ...spool.manager, requestId: "传输恢复正文", spoolProof: spool.proof, entryId: "正文", path: "正文" };
+    const result = await f.dispatch("eb.recovery.ingest", transportHost, request);
+    expect(result).toMatchObject({ recoverySessionId: spool.sessionId, entryId: "正文" });
+    await f.closeAndReopen();
+    expect(await f.dispatch("eb.recovery.ingest", transportHost, request)).toEqual(result);
+  });
+});
+
+test("物理观察状态严格绑定启动身份和退出树状态", () => {
+  const identity = { state: "bound" as const, hostId: "主机", bootId: "启动", supervisorIncarnation: "监管", workerId: "工作者", containerId: "容器", processStartIdentity: "进程启动" };
+  const base = { identity, outcome: "exited" as const, treeExited: true, channelsClosed: true, ownedJobsReconciled: true, ownedActionIds: [], unresolvedActionIds: [], inventoryDigest: null };
+  expect(() => validatePhysicalObservation({ ...base, outcome: "never_started", identity: { ...identity, processStartIdentity: "错误启动" } })).toThrow();
+  expect(() => validatePhysicalObservation({ ...base, outcome: "exited", identity: { ...identity, processStartIdentity: null } })).toThrow();
+  expect(() => validatePhysicalObservation({ ...base, outcome: "running", treeExited: true })).toThrow();
+  expect(() => validatePhysicalObservation({ ...base, outcome: "never_started", identity: { ...identity, processStartIdentity: null } })).not.toThrow();
 });
 
 test("真实双连接竞争领取只有一方成功且领取后冷重开保留原回执", async () => {

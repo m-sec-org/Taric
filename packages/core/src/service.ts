@@ -469,11 +469,11 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             return read();
         });
     }
-    async function ingestArtifactFile(principal: Principal, input: Record<string, unknown>) {
+    async function ingestArtifactFile(principal: Principal, input: Record<string, unknown>, internalRecovery = false) {
             const access = authorize(principal, "artifact.ingest_file", typeof input.engagement_id === "string" ? input.engagement_id : undefined);
             if (!access.ok)
                 return access;
-            const sessionError = checkArtifactTransportSession(principal, typeof input.session_id === "string" ? input.session_id : "");
+            const sessionError = internalRecovery ? undefined : checkArtifactTransportSession(principal, typeof input.session_id === "string" ? input.session_id : "");
             if (sessionError)
                 return sessionError;
             return (await safe(async () => {
@@ -1879,7 +1879,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         const prepared = await store.withEzBuddyTransaction(actor, operation, async (tx) => { await checkLifecycleSession(tx); return prepareRecoveryIngest(tx, actor, input, recoveryContentRoot, ezBuddy); });
                         if (prepared.prior) return { ok: true as const, data: prepared.prior };
                         await artifactStore.bind({ engagement_id: actor.engagementId, session_id: prepared.sessionId!, root: prepared.root!, mode: "host-session" }, actor.id);
-                        const result = await ingestArtifactFile(principal, { engagement_id: actor.engagementId, session_id: prepared.sessionId!, path: input.path, authorize_spool_access: true, payload_kind: "text", media_type: "application/octet-stream", expected_bytes: prepared.entry!.byteLength, expected_hash: prepared.entry!.byteHash, idempotency_key: `eb-recovery:${actor.engagementId}:${input.spoolProof.deliveryId}:${input.entryId}:${prepared.sessionId}` });
+                        const result = await ingestArtifactFile(principal, { engagement_id: actor.engagementId, session_id: prepared.sessionId!, path: input.path, authorize_spool_access: true, payload_kind: "text", media_type: "application/octet-stream", expected_bytes: prepared.entry!.byteLength, expected_hash: prepared.entry!.byteHash, idempotency_key: `eb-recovery:${actor.engagementId}:${input.spoolProof.deliveryId}:${input.entryId}:${prepared.sessionId}` }, true);
                         if (!result.ok) return result;
                         return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => { await checkLifecycleSession(tx); return completeRecoveryIngest(tx, actor, input, prepared, String(result.data.content_ref), ezBuddy); }) };
                     }
