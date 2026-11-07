@@ -3160,7 +3160,7 @@ export class AuthorityStore {
             if (taskSessionRef)
                 body.task_session_ref = taskSessionRef;
             const ebClaim = await prepareJobClaim(this.sql, input.work_item_id, input.host_id, runId);
-            if (ebClaim) body.eb_manager_epoch = ebClaim.managerEpoch;
+            if (ebClaim) { body.eb_manager_epoch = ebClaim.managerEpoch; body.eb_recovery_incarnation = ebClaim.recoveryIncarnation; }
             let scopeRevisionRef: string | undefined;
             let scopePolicyDigest: string | undefined;
             if (!ebClaim || ebClaim.job.kind === "solver") {
@@ -3197,7 +3197,7 @@ export class AuthorityStore {
                 }
             }
             const attemptId = uuidv7();
-            const attempt = { attempt_id: attemptId, run_id: runId, work_item_id: input.work_item_id, engagement_id: input.engagement_id, status: "claimed", generation, owner, lease_expires_at: expiry, heartbeat_at: now.toISOString(), ...(taskSessionRef ? { task_session_ref: taskSessionRef } : {}) };
+            const attempt = { ...(ebClaim ? { eb_manager_epoch: ebClaim.managerEpoch, eb_recovery_incarnation: ebClaim.recoveryIncarnation, eb_supervisor_incarnation: ebClaim.supervisorIncarnation } : {}), attempt_id: attemptId, run_id: runId, work_item_id: input.work_item_id, engagement_id: input.engagement_id, status: "claimed", generation, owner, lease_expires_at: expiry, heartbeat_at: now.toISOString(), ...(taskSessionRef ? { task_session_ref: taskSessionRef } : {}) };
             const provenance = { host_id: input.host_id, producer_id: input.agent_id, source_kind: "host" };
             const recordBase = { schema_version: SCHEMA_VERSION, engagement_id: input.engagement_id, created_at: now.toISOString(), provenance };
             validateContract("workRun", { ...recordBase, id: runId, kind: "work_run", work_item_ref: input.work_item_id, status: "claimed", generation, attempt_ref: attemptId, owner: body.owner, lease_expires_at: expiry, heartbeat_at: now.toISOString(), read_seq: body.read_seq, ...(scopeRevisionRef ? { scope_revision_ref: scopeRevisionRef, policy_digest: scopePolicyDigest } : {}) });

@@ -80,6 +80,12 @@ const COMMON_WRITE_ERRORS: ApiErrorCode[] = [
 
 /** 本期受支持的 Phase 1 操作目录。顺序即文档中的稳定顺序。 */
 export const operationContracts: OperationContract[] = [
+  { operation: "eb.effect.request", roles: ["host"], request: "ebEffectRequest", response: "ebEffectResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.effect.claim", roles: ["host"], request: "ebEffectClaimRequest", response: "ebEffectClaimResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.effect.ack", roles: ["host"], request: "ebEffectAckRequest", response: "ebEffectResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.execution.reconcile", roles: ["host"], request: "ebExecutionReconcileRequest", response: "ebExecutionReconcileResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.recovery.ingest", roles: ["host"], request: "ebRecoveryIngestRequest", response: "ebRecoveryIngestResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.recovery.commit", roles: ["host"], request: "ebRecoveryCommitRequest", response: "ebRecoveryCommitResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.processing.authorize", roles: ["operator"], request: "ebProcessingAuthorizeRequest", response: "ebProcessingAuthorizeResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.processing.read", roles: ["host"], request: "ebProcessingReadRequest", response: "apiSuccess", errors: [...COMMON_WRITE_ERRORS, "invalid_input", "unavailable_host"], idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.report.accept", roles: ["host"], request: "ebReportAcceptRequest", response: "ebReportAcceptResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },

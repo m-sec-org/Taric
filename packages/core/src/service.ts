@@ -1,3 +1,7 @@
+import { recoveryBinding, prepareRecoveryIngest, completeRecoveryIngest, prepareRecoveryCommit, verifyRecoveryBytes, commitRecovery } from "./ez-buddy/recovery.js";
+import type { EbRecoveryIngestRequest, EbRecoveryCommitRequest } from "@taric/schemas";
+import { requestEffect, claimEffect, ackEffect, reconcileExecution } from "./ez-buddy/effects.js";
+import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecutionReconcileRequest } from "@taric/schemas";
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
@@ -445,6 +449,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
     const ezBuddy = trustedEzBuddyConfiguration(ezBuddyConfiguration);
     await store.ready;
     const artifactStore = new ArtifactContentStore(contentRoot, store);
+    const recoveryContentRoot = resolve(contentRoot);
     await artifactStore.initialize();
     /** 行政会话只允许读取明确批准的精确来源；旧会话仍保留绑定，不能退回基础权限。 */
     async function readWithProcessingAuthorization<T>(principal: Principal, engagementId: string, sourceRef: string | undefined, read: () => Promise<T>): Promise<T> {
@@ -464,94 +469,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             return read();
         });
     }
-    const qualityReleaseActivation = loadPinnedQualityReleaseActivation(process.env.TARIC_QUALITY_RELEASE_REPORT, process.env.TARIC_QUALITY_RELEASE_REPORT_SHA256);
-    const api = {
-        async init(engagement: {
-            name?: string;
-            scope?: {
-                allowed_targets: string[];
-                excluded_targets: string[];
-                rules_of_engagement_ref: string;
-            };
-        }) {
-            return (await safe(async () => ({ ok: true as const, data: (await store.initializeEngagement(engagement)) })));
-        },
-        async status() { return { ok: true as const, data: { schema_version: SCHEMA_VERSION, api_contract_version: API_CONTRACT_VERSION, schema_supported: true } }; },
-        async reviseScope(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "scope.revise", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.reviseScope({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
-        },
-        async invalidateScope(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "scope.invalidate", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.invalidateScope({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
-        },
-        async scopeQuery(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "scope.query", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.scopeQuery({ ...input, principal_id: principal.id, cursor_key_root: contentRoot } as never) as unknown as Record<string, unknown> }));
-        },
-        async coverageSnapshot(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "coverage.snapshot", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.coverageSnapshotPage({ ...input, principal_id: principal.id, cursor_key_root: contentRoot } as never) as unknown as Record<string, unknown> }));
-        },
-        async coverageManifestCommit(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "coverage.manifest.commit", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.commitCoverageManifest({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
-        },
-        async actionAuditQuery(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "action.audit.query", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.actionAuditQuery({ ...input, principal_id: principal.id, cursor_key_root: contentRoot } as never) as unknown as Record<string, unknown> }));
-        },
-        async reportSnapshotCommit(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "report.snapshot.commit", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.commitReportSnapshot({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
-        },
-        async engagementClose(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "engagement.close", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.closeEngagement({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
-        },
-        async engagementReopen(principal: Principal, input: Record<string, unknown>) {
-            const response = authorize(principal, "engagement.reopen", String(input.engagement_id ?? ""));
-            if (!response.ok) return response;
-            return safe(async () => ({ ok: true as const, data: await store.reopenEngagement({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
-        },
-        async artifactSessionBind(principal: Principal, input: {
-            engagement_id: string;
-            session_id: string;
-            root: string;
-            mode: "host-session" | "run-bound";
-            work_run_id?: string;
-            attempt_id?: string;
-            generation?: number;
-            owner_host?: string;
-        }) {
-            const access = authorize(principal, "artifact.session.bind", input.engagement_id);
-            if (!access.ok)
-                return access;
-            const transportSession = verifiedTransportSessions.get(principal);
-            if (transportSession !== undefined && input.session_id !== transportSession)
-                return error("authorization_error", "session binding must match the trusted transport session");
-            if (input.mode === "run-bound" && input.owner_host !== principal.id)
-                return error("authorization_error", "run-bound session owner must match the transport principal");
-            return (await safe(async () => { const { root: _root, ...binding } = (await artifactStore.bind(input, principal.id)); return { ok: true as const, data: binding as unknown as Record<string, unknown> }; }));
-        },
-        async artifactStoreBegin(principal: Principal, input: ArtifactBeginInput) {
-            const access = authorize(principal, "artifact.store.begin", input.engagement_id);
-            if (!access.ok)
-                return access;
-            const sessionError = checkArtifactTransportSession(principal, input.session_id);
-            if (sessionError)
-                return sessionError;
-            return (await safe(async () => ({ ok: true as const, data: (await artifactStore.begin(input, principal.id)) })));
-        },
-        async artifactIngestFile(principal: Principal, input: Record<string, unknown>) {
+    async function ingestArtifactFile(principal: Principal, input: Record<string, unknown>) {
             const access = authorize(principal, "artifact.ingest_file", typeof input.engagement_id === "string" ? input.engagement_id : undefined);
             if (!access.ok)
                 return access;
@@ -699,8 +617,104 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                   closeSync(sourceFd);
                 }
             }));
+            }
+    const qualityReleaseActivation = loadPinnedQualityReleaseActivation(process.env.TARIC_QUALITY_RELEASE_REPORT, process.env.TARIC_QUALITY_RELEASE_REPORT_SHA256);
+    const api = {
+        async init(engagement: {
+            name?: string;
+            scope?: {
+                allowed_targets: string[];
+                excluded_targets: string[];
+                rules_of_engagement_ref: string;
+            };
+        }) {
+            return (await safe(async () => ({ ok: true as const, data: (await store.initializeEngagement(engagement)) })));
+        },
+        async status() { return { ok: true as const, data: { schema_version: SCHEMA_VERSION, api_contract_version: API_CONTRACT_VERSION, schema_supported: true } }; },
+        async reviseScope(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "scope.revise", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.reviseScope({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
+        },
+        async invalidateScope(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "scope.invalidate", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.invalidateScope({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
+        },
+        async scopeQuery(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "scope.query", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.scopeQuery({ ...input, principal_id: principal.id, cursor_key_root: contentRoot } as never) as unknown as Record<string, unknown> }));
+        },
+        async coverageSnapshot(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "coverage.snapshot", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.coverageSnapshotPage({ ...input, principal_id: principal.id, cursor_key_root: contentRoot } as never) as unknown as Record<string, unknown> }));
+        },
+        async coverageManifestCommit(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "coverage.manifest.commit", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.commitCoverageManifest({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
+        },
+        async actionAuditQuery(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "action.audit.query", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.actionAuditQuery({ ...input, principal_id: principal.id, cursor_key_root: contentRoot } as never) as unknown as Record<string, unknown> }));
+        },
+        async reportSnapshotCommit(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "report.snapshot.commit", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.commitReportSnapshot({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
+        },
+        async engagementClose(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "engagement.close", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.closeEngagement({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
+        },
+        async engagementReopen(principal: Principal, input: Record<string, unknown>) {
+            const response = authorize(principal, "engagement.reopen", String(input.engagement_id ?? ""));
+            if (!response.ok) return response;
+            return safe(async () => ({ ok: true as const, data: await store.reopenEngagement({ ...input, principal: principal.id } as never) as unknown as Record<string, unknown> }));
+        },
+        async artifactSessionBind(principal: Principal, input: {
+            engagement_id: string;
+            session_id: string;
+            root: string;
+            mode: "host-session" | "run-bound";
+            work_run_id?: string;
+            attempt_id?: string;
+            generation?: number;
+            owner_host?: string;
+        }) {
+            const reservedRoot = join(recoveryContentRoot, ".ez-buddy-recovery");
+            const requestedRoot = resolve(input.root);
+            if (input.session_id.startsWith("eb-recovery-") || requestedRoot === reservedRoot || requestedRoot.startsWith(reservedRoot + sep)) return error("authorization_error", "恢复命名空间与根目录为专用受保护绑定");
+            const access = authorize(principal, "artifact.session.bind", input.engagement_id);
+            if (!access.ok)
+                return access;
+            const transportSession = verifiedTransportSessions.get(principal);
+            if (transportSession !== undefined && input.session_id !== transportSession)
+                return error("authorization_error", "session binding must match the trusted transport session");
+            if (input.mode === "run-bound" && input.owner_host !== principal.id)
+                return error("authorization_error", "run-bound session owner must match the transport principal");
+            return (await safe(async () => { const { root: _root, ...binding } = (await artifactStore.bind(input, principal.id)); return { ok: true as const, data: binding as unknown as Record<string, unknown> }; }));
+        },
+        async artifactStoreBegin(principal: Principal, input: ArtifactBeginInput) {
+            if (input.session_id.startsWith("eb-recovery-")) return error("authorization_error", "恢复会话仅允许专用恢复操作写入");
+            const access = authorize(principal, "artifact.store.begin", input.engagement_id);
+            if (!access.ok)
+                return access;
+            const sessionError = checkArtifactTransportSession(principal, input.session_id);
+            if (sessionError)
+                return sessionError;
+            return (await safe(async () => ({ ok: true as const, data: (await artifactStore.begin(input, principal.id)) })));
+        },
+        async artifactIngestFile(principal: Principal, input: Record<string, unknown>) {
+            if (String(input.session_id).startsWith("eb-recovery-")) return error("authorization_error", "恢复会话仅允许专用恢复操作写入");
+            return ingestArtifactFile(principal, input);
         },
         async artifactStoreAppend(principal: Principal, input: ArtifactAppendInput) {
+            if (input.session_id.startsWith("eb-recovery-")) return error("authorization_error", "恢复会话仅允许专用恢复操作写入");
             const access = authorize(principal, "artifact.store.append", input.engagement_id);
             if (!access.ok)
                 return access;
@@ -710,6 +724,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             return (await safe(async () => ({ ok: true as const, data: (await artifactStore.append(input, principal.id)) })));
         },
         async artifactStoreAppendBinaryStream(principal: Principal, input: ArtifactBinaryAppendStreamInput, source: AsyncIterable<Uint8Array>) {
+            if (input.session_id.startsWith("eb-recovery-")) return error("authorization_error", "恢复会话仅允许专用恢复操作写入");
             const access = authorize(principal, "artifact.store.append", input.engagement_id);
             if (!access.ok)
                 return access;
@@ -719,6 +734,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             return (await safe(async () => ({ ok: true as const, data: (await artifactStore.appendBinaryStream(input, principal.id, source)) })));
         },
         async artifactStoreCommit(principal: Principal, input: ArtifactCommitInput) {
+            if (input.session_id.startsWith("eb-recovery-")) return error("authorization_error", "恢复会话仅允许专用恢复操作写入");
             const access = authorize(principal, "artifact.store.commit", input.engagement_id);
             if (!access.ok)
                 return access;
@@ -1858,6 +1874,22 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     }
                 };
                 return safe(async () => {
+                    if (operation === "eb.recovery.ingest") {
+                        const input = request as unknown as EbRecoveryIngestRequest;
+                        const prepared = await store.withEzBuddyTransaction(actor, operation, async (tx) => { await checkLifecycleSession(tx); return prepareRecoveryIngest(tx, actor, input, recoveryContentRoot, ezBuddy); });
+                        if (prepared.prior) return { ok: true as const, data: prepared.prior };
+                        await artifactStore.bind({ engagement_id: actor.engagementId, session_id: prepared.sessionId!, root: prepared.root!, mode: "host-session" }, actor.id);
+                        const result = await ingestArtifactFile(principal, { engagement_id: actor.engagementId, session_id: prepared.sessionId!, path: input.path, authorize_spool_access: true, payload_kind: "text", media_type: "application/octet-stream", expected_bytes: prepared.entry!.byteLength, expected_hash: prepared.entry!.byteHash, idempotency_key: `eb-recovery:${actor.engagementId}:${input.spoolProof.deliveryId}:${input.entryId}:${prepared.sessionId}` });
+                        if (!result.ok) return result;
+                        return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => { await checkLifecycleSession(tx); return completeRecoveryIngest(tx, actor, input, prepared, String(result.data.content_ref), ezBuddy); }) };
+                    }
+                    if (operation === "eb.recovery.commit") {
+                        const input = request as unknown as EbRecoveryCommitRequest;
+                        const prepared = await store.withEzBuddyTransaction(actor, operation, async (tx) => { await checkLifecycleSession(tx); return prepareRecoveryCommit(tx, actor, input, recoveryContentRoot, ezBuddy); });
+                        if (prepared.prior) return { ok: true as const, data: prepared.prior };
+                        const verified = await verifyRecoveryBytes(prepared, (source, chunk_cursor) => artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.contentRef, chunk_cursor, max_response_bytes: 16 * 1024, principal_id: actor.id }));
+                        return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => { await checkLifecycleSession(tx); return commitRecovery(tx, actor, input, verified, recoveryContentRoot, ezBuddy); }) };
+                    }
                     let verifiedReport: VerifiedReport | undefined;
                     if (operation === "eb.report.accept") {
                         const input = request as unknown as EbReportAcceptRequest;
@@ -1870,6 +1902,10 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     }
                     return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => {
                         await checkLifecycleSession(tx);
+                        if (operation === "eb.effect.request") return requestEffect(tx, actor, request as unknown as EbEffectRequest, ezBuddy);
+                        if (operation === "eb.effect.claim") return claimEffect(tx, actor, request as unknown as EbEffectClaimRequest);
+                        if (operation === "eb.effect.ack") return ackEffect(tx, actor, request as unknown as EbEffectAckRequest, ezBuddy);
+                        if (operation === "eb.execution.reconcile") return reconcileExecution(tx, actor, request as unknown as EbExecutionReconcileRequest, ezBuddy);
                         if (operation === "eb.report.accept") return acceptReport(tx, actor, request as unknown as EbReportAcceptRequest, verifiedReport!, testHooks);
                         if (operation === "eb.report.query") return queryReport(tx, actor, String(request.requestId));
                         if (operation === "eb.assignment.query") return queryAssignment(tx, actor, String(request.assignmentId));

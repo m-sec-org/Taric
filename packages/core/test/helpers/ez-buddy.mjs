@@ -19,8 +19,11 @@ export async function withEbAuthority(callback, configOverrides = {}) {
   const config = { approvedBuildDigests: [approvedBuildDigest], reconciliationKey: receiptKey, approvalVersion: "测试批准一", ...configOverrides };
   const services = [];
   let failurePoint;
+  let clockOverride;
   const open = async () => {
     const driver = new BunSqliteAuthorityDriver(filename);
+    const actualNow = driver.now.bind(driver);
+    driver.now = async () => clockOverride ?? actualNow();
     const store = new AuthorityStore(driver);
     const service = await createCoreService(store, join(directory, "content"), config, { fault(point) { if (failurePoint === point) { failurePoint = undefined; throw new Error("报告事务测试中断"); } } });
     services.push(service);
@@ -37,7 +40,7 @@ export async function withEbAuthority(callback, configOverrides = {}) {
     if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
     return response.data;
   };
-  const f = { engagementId, operator, host, configuration: config, injectFailure(point) { failurePoint = point; }, contentRoot: join(directory, "content"), get store() { return current.store; }, get driver() { return current.driver; },
+  const f = { engagementId, operator, host, configuration: config, setClock(iso) { clockOverride = iso; }, injectFailure(point) { failurePoint = point; }, contentRoot: join(directory, "content"), get store() { return current.store; }, get driver() { return current.driver; },
     dispatch: (operation, principal, request) => invoke(current.service, operation, principal, request),
     async closeAndReopen() { await current.service.close(); services.splice(services.indexOf(current.service), 1); current = await open(); },
     async secondConnection() { const second = await open(); return { ...second, dispatch: (operation, principal, request) => invoke(second.service, operation, principal, request) }; },
@@ -128,6 +131,22 @@ export const ebJobContractFixtures = {
   ebAssignmentCreateRequest: () => ({ engagementId: uuidv7(), requestId: "分派一", expectedRevision: 2, taskManifest: ebJobContractFixtures.ebTaskManifest(), scopeRevision: uuidv7(), deadlineAt: "2026-11-07T00:00:00.000Z", budget: { tokens: 1000 } }),
   ebAssignmentCreateResult: () => ({ assignmentId: uuidv7(), jobId: uuidv7(), workItemId: uuidv7(), revision: 3 }),
   ebProcessingReadRequest: () => ({ engagementId: uuidv7(), execution: contractExecution(), sourceRef: "正文@v1", offset: 0, length: 16384 }),
+  ebRuntimeIdentity: () => ({ state: "unbound" }),
+  ebPhysicalObservation: () => ({ identity: { state: "unbound" }, outcome: "absent", treeExited: true, channelsClosed: true, ownedJobsReconciled: true, ownedActionIds: [], unresolvedActionIds: [], inventoryDigest: `sha256:${"a".repeat(64)}` }),
+  ebPhysicalProof: () => ({ receiptId: uuidv7(), observerHostId: "观察主机", observerBootId: "启动一", observerSupervisorIncarnation: "监管一", observedAt: "2026-11-07T00:00:00.000Z", expiresAt: "2026-11-07T00:00:20.000Z", observation: ebJobContractFixtures.ebPhysicalObservation(), signature: "a".repeat(64) }),
+  ebEffectRequest: () => ({ engagementId: uuidv7(), requestId: "副作用请求", managerEpoch: 1, recoveryIncarnation: "恢复一", effectId: uuidv7(), runId: uuidv7(), kind: "stop", fence: contractExecution().fence, mode: "ensure", physicalIdentity: { state: "unbound" } }),
+  ebEffectClaimRequest: () => ({ engagementId: uuidv7(), requestId: "副作用领取", managerEpoch: 1, recoveryIncarnation: "恢复一", effectId: uuidv7(), runId: uuidv7(), kind: "stop", fence: contractExecution().fence }),
+  ebEffectClaimResult: () => ({ effectId: uuidv7(), runId: uuidv7(), kind: "stop", fence: contractExecution().fence, status: "applying", claimRef: "领取一", claimExpiresAt: "2026-11-07T00:00:20.000Z", physicalIdentity: { state: "unbound" }, identityHash: `sha256:${"a".repeat(64)}` }),
+  ebEffectAckRequest: () => ({ ...ebJobContractFixtures.ebEffectClaimRequest(), claimRef: "领取一", physicalIdentity: { state: "unbound" }, status: "unknown", proof: ebJobContractFixtures.ebPhysicalProof() }),
+  ebEffectResult: () => ({ effectId: uuidv7(), status: "unknown", physicalIdentity: { state: "unbound" }, receiptRef: null }),
+  ebExecutionReconcileRequest: () => ({ engagementId: uuidv7(), requestId: "收敛一", managerEpoch: 1, recoveryIncarnation: "恢复一", fence: contractExecution().fence, effectId: uuidv7(), claimRef: "领取一", observation: ebJobContractFixtures.ebPhysicalProof(), outcome: "cancelled" }),
+  ebExecutionReconcileResult: () => ({ executionTerminal: true, launchAllowed: false, receiptRef: "回执一", runStatus: "cancelled" }),
+  ebRecoveryEntry: () => ({ entryId: "正文", kind: "report", byteHash: `sha256:${"a".repeat(64)}`, byteLength: 1, sourceSessionId: "源会话", branchId: null, fromSequence: null, throughSequence: null, actionId: null }),
+  ebSpoolProof: () => ({ engagementId: uuidv7(), assignmentId: uuidv7(), fence: contractExecution().fence, sourceRecoveryIncarnation: "恢复一", deliveryId: uuidv7(), reportRequestId: "报告一", payloadHash: `sha256:${"a".repeat(64)}`, capturedAt: "2026-11-07T00:00:00.000Z", hostId: "主机一", bootId: "启动一", supervisorIncarnation: "监管一", entries: [ { ...ebJobContractFixtures.ebRecoveryEntry(), entryId: "envelope", kind: "envelope" }, { ...ebJobContractFixtures.ebRecoveryEntry(), entryId: "report" } ], receiptId: uuidv7(), signature: "a".repeat(64) }),
+  ebRecoveryIngestRequest: () => ({ engagementId: uuidv7(), requestId: "恢复上传", managerEpoch: 1, recoveryIncarnation: "恢复一", spoolProof: ebJobContractFixtures.ebSpoolProof(), entryId: "report", path: "report" }),
+  ebRecoveryIngestResult: () => ({ recoverySessionId: "eb-recovery-一", entryId: "report", contentRef: `${uuidv7()}@v1`, byteHash: `sha256:${"a".repeat(64)}`, byteLength: 1 }),
+  ebRecoveryCommitRequest: () => ({ engagementId: uuidv7(), requestId: "恢复提交", managerEpoch: 1, recoveryIncarnation: "恢复一", spoolProof: ebJobContractFixtures.ebSpoolProof(), entries: [{ entryId: "envelope", recoverySessionId: "eb-recovery-一", contentRef: `${uuidv7()}@v1` }, { entryId: "report", recoverySessionId: "eb-recovery-一", contentRef: `${uuidv7()}@v1` }] }),
+  ebRecoveryCommitResult: () => ({ recoveryRef: uuidv7(), disposition: "historical_material", reportReceipt: null, unresolvedActionIds: [] }),
 };
 
 /** 报告夹具复用真实分派、领取和执行会话，不改变默认未领取分派。 */
@@ -147,4 +166,64 @@ export async function prepareEbReport(f, options = {}) {
     queryAssignment: () => f.dispatch("eb.assignment.query", host, { engagementId: f.engagementId, assignmentId: assignment.assignmentId }),
     injectFailure: (point) => f.injectFailure(point),
   };
+}
+
+/** 可信测试 Supervisor 按完整公开签名域签发；不代表生产物理认证。 */
+export function signEbPhysical(operation, request) {
+  const path = operation === "eb.effect.request" ? "bindingProof" : operation === "eb.effect.ack" ? "proof" : "observation";
+  const unsigned = structuredClone(request);
+  delete unsigned[path].signature;
+  const signature = createHmac("sha256", receiptKey).update(canonical({ protocol: "ez-buddy-physical/1", operation, request: unsigned })).digest("hex");
+  return { ...request, [path]: { ...request[path], signature } };
+}
+export async function expireExecution(f) {
+  const now = Date.parse(await f.driver.now()) + 60001;
+  f.setClock(new Date(now).toISOString());
+}
+export async function physicalProof(f, identity = { state: "unbound" }, outcome = "absent") {
+  const control = await f.driver.get("SELECT * FROM eb_engagement_control WHERE engagement_id=?", f.engagementId);
+  const now = Date.parse(await f.driver.now());
+  return { receiptId: uuidv7(), observerHostId: "测试物理主机", observerBootId: "测试启动", observerSupervisorIncarnation: control.supervisor_incarnation, observedAt: new Date(now).toISOString(), expiresAt: new Date(now + 30000).toISOString(), observation: { identity, outcome, treeExited: outcome !== "running", channelsClosed: true, ownedJobsReconciled: true, ownedActionIds: [], unresolvedActionIds: [], inventoryDigest: outcome === "absent" ? ebDigest({ inventory: "测试可信完整盘点" }) : null }, signature: "0".repeat(64) };
+}
+export async function currentEbManager(f) {
+  const control = await f.driver.get("SELECT * FROM eb_engagement_control WHERE engagement_id=?", f.engagementId);
+  return { engagementId: f.engagementId, managerEpoch: control.manager_epoch, recoveryIncarnation: control.recovery_incarnation };
+}
+export function signEbSpool(receipt) {
+  const unsigned = structuredClone(receipt);
+  delete unsigned.signature;
+  return { ...unsigned, signature: createHmac("sha256", receiptKey).update(canonical({ protocol: "ez-buddy-spool/1", operation: "eb.spool.receipt", receipt: unsigned })).digest("hex") };
+}
+/** 在可信恢复根写真实明文，签名仅代表本测试 Supervisor 的捕获观察。 */
+export async function prepareEbSpool(f, a, options = {}) {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const manager = await currentEbManager(f);
+  const deliveryId = uuidv7(), capturedAt = await f.driver.now();
+  const envelope = { id: deliveryId, runId: a.execution.fence.runId, payloadHash: a.acceptRequest.payloadHash, body: a.content, supervisorIncarnation: "主机一:启动一:监管一", createdAt: capturedAt };
+  const payloads = [{ entryId: "完整来源", kind: "envelope", bytes: Buffer.from(canonical(envelope)) }, { entryId: "正文", kind: "report", bytes: a.bytes }, { entryId: "历史尾段", kind: "history", bytes: Buffer.from(options.historyBytes ?? "真实历史尾段\r\ne\u0301") }, ...(options.receipts ?? [])];
+  const entries = payloads.map((item) => ({ entryId: item.entryId, kind: item.kind, byteHash: `sha256:${createHash("sha256").update(item.bytes).digest("hex")}`, byteLength: item.bytes.length, sourceSessionId: a.sessionId, branchId: item.kind === "history" ? "main" : null, fromSequence: item.kind === "history" ? 0 : null, throughSequence: item.kind === "history" ? 3 : null, actionId: item.actionId ?? null }));
+  const proof = signEbSpool({ engagementId: f.engagementId, assignmentId: a.assignmentId, fence: a.execution.fence, sourceRecoveryIncarnation: manager.recoveryIncarnation, deliveryId, reportRequestId: a.content.requestId, payloadHash: a.acceptRequest.payloadHash, capturedAt, hostId: "测试物理主机", bootId: "测试启动", supervisorIncarnation: envelope.supervisorIncarnation, entries, receiptId: uuidv7() });
+  const binding = { engagementId: f.engagementId, hostId: f.host.id, managerEpoch: manager.managerEpoch, recoveryIncarnation: manager.recoveryIncarnation };
+  const suffix = ebDigest(binding).slice(7), sessionId = `eb-recovery-${suffix}`, root = join(f.contentRoot, ".ez-buddy-recovery", suffix);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  for (const payload of payloads) await writeFile(join(root, payload.entryId), payload.bytes, { mode: 0o600 });
+  return { proof, payloads, root, sessionId, manager };
+}
+export async function claimEbStop(f, a, effectId = uuidv7()) {
+  const target = { ...await currentEbManager(f), effectId, runId: a.execution.fence.runId, kind: "stop", fence: a.execution.fence };
+  const launch = await f.driver.get("SELECT identity_body FROM eb_runtime_effects WHERE run_id=? AND attempt_id=? AND kind='launch'", target.runId, target.fence.attemptId);
+  const identity = launch ? JSON.parse(launch.identity_body) : { state: "unbound" };
+  await f.dispatch("eb.effect.request", f.host, { ...target, requestId: uuidv7(), mode: "ensure", physicalIdentity: identity });
+  const claimRequest = { ...target, requestId: uuidv7() };
+  const claim = await f.dispatch("eb.effect.claim", f.host, claimRequest);
+  return { target, claim, claimRequest };
+}
+export async function ackEbEffect(f, target, claim, identity = claim.physicalIdentity, outcome = identity.state === "unbound" ? "absent" : identity.processStartIdentity === null ? "never_started" : "exited", extra = {}) {
+  const request = signEbPhysical("eb.effect.ack", { ...target, requestId: uuidv7(), claimRef: claim.claimRef, physicalIdentity: identity, status: "applied", proof: await physicalProof(f, identity, outcome), ...extra });
+  return { request, result: await f.dispatch("eb.effect.ack", f.host, request) };
+}
+export async function ingestEbSpool(f, spool) {
+  const results = [];
+  for (const payload of spool.payloads) results.push(await f.dispatch("eb.recovery.ingest", f.host, { ...await currentEbManager(f), requestId: uuidv7(), spoolProof: spool.proof, entryId: payload.entryId, path: payload.entryId }));
+  return { ...await currentEbManager(f), requestId: uuidv7(), spoolProof: spool.proof, entries: results.map((r) => ({ entryId: r.entryId, recoverySessionId: r.recoverySessionId, contentRef: r.contentRef })) };
 }

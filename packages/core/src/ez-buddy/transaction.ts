@@ -42,6 +42,7 @@ export async function createEbTransaction(sql: AuthoritySqlDriver, principal: Eb
       const run = await sql.get<{ engagement_id: string; work_item_id: string; generation: number; owner_host: string; owner_agent: string; status: string; lease_expires_at: string; body: string }>("SELECT * FROM work_runs WHERE run_id=?", fence.runId);
       const body = run ? JSON.parse(run.body) as Record<string, unknown> : undefined;
       if (!run || run.engagement_id !== actor.engagementId || run.work_item_id !== fence.workItemId || run.generation !== fence.generation || body?.attempt_ref !== fence.attemptId) throw new DomainError("stale_version", "WorkRun 或 Attempt 栅栏已过期");
+      if (body?.eb_manager_epoch !== undefined && (body.eb_manager_epoch !== fence.managerEpoch || body.eb_recovery_incarnation !== control.recovery_incarnation)) throw new DomainError("stale_version", "执行持久 epoch 或恢复 incarnation 已失效");
       const now = await sql.now();
       const active = ["claimed", "running", "checkpointed", "blocked"];
       if (!Number.isSafeInteger(fence.generation) || !run.lease_expires_at || run.lease_expires_at <= now || !active.includes(run.status)) throw new DomainError("stale_version", "WorkRun 已结束或租约已过期");

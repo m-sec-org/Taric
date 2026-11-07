@@ -2,11 +2,17 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:989c93a098aa923a634ff6eb2be8435b5735aabf44dae1f718d4b5d79aa9b79d",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/2",
+      "implementation_digest": "sha256:9413e201facc7ada9cbf5b7decc7cb0424bc714d6e7fb4b4ad5f0c2c8ea9d5ec",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/3",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
+        "eb.effect.request",
+        "eb.effect.claim",
+        "eb.effect.ack",
+        "eb.execution.reconcile",
+        "eb.recovery.ingest",
+        "eb.recovery.commit",
         "eb.processing.authorize",
         "eb.processing.read",
         "eb.report.accept",
@@ -32,7 +38,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/2",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/3",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -71,6 +77,132 @@
     }
   ],
   "operations": [
+    {
+      "operation": "eb.effect.request",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebEffectRequest",
+      "response_schema": "ebEffectResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_receipt"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.effect.claim",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebEffectClaimRequest",
+      "response_schema": "ebEffectClaimResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_receipt"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.effect.ack",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebEffectAckRequest",
+      "response_schema": "ebEffectResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_receipt"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.execution.reconcile",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebExecutionReconcileRequest",
+      "response_schema": "ebExecutionReconcileResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_receipt"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.recovery.ingest",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebRecoveryIngestRequest",
+      "response_schema": "ebRecoveryIngestResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_receipt"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.recovery.commit",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebRecoveryCommitRequest",
+      "response_schema": "ebRecoveryCommitResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_receipt"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
     {
       "operation": "eb.processing.authorize",
       "roles": [

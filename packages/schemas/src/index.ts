@@ -9,6 +9,7 @@ export * from "./types.js";
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
 export const contractNames = [
+  "ebRuntimeIdentity", "ebPhysicalObservation", "ebPhysicalProof", "ebEffectRequest", "ebEffectClaimRequest", "ebEffectClaimResult", "ebEffectAckRequest", "ebEffectResult", "ebExecutionReconcileRequest", "ebExecutionReconcileResult", "ebRecoveryEntry", "ebSpoolProof", "ebRecoveryIngestRequest", "ebRecoveryIngestResult", "ebRecoveryCommitRequest", "ebRecoveryCommitResult",
   "ebChecklistResult", "ebEvidenceDeclaration", "ebReportHistoryWatermark", "ebReportContent", "ebReportAcceptRequest", "ebReportAcceptResult", "ebReportQueryRequest", "ebAssignmentQueryRequest", "ebAssignmentQueryResult",
   "ebProcessingAuthorizeRequest", "ebProcessingAuthorizeResult", "ebJobInput", "ebJobRef", "ebJobClaimRequest", "ebJobCommitRequest", "ebJobQueryRequest", "ebJobQueryResult", "ebTaskManifest", "ebAssignmentCreateRequest", "ebAssignmentCreateResult", "ebProcessingReadRequest", "ebJobEnqueueRequest",
   "ebAuthorityActivateRequest", "ebAuthorityReadyRequest", "ebAuthorityResult", "ebReconciliationReceipt", "ebPrincipal", "ebFence", "ebJobExecution",

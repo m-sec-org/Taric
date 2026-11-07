@@ -8313,6 +8313,1005 @@
         "executionGeneration"
       ],
       "additionalProperties": false
+    },
+    "ebRuntimeIdentity": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "unbound"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "bound"
+            },
+            "hostId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "bootId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "supervisorIncarnation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workerId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "containerId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "processStartIdentity": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "hostId",
+            "bootId",
+            "supervisorIncarnation",
+            "workerId",
+            "containerId",
+            "processStartIdentity"
+          ]
+        }
+      ]
+    },
+    "ebPhysicalObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "$ref": "#/$defs/ebRuntimeIdentity"
+        },
+        "outcome": {
+          "enum": [
+            "running",
+            "exited",
+            "never_started",
+            "absent",
+            "unknown"
+          ]
+        },
+        "treeExited": {
+          "type": "boolean"
+        },
+        "channelsClosed": {
+          "type": "boolean"
+        },
+        "ownedJobsReconciled": {
+          "type": "boolean"
+        },
+        "ownedActionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "unresolvedActionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "inventoryDigest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "identity",
+        "outcome",
+        "treeExited",
+        "channelsClosed",
+        "ownedJobsReconciled",
+        "ownedActionIds",
+        "unresolvedActionIds",
+        "inventoryDigest"
+      ]
+    },
+    "ebPhysicalProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "receiptId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observerHostId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observerBootId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observerSupervisorIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "observation": {
+          "$ref": "#/$defs/ebPhysicalObservation"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "receiptId",
+        "observerHostId",
+        "observerBootId",
+        "observerSupervisorIncarnation",
+        "observedAt",
+        "expiresAt",
+        "observation",
+        "signature"
+      ]
+    },
+    "ebEffectRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "engagementId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "managerEpoch": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "recoveryIncarnation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "effectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "enum": [
+                "launch",
+                "stop"
+              ]
+            },
+            "fence": {
+              "$ref": "#/$defs/ebFence"
+            },
+            "mode": {
+              "const": "ensure"
+            },
+            "physicalIdentity": {
+              "$ref": "#/$defs/ebRuntimeIdentity"
+            }
+          },
+          "required": [
+            "engagementId",
+            "requestId",
+            "managerEpoch",
+            "recoveryIncarnation",
+            "effectId",
+            "runId",
+            "kind",
+            "fence",
+            "mode",
+            "physicalIdentity"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "engagementId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "managerEpoch": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "recoveryIncarnation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "effectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "enum": [
+                "launch",
+                "stop"
+              ]
+            },
+            "fence": {
+              "$ref": "#/$defs/ebFence"
+            },
+            "mode": {
+              "const": "bind"
+            },
+            "claimRef": {
+              "type": "string",
+              "minLength": 1
+            },
+            "physicalIdentity": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "const": "bound"
+                },
+                "hostId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "bootId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "supervisorIncarnation": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "workerId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "containerId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "processStartIdentity": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "hostId",
+                "bootId",
+                "supervisorIncarnation",
+                "workerId",
+                "containerId",
+                "processStartIdentity"
+              ]
+            },
+            "bindingProof": {
+              "$ref": "#/$defs/ebPhysicalProof"
+            }
+          },
+          "required": [
+            "engagementId",
+            "requestId",
+            "managerEpoch",
+            "recoveryIncarnation",
+            "effectId",
+            "runId",
+            "kind",
+            "fence",
+            "mode",
+            "claimRef",
+            "physicalIdentity",
+            "bindingProof"
+          ]
+        }
+      ]
+    },
+    "ebEffectClaimRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "launch",
+            "stop"
+          ]
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "managerEpoch",
+        "recoveryIncarnation",
+        "effectId",
+        "runId",
+        "kind",
+        "fence"
+      ]
+    },
+    "ebEffectClaimResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "launch",
+            "stop"
+          ]
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "status": {
+          "const": "applying"
+        },
+        "claimRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "claimExpiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "physicalIdentity": {
+          "$ref": "#/$defs/ebRuntimeIdentity"
+        },
+        "identityHash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "effectId",
+        "runId",
+        "kind",
+        "fence",
+        "status",
+        "claimRef",
+        "claimExpiresAt",
+        "physicalIdentity",
+        "identityHash"
+      ]
+    },
+    "ebEffectAckRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "launch",
+            "stop"
+          ]
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "claimRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "physicalIdentity": {
+          "$ref": "#/$defs/ebRuntimeIdentity"
+        },
+        "status": {
+          "enum": [
+            "applied",
+            "failed",
+            "unknown"
+          ]
+        },
+        "proof": {
+          "$ref": "#/$defs/ebPhysicalProof"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "managerEpoch",
+        "recoveryIncarnation",
+        "effectId",
+        "runId",
+        "kind",
+        "fence",
+        "claimRef",
+        "physicalIdentity",
+        "status",
+        "proof"
+      ]
+    },
+    "ebEffectResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "requested",
+            "applying",
+            "applied",
+            "failed",
+            "unknown"
+          ]
+        },
+        "physicalIdentity": {
+          "$ref": "#/$defs/ebRuntimeIdentity"
+        },
+        "receiptRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effectId",
+        "status",
+        "physicalIdentity",
+        "receiptRef"
+      ]
+    },
+    "ebExecutionReconcileRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "claimRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observation": {
+          "$ref": "#/$defs/ebPhysicalProof"
+        },
+        "outcome": {
+          "enum": [
+            "failed",
+            "cancelled",
+            "lost"
+          ]
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "managerEpoch",
+        "recoveryIncarnation",
+        "fence",
+        "effectId",
+        "claimRef",
+        "observation",
+        "outcome"
+      ]
+    },
+    "ebExecutionReconcileResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "executionTerminal": {
+          "const": true
+        },
+        "launchAllowed": {
+          "const": false
+        },
+        "receiptRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runStatus": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled",
+            "lost"
+          ]
+        }
+      },
+      "required": [
+        "executionTerminal",
+        "launchAllowed",
+        "receiptRef",
+        "runStatus"
+      ]
+    },
+    "ebRecoveryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "envelope",
+            "report",
+            "history",
+            "action_receipt"
+          ]
+        },
+        "byteHash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceSessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branchId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fromSequence": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "throughSequence": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "entryId",
+        "kind",
+        "byteHash",
+        "byteLength",
+        "sourceSessionId",
+        "branchId",
+        "fromSequence",
+        "throughSequence",
+        "actionId"
+      ]
+    },
+    "ebSpoolProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assignmentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceRecoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deliveryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reportRequestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bootId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "supervisorIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "receiptId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "payloadHash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "capturedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/ebRecoveryEntry"
+          }
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "engagementId",
+        "assignmentId",
+        "sourceRecoveryIncarnation",
+        "deliveryId",
+        "reportRequestId",
+        "hostId",
+        "bootId",
+        "supervisorIncarnation",
+        "receiptId",
+        "fence",
+        "payloadHash",
+        "capturedAt",
+        "entries",
+        "signature"
+      ]
+    },
+    "ebRecoveryIngestRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spoolProof": {
+          "$ref": "#/$defs/ebSpoolProof"
+        },
+        "entryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "managerEpoch",
+        "recoveryIncarnation",
+        "spoolProof",
+        "entryId",
+        "path"
+      ]
+    },
+    "ebRecoveryIngestResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recoverySessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contentRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "byteHash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "recoverySessionId",
+        "entryId",
+        "contentRef",
+        "byteHash",
+        "byteLength"
+      ]
+    },
+    "ebRecoveryCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spoolProof": {
+          "$ref": "#/$defs/ebSpoolProof"
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "entryId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "recoverySessionId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "contentRef": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "entryId",
+              "recoverySessionId",
+              "contentRef"
+            ]
+          }
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "managerEpoch",
+        "recoveryIncarnation",
+        "spoolProof",
+        "entries"
+      ]
+    },
+    "ebRecoveryCommitResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recoveryRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "disposition": {
+          "enum": [
+            "report_accepted",
+            "already_accepted",
+            "historical_material"
+          ]
+        },
+        "reportReceipt": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unresolvedActionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "recoveryRef",
+        "disposition",
+        "reportReceipt",
+        "unresolvedActionIds"
+      ]
     }
   }
 }

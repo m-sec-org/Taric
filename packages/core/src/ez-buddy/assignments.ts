@@ -2,7 +2,7 @@ import type { EbPrincipal, JsonObject } from "@taric/schemas";
 import type { EbTransaction } from "./transaction.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 
-export type AssignmentRow = { assignment_id: string; engagement_id: string; job_id: string; task_manifest: string; revision: number; phase: string };
+export type AssignmentRow = { assignment_id: string; engagement_id: string; job_id: string; task_manifest: string; scope_revision: string; deadline_at: string; revision: number; phase: string };
 export async function readAssignment(tx: EbTransaction, principal: EbPrincipal, assignmentId: string): Promise<AssignmentRow> {
   const assignment = await tx.sql.get<AssignmentRow>("SELECT * FROM eb_assignments WHERE assignment_id=? AND engagement_id=?", assignmentId, principal.engagementId);
   if (!assignment) throw new DomainError("authorization_error", "分派不属于当前项目");

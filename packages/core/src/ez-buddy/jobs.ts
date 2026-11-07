@@ -1,4 +1,4 @@
-import type { EbPrincipal, EbJobExecution, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbTaskManifest, JsonObject, JsonValue } from "@taric/schemas";
+import type { EbPrincipal, EbFence, EbJobExecution, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbTaskManifest, JsonObject, JsonValue } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { coverageDimensions } from "../coverage.js";
@@ -6,6 +6,7 @@ import type { CoverageCell } from "../coverage.js";
 import { uuidv7 } from "../identity.js";
 import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
+import { historicalExecution, insertEffect, requireReclaimCleanup } from "./effects.js";
 import { digest } from "./digest.js";
 import { PROCESSING_ROLES, requireControl, requireProcessingSource, validateJobProcessingBinding, validateProcessingBinding, priorRequest, rememberRequest } from "./processing-authorization.js";
 import type { JobRow } from "./processing-authorization.js";
@@ -130,6 +131,22 @@ export async function commitJobResult(tx: EbTransaction, principal: EbPrincipal,
   await transactionStore(tx).compareAndSet(job.work_item_id, Number(item!.version), { status: "completed" }, "L2");
   return { jobId: job.job_id, resultRef, resultDigest, result };
 }
+/** 恢复专用结果提交只消费已经验签的历史来源，不恢复旧租约或目标权限。 */
+export async function commitRecoveredJobResult(tx: EbTransaction, principal: EbPrincipal, fence: EbFence, result: JsonObject): Promise<JsonObject> {
+  const { run, runBody, attemptBody } = await historicalExecution(tx.sql, principal.engagementId, fence);
+  const job = await tx.sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=? AND engagement_id=?", fence.workItemId, principal.engagementId);
+  if (!job || job.active_run_ref !== fence.runId || run.generation !== fence.generation || runBody.attempt_ref !== fence.attemptId || job.status === "completed" || ["completed", "failed", "cancelled", "lost"].includes(run.status)) throw new DomainError("stale_version", "恢复报告不能替换当前任务或已终结执行");
+  const execution = { jobId: job.job_id, workItemId: job.work_item_id, fence, input: JSON.parse(job.input_body) };
+  const resultRef = uuidv7(), resultDigest = inputDigest(result), now = await tx.sql.now();
+  await tx.sql.run("INSERT INTO eb_job_results(result_ref,job_id,execution_body,result_body,result_digest,submitted_by) VALUES(?,?,?,?,?,?)", resultRef, job.job_id, JSON.stringify(execution), JSON.stringify(result), resultDigest, principal.id);
+  const changed = await tx.sql.run("UPDATE work_runs SET status='completed',body=?,updated_at=? WHERE run_id=? AND generation=? AND status=?", JSON.stringify({ ...runBody, status: "completed", ended_at: now }), now, fence.runId, fence.generation, run.status);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "恢复结果执行 CAS 失败");
+  await tx.sql.run("UPDATE attempts SET status='completed',body=?,updated_at=? WHERE attempt_id=? AND generation=?", JSON.stringify({ ...attemptBody, status: "completed", ended_at: now }), now, fence.attemptId, fence.generation);
+  await tx.sql.run("UPDATE eb_jobs SET status='completed',result_ref=? WHERE job_id=? AND active_run_ref=?", resultRef, job.job_id, fence.runId);
+  const item = await transactionStore(tx).get(job.work_item_id);
+  await transactionStore(tx).compareAndSet(job.work_item_id, Number(item!.version), { status: "completed" }, "L2");
+  return { jobId: job.job_id, resultRef, resultDigest, result };
+}
 export async function commitJob(tx: EbTransaction, principal: EbPrincipal, request: EbJobCommitRequest): Promise<JsonObject> {
   const prior = await priorRequest(tx, principal, "eb.job.commit", request);
   if (prior) return prior;
@@ -142,7 +159,7 @@ export async function queryJob(tx: EbTransaction, principal: EbPrincipal, jobId:
   return { jobId, workItemId: job.work_item_id, status: job.status, ...(result ? { resultRef: job.result_ref!, resultDigest: result.result_digest, result: JSON.parse(result.result_body) as JsonValue } : {}) };
 }
 /** 所有领取入口都经过此处，包括既有 work.claim/reclaim。 */
-export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: string, hostId: string, runId: string): Promise<{ job: JobRow; managerEpoch: number } | undefined> {
+export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: string, hostId: string, runId: string): Promise<{ job: JobRow; managerEpoch: number; recoveryIncarnation: string; supervisorIncarnation: string } | undefined> {
   const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", workItemId);
   if (!job) return undefined;
   const control = await requireControl(sql, job.engagement_id, hostId);
@@ -150,19 +167,21 @@ export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: strin
   if (job.next_attempt_at && job.next_attempt_at > await sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   if (job.active_run_ref) {
     const active = await sql.get<{ status: string; lease_expires_at: string }>("SELECT status,lease_expires_at FROM work_runs WHERE run_id=?", job.active_run_ref);
-    if (active && !["completed", "failed", "cancelled", "lost"].includes(active.status) && active.lease_expires_at <= await sql.now()) throw new DomainError("conflict", "失联执行尚无匹配旧栅栏的物理清理证明，禁止接管");
+    if (active && !["completed", "failed", "cancelled", "lost"].includes(active.status) && active.lease_expires_at <= await sql.now()) await requireReclaimCleanup(sql, job.active_run_ref);
     if (active && (!["failed", "cancelled"].includes(active.status) && job.active_run_ref !== runId || active.status === "completed" || active.status === "lost")) throw new DomainError("conflict", "当前任务只能接管未终结的原执行");
   }
   if (job.kind === "solver") await validateSolverJob(sql, job);
   else await validateProcessingBinding(sql, job, hostId);
-  return { job, managerEpoch: control.manager_epoch };
+  return { job, managerEpoch: control.manager_epoch, recoveryIncarnation: control.recovery_incarnation, supervisorIncarnation: control.supervisor_incarnation };
 }
 export async function finishJobClaim(sql: AuthoritySqlDriver, job: JobRow, runId: string): Promise<void> {
   await bindJobRun(sql, job.job_id, runId);
   if (job.kind === "solver") {
     const assignment = await validateSolverJob(sql, job);
     const control = await requireControl(sql, job.engagement_id, undefined, true);
-    await sql.run("INSERT INTO eb_runtime_effects(effect_id,engagement_id,assignment_id,run_id,kind,status,manager_epoch,request_revision,identity_body,idempotency_key) VALUES(?,?,?,?,'launch','requested',?,?,?,?) ON CONFLICT(run_id,kind) DO NOTHING", uuidv7(), job.engagement_id, assignment.assignment_id, runId, control.manager_epoch, control.revision, JSON.stringify({ state: "unbound" }), `launch:${runId}`);
+    const run = await sql.get<{ generation: number; owner_host: string; body: string }>("SELECT * FROM work_runs WHERE run_id=?", runId);
+    const body = JSON.parse(run!.body);
+    await insertEffect(sql, { effectId: uuidv7(), engagementId: job.engagement_id, assignmentId: assignment.assignment_id, fence: { workItemId: job.work_item_id, runId, attemptId: body.attempt_ref, generation: run!.generation, owner: run!.owner_host, managerEpoch: control.manager_epoch }, kind: "launch", revision: control.revision, identity: { state: "unbound" }, idempotencyKey: `launch:${body.attempt_ref}` });
   }
 }
 export async function authorizeProcessingRead(tx: EbTransaction, principal: EbPrincipal, execution: EbJobExecution, sourceRef: string): Promise<JsonObject> {
