@@ -33,3 +33,8 @@ export { createAuthorityRuntimeScenarios, type AuthorityRuntimeConformanceFixtur
 export { SqliteAuthorityDriver, PostgresAuthorityDriver, type AuthoritySqlDriver, type SqlRunResult, type SqlMetrics, type SqlMetricsSnapshot, type SqlTransactionMode } from "./sql-driver.js";
 export { AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA } from "./sql-schema.js";
 export { normalizeScopePolicy } from "./scope-revision.js";
+
+export { digest } from "./ez-buddy/digest.js";
+export type { EzBuddyConfiguration } from "./ez-buddy/types.js";
+export { verifyEzBuddyActivationConformance } from "./runtime-conformance.js";
+export { EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO } from "./storage-contract.js";

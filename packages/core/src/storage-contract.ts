@@ -1,7 +1,11 @@
 import type { AuthorityStore, CanonicalRecord, DoctorReport, ReadSnapshot, TrustLevel, AuditEvent } from "./store.js";
 import type { PostgresAuthorityStore } from "./postgres.js";
 
-export const AUTHORITY_STORAGE_CONTRACT_VERSION = "authority-storage/5" as const;
+export const AUTHORITY_STORAGE_CONTRACT_VERSION = "authority-storage/5+ez-buddy-lifecycle/1" as const;
+
+/** 扩展认证单独执行，既有十二场景不构成生命周期认证。 */
+export const EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION = "ez-buddy-lifecycle-conformance/1" as const;
+export const EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO = "activation_cas_and_signed_ready" as const;
 
 /** Observable guarantees all authority backends must implement; database-specific mechanics remain private. */
 export const AUTHORITY_STORAGE_INVARIANTS = [
@@ -51,7 +55,7 @@ export type MaybePromise<T> = T | Promise<T>;
 
 /** Core's complete asynchronous persistence surface. Policy remains shared. */
 export const AUTHORITY_BACKEND_METHODS = [
-  "close", "commit", "createRecord", "initializeEngagement", "reviseScope", "invalidateScope", "scopeQuery", "commitCoverageManifest", "coverageSnapshotPage", "actionAuditQuery", "commitReportSnapshot", "closeEngagement", "reopenEngagement", "get", "getAt", "list", "recordsPage", "compareAndSet", "snapshot", "exportSnapshot", "importSnapshot",
+  "withEzBuddyTransaction", "close", "commit", "createRecord", "initializeEngagement", "reviseScope", "invalidateScope", "scopeQuery", "commitCoverageManifest", "coverageSnapshotPage", "actionAuditQuery", "commitReportSnapshot", "closeEngagement", "reopenEngagement", "get", "getAt", "list", "recordsPage", "compareAndSet", "snapshot", "exportSnapshot", "importSnapshot",
   "submitProposal", "proposals", "proposalsPage", "submitReview", "reviewPack", "admitProposal", "evaluateAdmission", "promoteFinding",
   "createResourceRevision", "applyPatchSet", "addRelation", "impact",
   "claimWorkRun", "renewWorkRun", "reclaimWorkRun", "getWorkRun", "activeWorkRuns", "workItemsPage", "commitCheckpoint", "resumePacket",

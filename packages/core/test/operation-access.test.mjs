@@ -69,9 +69,12 @@ test("operation access matches direct Core authorization for every role and exac
       for (const grant of grants) {
         const identity = principal(role, ownEngagement, grant);
         for (const entry of describeOperationAccess()) {
-          // Even an authorized unscoped operation rejects a different bound
-          // Engagement before a business handler can mutate authority or files.
-          const response = await service.dispatch(entry.operation, identity, { engagement_id: foreignEngagement });
+          // 使用每个扩展的真实 wire 字段，先通过合同再验证跨项目拒绝。
+          const lifecycle = entry.operation === "eb.authority.activate"
+            ? { engagementId: foreignEngagement, requestId: "权限探测激活", expectedRevision: 0, supervisorIncarnation: "监管一", recoveryIncarnation: "恢复一", approvedBuildDigest: `sha256:${"a".repeat(64)}` }
+            : { engagementId: foreignEngagement, requestId: "权限探测盘点", expectedRevision: 1, managerEpoch: 1, reconciliationReceipt: { supervisorIncarnation: "监管一", inventoryDigest: `sha256:${"a".repeat(64)}`, observedAt: "2026-11-07T00:00:00.000Z", unresolvedIds: [], signature: "a".repeat(64) } };
+          const request = entry.operation.startsWith("eb.") ? lifecycle : { engagement_id: foreignEngagement };
+          const response = await service.dispatch(entry.operation, identity, request);
           const label = `${role} [${grant.join(",")}] ${entry.operation}`;
           assert.equal(response.ok, false, label);
           assert.equal(response.error.code, "authorization_error", label);

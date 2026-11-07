@@ -1,3 +1,6 @@
+import { createEbTransaction } from "./ez-buddy/transaction.js";
+import type { EbTransaction } from "./ez-buddy/transaction.js";
+import type { EbPrincipal } from "@taric/schemas";
 import { SqliteAuthorityDriver, type AuthoritySqlDriver } from "./sql-driver.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
@@ -419,6 +422,17 @@ export class AuthorityStore {
     constructor(filename: string | AuthoritySqlDriver = ":memory:") {
         this.sql = typeof filename === "string" ? new SqliteAuthorityDriver(filename) : filename;
         this.#filename = this.sql.filename;
+    }
+    /** 生命周期处理器复用既有可写校验、审计链及同一 SQL 提交。 */
+    async withEzBuddyTransaction<T>(principal: EbPrincipal, operation: string, body: (tx: EbTransaction) => Promise<T>): Promise<T> {
+        return this.transaction(async () => {
+            const tx = await createEbTransaction(this.sql, principal, operation);
+            const before = await tx.engagementRevision(principal.engagementId);
+            const output = await body(tx);
+            const after = await tx.engagementRevision(principal.engagementId);
+            if (after !== before) await this.nextEvent(operation, { engagement_id: principal.engagementId, actor_id: principal.id, actor_role: principal.role, host_id: principal.id, previous_revision: before, revision: after }, principal.engagementId);
+            return output;
+        });
     }
     async close(): Promise<void> { await this.sql.close(); }
     /** The authority path is exposed only for Core-owned key/run-root binding. */

@@ -67,3 +67,16 @@ test("compatibility matrix check rejects an omitted operation", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("兼容矩阵拒绝省略生命周期扩展版本", () => {
+  const directory = mkdtempSync(join(tmpdir(), "taric-eb-matrix-"));
+  const output = join(directory, "matrix.json");
+  try {
+    const matrix = JSON.parse(readFileSync(join(root, "compatibility-matrix.json"), "utf8"));
+    delete matrix.extensions;
+    writeFileSync(output, `${JSON.stringify(matrix, null, 2)}\n`);
+    const result = spawnSync(process.execPath, ["scripts/emit-compatibility-matrix.mjs", "--check", "--output", output], { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /compatibility matrix is stale/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

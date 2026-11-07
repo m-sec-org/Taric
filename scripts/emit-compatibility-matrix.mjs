@@ -12,8 +12,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION, SCHEMA_VERSION, contractNames, operationContracts } from "../packages/schemas/dist/src/index.js";
-import { AUTHORITY_STORAGE_CONTRACT_VERSION, TARIC_COMPATIBILITY_MANIFEST } from "../packages/core/dist/index.js";
+import { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION, SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION, contractNames, operationContracts } from "../packages/schemas/dist/src/index.js";
+import { AUTHORITY_STORAGE_CONTRACT_VERSION, AUTHORITY_SQL_SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, runtimeImplementationDigest, TARIC_COMPATIBILITY_MANIFEST } from "../packages/core/dist/index.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const piEvidence = JSON.parse(readFileSync(join(root, "docs/benchmarks/pi-1.5.0-live.json"), "utf8"));
@@ -51,6 +51,7 @@ for (const contract of operationContracts) {
 }
 
 const matrix = {
+  extensions: [{ version: EZ_BUDDY_LIFECYCLE_VERSION, implementation_digest: runtimeImplementationDigest(), sql_schema_version: AUTHORITY_SQL_SCHEMA_VERSION, runtime_conformance_version: EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, runtime_scenario: EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, operations: operationContracts.filter(({ operation }) => operation.startsWith("eb.")).map(({ operation }) => operation), evidence: ["packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts"], certification_scope: "仅已执行本扩展场景的后端；上游宿主认证不包含此扩展" }],
   schema_version: SCHEMA_VERSION,
   core_version: corePackage.version,
   api_contract_version: API_CONTRACT_VERSION,

@@ -1,3 +1,4 @@
+import { AUTHORITY_SQL_SCHEMA_VERSION } from "@taric/core";
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -58,7 +59,7 @@ test("driver: initialization creates the authority schema and metadata", async (
   try {
     await driver.ready;
     const format = await driver.get<{ value: string }>("SELECT value FROM metadata WHERE key='storage_format'");
-    if (format?.value !== "authority-sql/5") throw new Error(`unexpected storage format: ${format?.value}`);
+    if (format?.value !== AUTHORITY_SQL_SCHEMA_VERSION) throw new Error(`unexpected storage format: ${format?.value}`);
     const records = await driver.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='records'");
     if (!records) throw new Error("records table missing after initialization");
     for (const table of ["artifact_history_index", "artifact_history_watermarks", "artifact_history_fts"]) {

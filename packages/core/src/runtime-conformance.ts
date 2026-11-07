@@ -1,5 +1,8 @@
+import { canonicalJson } from "./ez-buddy/digest.js";
+import type { EzBuddyConfiguration } from "./ez-buddy/types.js";
+import { EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO } from "./storage-contract.js";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -479,4 +482,26 @@ export function createAuthorityRuntimeScenarios(
       return ["integrity and schema version failures leave an independent restore destination unmodified", "atomic restore preserves identity/version/display alias and valid audit; real restart supports expected-version CAS"];
     },
   };
+}
+
+/** 只在明确隔离的测试 Authority 上运行；独立于上游十二项运行认证。 */
+export async function verifyEzBuddyActivationConformance(store: AuthorityStore, contentRoot: string, configuration: EzBuddyConfiguration, fixture: Pick<AuthorityRuntimeConformanceFixture, "isolated">): Promise<{ version: typeof EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION; scenario: typeof EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO; passed: true; evidence: readonly string[] }> {
+  assert.equal(fixture.isolated, true, "生命周期认证需要明确隔离环境");
+  const service = await createCoreService(store, contentRoot, configuration);
+  const operator = createPrincipal("operator", "生命周期认证操作员");
+  const initialized = successful(await service.dispatch("engagement.init", operator, { scope: { allowed_targets: ["https://conformance.invalid"], excluded_targets: [], rules_of_engagement_ref: "roe:生命周期隔离认证" } }));
+  const engagementId = String(initialized.id);
+  const host = createPrincipal("host", "生命周期认证主机", engagementId);
+  const request = { engagementId, requestId: "认证激活", expectedRevision: 0, supervisorIncarnation: "认证监管实例", recoveryIncarnation: "认证恢复实例", approvedBuildDigest: configuration.approvedBuildDigests[0]! };
+  const activated = successful(await service.dispatch("eb.authority.activate", host, request));
+  assert.deepEqual(activated, { managerEpoch: 1, revision: 1, executionGeneration: 0 });
+  assert.deepEqual(successful(await service.dispatch("eb.authority.activate", host, request)), activated);
+  failed(await service.dispatch("eb.authority.activate", host, { ...request, requestId: "认证旧修订" }), "stale_version");
+  const receipt = { supervisorIncarnation: request.supervisorIncarnation, inventoryDigest: sha256("[]"), observedAt: new Date().toISOString(), unresolvedIds: [] };
+  const context = { protocol: "ez-buddy-lifecycle/1", operation: "eb.authority.ready", engagementId, managerEpoch: 1, expectedRevision: 1, receipt };
+  const signature = createHmac("sha256", configuration.reconciliationKey).update(canonicalJson(context)).digest("hex");
+  const ready = { engagementId, requestId: "认证盘点", expectedRevision: 1, managerEpoch: 1, reconciliationReceipt: { ...receipt, signature } };
+  failed(await service.dispatch("eb.authority.ready", host, { ...ready, reconciliationReceipt: { ...ready.reconciliationReceipt, signature: "0".repeat(64) } }), "invalid_receipt");
+  assert.deepEqual(successful(await service.dispatch("eb.authority.ready", host, ready)), { managerEpoch: 1, revision: 2, executionGeneration: 0 });
+  return { version: EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, scenario: EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, passed: true, evidence: ["真实分派激活CAS与幂等重试通过", "真实监管签名核验后盘点开门通过"] };
 }

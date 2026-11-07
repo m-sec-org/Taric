@@ -6007,7 +6007,10 @@
                 "internal_error",
                 "idempotency_conflict",
                 "invalid_cursor",
-                "minimum_budget_required"
+                "minimum_budget_required",
+                "invalid_input",
+                "unapproved_build",
+                "invalid_receipt"
               ]
             },
             "message": {
@@ -7319,6 +7322,245 @@
           }
         }
       ]
+    },
+    "ebPrincipal": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "enum": [
+            "operator",
+            "host",
+            "model",
+            "reviewer",
+            "writer"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engagementId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "engagementId"
+      ],
+      "additionalProperties": false
+    },
+    "ebFence": {
+      "type": "object",
+      "properties": {
+        "workItemId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "attemptId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "workItemId",
+        "runId",
+        "attemptId",
+        "generation",
+        "owner",
+        "managerEpoch"
+      ],
+      "additionalProperties": false
+    },
+    "ebJobExecution": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "workItemId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "jobId",
+        "workItemId",
+        "fence",
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    "ebReconciliationReceipt": {
+      "type": "object",
+      "properties": {
+        "supervisorIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inventoryDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "unresolvedIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "supervisorIncarnation",
+        "inventoryDigest",
+        "observedAt",
+        "unresolvedIds",
+        "signature"
+      ],
+      "additionalProperties": false
+    },
+    "ebAuthorityActivateRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "supervisorIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "approvedBuildDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "supervisorIncarnation",
+        "recoveryIncarnation",
+        "approvedBuildDigest"
+      ],
+      "additionalProperties": false
+    },
+    "ebAuthorityReadyRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reconciliationReceipt": {
+          "$ref": "#/$defs/ebReconciliationReceipt"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "managerEpoch",
+        "reconciliationReceipt"
+      ],
+      "additionalProperties": false
+    },
+    "ebAuthorityResult": {
+      "type": "object",
+      "properties": {
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "managerEpoch",
+        "revision",
+        "executionGeneration"
+      ],
+      "additionalProperties": false
     }
   }
 }

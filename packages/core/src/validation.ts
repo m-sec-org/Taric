@@ -10,7 +10,7 @@ export function compileSchema<T>(schema: AnySchema): ValidateFunction<T> {
   return schemaValidator.compile<T>(schema);
 }
 
-export type ValidationCode = "validation_error" | "authorization_error" | "stale_version" | "unsupported_schema_version" | "conflict" | "idempotency_conflict" | "unsupported_capability" | "unavailable_host";
+export type ValidationCode = import("@taric/schemas").ApiErrorCode;
 
 /**
  * Bounded diagnostics are deliberately a small public contract.  In

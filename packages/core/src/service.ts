@@ -1,3 +1,6 @@
+import { activateAuthority, readyAuthority, trustedEzBuddyConfiguration } from "./ez-buddy/activation.js";
+import type { EzBuddyConfiguration } from "./ez-buddy/types.js";
+import type { EbPrincipal, EbAuthorityActivateRequest, EbAuthorityReadyRequest } from "@taric/schemas";
 import { AuthorityStore, type CanonicalRecord, type TrustLevel } from "./store.js";
 import { homedir } from "node:os";
 import { join, resolve, isAbsolute, sep } from "node:path";
@@ -69,7 +72,7 @@ export function registerTransportPrincipal<T extends Principal>(principal: T): T
     verifiedPrincipals.add(principal as unknown as object);
     return principal;
 }
-export type ApiErrorCode = "validation_error" | "authorization_error" | "unsupported_capability" | "unsupported_schema_version" | "idempotency_conflict" | "stale_version" | "conflict" | "unavailable_host" | "invalid_cursor" | "minimum_budget_required" | "internal_error";
+export type ApiErrorCode = import("@taric/schemas").ApiErrorCode;
 export interface ApiError {
     code: ApiErrorCode;
     message: string;
@@ -431,7 +434,8 @@ export interface CoreService {
         l1_backlog_threshold?: number;
     }, onSignal: (signal: { topic: string; engagement_id: string; read_seq: number; emitted_at: string }) => void): Promise<{ unsubscribe(): void }>;
 }
-export async function createCoreService(store: AuthorityStore, contentRoot = process.env.TARIC_CONTENT_ROOT ?? defaultContentRoot(store)): Promise<CoreService> {
+export async function createCoreService(store: AuthorityStore, contentRoot = process.env.TARIC_CONTENT_ROOT ?? defaultContentRoot(store), ezBuddyConfiguration?: EzBuddyConfiguration): Promise<CoreService> {
+    const ezBuddy = trustedEzBuddyConfiguration(ezBuddyConfiguration);
     await store.ready;
     const artifactStore = new ArtifactContentStore(contentRoot, store);
     await artifactStore.initialize();
@@ -1786,10 +1790,23 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 return error("validation_error", "request must be an object");
             if (request.contract_version !== undefined && request.contract_version !== API_CONTRACT_VERSION)
                 return error("unsupported_schema_version", "unsupported API contract version");
-            const requestedEngagement = typeof request.engagement_id === "string" ? request.engagement_id : undefined;
+            const lifecycleOperation = operation.startsWith("eb.");
+            if (lifecycleOperation) {
+                const invalidRequest = validateOperationRequest(operation, request);
+                if (invalidRequest) return invalidRequest;
+            }
+            const requestedEngagement = lifecycleOperation ? (typeof request.engagementId === "string" ? request.engagementId : undefined) : (typeof request.engagement_id === "string" ? request.engagement_id : undefined);
             const access = authorize(principal, operation, requestedEngagement);
             if (!access.ok)
                 return access;
+            if (lifecycleOperation) {
+                const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
+                return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => {
+                    if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
+                    if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);
+                    throw new ContractValidationError("unsupported_capability", "生命周期操作未启用");
+                }) }));
+            }
             if (operation === "review.submit" && (request.reviewer_id !== principal.id || request.reviewer_kind !== "reviewer"))
                 return error("authorization_error", "reviewer identity is bound to the authenticated principal");
             if (operation === "review.submit" && ["reviewer_capability", "reviewer_model", "prompt_digest", "ruleset_digest"].some((field) => Object.prototype.hasOwnProperty.call(request, field)))
@@ -1925,6 +1942,7 @@ async function hostTransportAttribution(store: AuthorityStore, principal: Princi
     return { attempt_id: typeof run.attempt_ref === "string" ? run.attempt_ref : undefined, session_id: sessionId };
 }
 function capabilityForOperation(operation: string): PrincipalCapability | undefined {
+    if (operation.startsWith("eb.authority.")) return "work";
     if (operation === "admission.promote_l2")
         return "writer";
     if (["context.build", "context.query", "query", "resource.query", "evidence.query", "proposal.list", "review.pack", "control.list", "host.state", "engagement.status", "work.query", "coverage.gate", "coverage.query", "coverage.snapshot", "scope.query", "action.audit.query"].includes(operation))

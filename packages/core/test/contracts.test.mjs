@@ -13,6 +13,13 @@ const base = () => ({
   provenance: { host_id: "test-host", producer_id: "test-agent", source_kind: "worker" },
 });
 const fixtures = {
+  ebPrincipal: () => ({ role: "host", id: "主机一", engagementId: randomUUID() }),
+  ebFence: () => ({ workItemId: randomUUID(), runId: randomUUID(), attemptId: randomUUID(), generation: 1, owner: "主机一", managerEpoch: 1 }),
+  ebJobExecution: () => ({ jobId: randomUUID(), workItemId: randomUUID(), fence: fixtures.ebFence(), input: { "输入": true } }),
+  ebReconciliationReceipt: () => ({ supervisorIncarnation: "监管一", inventoryDigest: `sha256:${"a".repeat(64)}`, observedAt: "2026-11-07T00:00:00.000Z", unresolvedIds: [], signature: "a".repeat(64) }),
+  ebAuthorityActivateRequest: () => ({ engagementId: randomUUID(), requestId: "激活一", expectedRevision: 0, supervisorIncarnation: "监管一", recoveryIncarnation: "恢复一", approvedBuildDigest: `sha256:${"a".repeat(64)}` }),
+  ebAuthorityReadyRequest: () => ({ engagementId: randomUUID(), requestId: "盘点一", expectedRevision: 1, managerEpoch: 1, reconciliationReceipt: fixtures.ebReconciliationReceipt() }),
+  ebAuthorityResult: () => ({ managerEpoch: 1, revision: 1, executionGeneration: 0 }),
   scope: () => ({ ...base(), allowed_targets: ["https://example.test"], excluded_targets: [], rules_of_engagement_ref: "roe-1" }),
   scopeRevision: () => ({ ...base(), scope_ref: randomUUID(), revision: 1, policy: { allowed_targets: ["example.test"], excluded_targets: [], protocols: ["https"], ports: [{ from: 443, to: 443 }], methods: ["GET"], dns: { require_pinned_addresses: true, reject_private_addresses: true, max_addresses: 8 }, redirects: { max_hops: 2, same_scope_only: true }, valid_from: "2026-10-09T00:00:00.000Z", valid_until: "2026-10-10T00:00:00.000Z" }, roe_artifact_ref: "roe@v1", roe_artifact_version: 1, roe_content_hash: `sha256:${"a".repeat(64)}`, policy_digest: `sha256:${"b".repeat(64)}`, approval_status: "approved", approved_by: "operator", approved_at: "2026-10-09T00:00:00.000Z" }),
   scopeInvalidation: () => ({ ...base(), scope_ref: randomUUID(), scope_revision_ref: randomUUID(), reason: "authorization withdrawn", actor_id: "operator", invalidated_at: "2026-10-09T00:00:00.000Z", idempotency_key: "scope-invalidate-1" }),
@@ -122,7 +129,7 @@ const validators = new Map(contractNames.map((name) => [name, schemaValidator.co
 const compileSchema = (name) => validators.get(name);
 
 for (const name of contractNames) {
-  test(`${name} accepts valid fixture and rejects invalid fixture`, () => {
+  test(name.startsWith("eb") ? `${name} 接受合法夹具并拒绝非法夹具` : `${name} accepts valid fixture and rejects invalid fixture`, () => {
     const validate = compileSchema(name);
     assert.equal(validate(fixtures[name]()), true, JSON.stringify(validate.errors));
     const invalid = fixtures[name]();

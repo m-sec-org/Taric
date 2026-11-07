@@ -6,6 +6,16 @@
  * 枚举取值和合同清单一致，因此修改 schema 时必须同步本文件。
 
  */
+export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
+export type JsonObject = { [key: string]: JsonValue };
+export type EbPrincipal = { role: "operator" | "host" | "model" | "reviewer" | "writer"; id: string; engagementId: string };
+export type EbFence = { workItemId: string; runId: string; attemptId: string; generation: number; owner: string; managerEpoch: number };
+export type EbJobExecution = { jobId: string; workItemId: string; fence: EbFence; input: JsonObject };
+export type EbReconciliationReceipt = { supervisorIncarnation: string; inventoryDigest: string; observedAt: string; unresolvedIds: string[]; signature: string };
+export type EbAuthorityActivateRequest = { engagementId: string; requestId: string; expectedRevision: number; supervisorIncarnation: string; recoveryIncarnation: string; approvedBuildDigest: string };
+export type EbAuthorityReadyRequest = { engagementId: string; requestId: string; expectedRevision: number; managerEpoch: number; reconciliationReceipt: EbReconciliationReceipt };
+export type EbAuthorityResult = { managerEpoch: number; revision: number; executionGeneration: number };
+
 export type Uuid = string;
 export type Timestamp = string;
 export type Sha256 = string;
@@ -1421,6 +1431,13 @@ export interface ContractTypeMap {
   apiSuccess: ApiSuccess;
   apiError: ApiErrorEnvelope;
   emptyRequest: EmptyRequest;
+  ebPrincipal: EbPrincipal;
+  ebFence: EbFence;
+  ebJobExecution: EbJobExecution;
+  ebReconciliationReceipt: EbReconciliationReceipt;
+  ebAuthorityActivateRequest: EbAuthorityActivateRequest;
+  ebAuthorityReadyRequest: EbAuthorityReadyRequest;
+  ebAuthorityResult: EbAuthorityResult;
   engagementInitRequest: EngagementInitRequest;
   engagementStatusRequest: EngagementStatusRequest;
   engagementIdRequest: EngagementIdRequest;

@@ -1,4 +1,4 @@
-import { SCHEMA_VERSION } from "./version.js";
+import { SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION } from "./version.js";
 
 /**
  * Phase 1 合同注册表（tasks 1.3）。
@@ -25,6 +25,9 @@ export function isValidOperationName(operation: string): boolean {
 
 /** 稳定的 API 错误码；CLI/MCP/Pi 必须原样保留，不得改写为通用失败。 */
 export const apiErrorCodes = [
+  "invalid_input",
+  "unapproved_build",
+  "invalid_receipt",
   "validation_error",
   "authorization_error",
   "stale_version",
@@ -77,6 +80,8 @@ const COMMON_WRITE_ERRORS: ApiErrorCode[] = [
 
 /** 本期受支持的 Phase 1 操作目录。顺序即文档中的稳定顺序。 */
 export const operationContracts: OperationContract[] = [
+  { operation: "eb.authority.activate", roles: ["host"], request: "ebAuthorityActivateRequest", response: "ebAuthorityResult", errors: [...COMMON_WRITE_ERRORS, "unapproved_build"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.authority.ready", roles: ["host"], request: "ebAuthorityReadyRequest", response: "ebAuthorityResult", errors: [...COMMON_WRITE_ERRORS, "unapproved_build", "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "engagement.init", roles: ["operator"], request: "engagementInitRequest", response: "apiSuccess", errors: COMMON_WRITE_ERRORS, idempotent: false, mutates_authority: true, engagement_scoped: false },
   { operation: "engagement.status", roles: ["model", "host", "operator"], request: "engagementStatusRequest", response: "apiSuccess", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "engagement.close", roles: ["operator"], request: "engagementCloseRequest", response: "apiSuccess", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true },
@@ -201,6 +206,7 @@ export const followUpChanges = [
 export type FollowUpChange = (typeof followUpChanges)[number];
 
 export const contractRegistry = {
+  extensions: [EZ_BUDDY_LIFECYCLE_VERSION],
   schema_version: SCHEMA_VERSION,
   api_contract_version: API_CONTRACT_VERSION,
   adapter_contract_version: ADAPTER_CONTRACT_VERSION,

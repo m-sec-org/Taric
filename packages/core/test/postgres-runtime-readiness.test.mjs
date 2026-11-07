@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PostgresAuthorityStore, POSTGRES_MIGRATIONS, AUTHORITY_RUNTIME_SCENARIOS, AUTHORITY_RUNTIME_CONFORMANCE_VERSION, uuidv7 } from "../dist/index.js";
+import { PostgresAuthorityStore, POSTGRES_MIGRATIONS, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_RUNTIME_SCENARIOS, AUTHORITY_RUNTIME_CONFORMANCE_VERSION, uuidv7 } from "../dist/index.js";
 
 /** Read-only catalog fixture derived from the actual shared SQL migrations. */
 function runtimeColumns() {
@@ -26,7 +26,7 @@ class ReadOnlyProbe {
   statements = [];
   columns = runtimeColumns();
   schemaVersion = "1.0.0";
-  storageFormat = "authority-sql/5";
+  storageFormat = AUTHORITY_SQL_SCHEMA_VERSION;
   authorityId = uuidv7();
   invalidLeaseCount = 0;
   unavailable = false;
@@ -87,7 +87,7 @@ test("passing evidence is accepted only when current schema, methods and lease h
   assert.equal((await store.runtimeReadiness(report)).runtime_state, "disabled");
   probe.schemaVersion = "1.0.0"; probe.storageFormat = "obsolete";
   assert.equal((await store.runtimeReadiness(report)).health.schema_valid, false);
-  probe.storageFormat = "authority-sql/5"; probe.invalidLeaseCount = 1;
+  probe.storageFormat = AUTHORITY_SQL_SCHEMA_VERSION; probe.invalidLeaseCount = 1;
   assert.equal((await store.runtimeReadiness(report)).health.fencing, false);
   probe.invalidLeaseCount = 0; probe.authorityId = "invalid";
   assert.equal((await store.runtimeReadiness(report)).runtime_state, "disabled");
