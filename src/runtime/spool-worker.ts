@@ -95,7 +95,7 @@ function strictBase64(value: unknown, expectedBytes?: number): Buffer {
 
 async function decodeRecord(key: Buffer, path: string): Promise<DeliveryEnvelope> {
   let bytes: Buffer;
-  try { bytes = await readFile(path); } catch (error) { fail("corrupt_record", `spool 记录无法读取: ${(error as Error).message}`); }
+  try { bytes = await readFile(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") fail("gap", "spool 记录不存在"); fail("corrupt_record", `spool 记录无法读取: ${(error as Error).message}`); }
   const newline = bytes.indexOf(10);
   if (newline <= 0 || newline === bytes.length - 1) fail("corrupt_record", "spool 记录缺少完整密文");
   let header: Header;
@@ -124,6 +124,11 @@ async function decodeRecord(key: Buffer, path: string): Promise<DeliveryEnvelope
 async function recordBytes(root: string): Promise<number> {
   const files = (await readdir(join(root, "records"))).filter((name) => name.endsWith(".spool"));
   let total = 0; for (const file of files) total += (await stat(join(root, "records", file))).size; return total;
+}
+async function spoolBytes(root: string): Promise<number> {
+  let total = 0;
+  for (const directory of ["records", "acks"] as const) for (const file of await readdir(join(root, directory))) total += (await stat(join(root, directory, file))).size;
+  return total;
 }
 async function ackBytes(root: string): Promise<number> {
   const files = (await readdir(join(root, "acks"))).filter((name) => name.endsWith(".ack"));
@@ -212,7 +217,7 @@ export class DirectSpool {
     if (plaintextSize > this.#options.policy.maxEnvelopeBytes) fail("quota_exceeded", "envelope 超过大小上限");
     const path = recordPath(this.#options.root, envelope.id);
     const bytes = serializeRecord(this.#key, envelope);
-    const used = await recordBytes(this.#options.root);
+    const used = await spoolBytes(this.#options.root);
     if (bytes.length > this.#options.policy.maxBytes || used + bytes.length + this.#options.policy.terminalReserveBytes > this.#options.policy.maxBytes) fail("quota_exceeded", "spool 配额不足，终态预留不可占用");
     await atomicWrite(path, bytes);
     return { id: envelope.id, payloadHash: envelope.payloadHash, state: "pending_commit" };
@@ -239,9 +244,7 @@ export class DirectSpool {
         if (existingReceipt.payloadHash !== residual.payloadHash) fail("integrity_error", "已有 ACK receipt 与正文摘要不一致");
         await unlink(path); await syncDirectory(join(this.#options.root, "records"));
       } catch (error) {
-        if (!(error instanceof SpoolError) || error.code !== "corrupt_record") {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
+        if (!(error instanceof SpoolError) || error.code !== "gap") throw error;
       }
       return;
     }
@@ -250,7 +253,7 @@ export class DirectSpool {
     envelope = await decodeRecord(this.#key, path);
     const persisted = canonicalJson({ version: 1, id, payloadHash: envelope.payloadHash, authorityReceipt } as unknown as JsonObject);
     if (Buffer.byteLength(persisted, "utf8") > MAX_AUTHORITY_RECEIPT_BYTES) fail("quota_exceeded", "ACK receipt 超过大小上限");
-    const used = await recordBytes(this.#options.root) + await ackBytes(this.#options.root);
+    const used = await spoolBytes(this.#options.root);
     if (used + Buffer.byteLength(persisted, "utf8") > this.#options.policy.maxBytes) fail("quota_exceeded", "ACK receipt 写入会超过 spool 配额");
     await atomicWrite(receiptPath, Buffer.from(persisted, "utf8"));
     await unlink(path); await syncDirectory(join(this.#options.root, "records"));
@@ -303,12 +306,13 @@ export function startSpoolWorkerProcess(): void {
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk: string) => {
     buffer += chunk;
-    if (Buffer.byteLength(buffer, "utf8") > MAX_IPC_FRAME_BYTES) { process.stderr.write("spool worker IPC 缓冲超过上限\n"); process.exitCode = 1; process.stdin.pause(); return; }
     let newline = buffer.indexOf("\n");
     while (newline >= 0) {
       const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1); newline = buffer.indexOf("\n");
+      if (Buffer.byteLength(line, "utf8") > MAX_IPC_FRAME_BYTES) { process.stderr.write("spool worker IPC 单帧超过上限\n"); process.exitCode = 1; process.stdin.pause(); return; }
       try { if (queue.length >= MAX_QUEUE) fail("queue_full", "worker 待处理队列已达上限"); queue.push(parseRequest(line)); void runQueue(); } catch (error) { process.stderr.write(`${error instanceof Error ? error.message : "worker 请求拒绝"}\n`); }
     }
+    if (Buffer.byteLength(buffer, "utf8") > MAX_IPC_FRAME_BYTES) { process.stderr.write("spool worker IPC 未完成帧超过上限\n"); process.exitCode = 1; process.stdin.pause(); }
   });
 }
 

@@ -102,3 +102,44 @@ test("ACK 已落盘但正文删除中断时冷重开继续完成删除", async (
     if (backup) await unlink(backup).catch(() => undefined);
   }
 });
+
+test("已有 ACK 且残留正文损坏时重试必须返回完整性错误", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ez-spool-ack-corrupt-"));
+  const options = { root: dir, keyPath: join(dir, "key"), policy };
+  let spool = await openSpool(options);
+  try {
+    const item = makeEnvelope();
+    await spool.put(item);
+    await spool.close();
+    const record = join(dir, "records", (await readdir(join(dir, "records"))).find((name) => name.endsWith(".spool"))!);
+    const backup = join(tmpdir(), `ez-spool-corrupt-backup-${Date.now()}`);
+    await copyFile(record, backup);
+    spool = await openSpool(options);
+    await spool.ack(item.id, { receiptId: "ack-corrupt" });
+    const corrupted = await Bun.file(backup).arrayBuffer();
+    const bytes = new Uint8Array(corrupted); bytes[bytes.length - 1] ^= 1;
+    await writeFile(record, bytes);
+    await expect(spool.ack(item.id, { receiptId: "ack-corrupt" })).rejects.toMatchObject({ code: "integrity_error" });
+    await unlink(backup);
+  } finally {
+    await spool.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("已有 ACK 字节占用后新的正文仍受总 quota 限制", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ez-spool-ack-quota-"));
+  const quotaPolicy = { maxBytes: 1800, maxEnvelopeBytes: 900, terminalReserveBytes: 0, retentionMs: 1000 };
+  const options = { root: dir, keyPath: join(dir, "key"), policy: quotaPolicy };
+  let spool = await openSpool(options);
+  try {
+    const first = makeEnvelope();
+    await spool.put(first);
+    await spool.ack(first.id, { receiptId: "r".repeat(100) });
+    const secondBody = body(Buffer.from("y".repeat(300)).toString("base64"));
+    await expect(spool.put({ ...makeEnvelope(), id: "第二交付", body: secondBody, payloadHash: digest(secondBody) })).rejects.toMatchObject({ code: "quota_exceeded" });
+  } finally {
+    await spool.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

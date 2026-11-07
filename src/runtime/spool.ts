@@ -38,14 +38,15 @@ class WorkerSpool implements Spool {
   #rejectAll(error: Error): void { for (const pending of this.#pending.values()) pending.reject(error); this.#pending.clear(); }
   #receive(chunk: string): void {
     this.#buffer += chunk; let newline = this.#buffer.indexOf("\n");
-    if (Buffer.byteLength(this.#buffer, "utf8") > MAX_IPC_FRAME_BYTES) { this.#rejectAll(new SpoolError("worker_protocol", "spool worker 响应超过字节上限")); this.#child.kill("SIGTERM"); return; }
     while (newline >= 0) {
       const line = this.#buffer.slice(0, newline); this.#buffer = this.#buffer.slice(newline + 1); newline = this.#buffer.indexOf("\n");
+      if (Buffer.byteLength(line, "utf8") > MAX_IPC_FRAME_BYTES) { this.#rejectAll(new SpoolError("worker_protocol", "spool worker 响应超过单帧字节上限")); this.#child.kill("SIGTERM"); return; }
       let response: WorkerResponse;
       try { response = JSON.parse(line) as WorkerResponse; } catch { this.#rejectAll(new SpoolError("worker_protocol", "spool worker 返回无效 JSON")); continue; }
       const pending = this.#pending.get(response.requestId); if (!pending) continue; this.#pending.delete(response.requestId);
       if (response.ok) pending.resolve(response.result); else pending.reject(new SpoolError(response.error.code, response.error.message, response.error.details ?? {}));
     }
+    if (Buffer.byteLength(this.#buffer, "utf8") > MAX_IPC_FRAME_BYTES) { this.#rejectAll(new SpoolError("worker_protocol", "spool worker 响应未完成帧超过字节上限")); this.#child.kill("SIGTERM"); }
   }
   #request<T>(body: Record<string, unknown>, timeoutMs = 15_000, operationKey = String(body.command)): Promise<T> {
     if (this.#closed) return Promise.reject(new SpoolError("closed", "spool 已关闭"));
