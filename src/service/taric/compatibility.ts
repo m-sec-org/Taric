@@ -6,6 +6,7 @@ import { AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_STORAGE_CONTRACT_VERSION } from
 import { ADAPTER_CONTRACT_VERSION as CORE_ADAPTER_CONTRACT_VERSION } from "@taric/core";
 import type { JsonValue } from "../../types/json.js";
 import type { BuildManifest } from "./manifest-types.js";
+export type { BuildManifest } from "./manifest-types.js";
 
 function canonical(value: JsonValue): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
