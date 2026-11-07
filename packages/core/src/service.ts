@@ -1,3 +1,7 @@
+import { queryAssignment } from "./ez-buddy/assignments.js";
+import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
+import type { EbTransaction } from "./ez-buddy/transaction.js";
+import type { EbReportAcceptRequest } from "@taric/schemas";
 import { authorizeProcessing } from "./ez-buddy/processing-authorization.js";
 import { enqueueJob, claimJob, commitJob, queryJob, createAssignment, authorizeProcessingRead } from "./ez-buddy/jobs.js";
 import type { EbProcessingAuthorizeRequest, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbProcessingReadRequest, EbJobExecution } from "@taric/schemas";
@@ -437,7 +441,7 @@ export interface CoreService {
         l1_backlog_threshold?: number;
     }, onSignal: (signal: { topic: string; engagement_id: string; read_seq: number; emitted_at: string }) => void): Promise<{ unsubscribe(): void }>;
 }
-export async function createCoreService(store: AuthorityStore, contentRoot = process.env.TARIC_CONTENT_ROOT ?? defaultContentRoot(store), ezBuddyConfiguration?: EzBuddyConfiguration): Promise<CoreService> {
+export async function createCoreService(store: AuthorityStore, contentRoot = process.env.TARIC_CONTENT_ROOT ?? defaultContentRoot(store), ezBuddyConfiguration?: EzBuddyConfiguration, testHooks?: ReportTestHooks): Promise<CoreService> {
     const ezBuddy = trustedEzBuddyConfiguration(ezBuddyConfiguration);
     await store.ready;
     const artifactStore = new ArtifactContentStore(contentRoot, store);
@@ -1825,14 +1829,25 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 return access;
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
-                return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => {
+                const checkLifecycleSession = async (tx: EbTransaction) => {
                     const sessionId = verifiedTransportSessions.get(principal);
                     if (principal.role === "host" && sessionId) {
                         const binding = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", actor.engagementId, sessionId);
                         if (!binding) throw new ContractValidationError("authorization_error", "可信会话缺少持久项目绑定");
+                        if (["eb.report.accept", "eb.report.query", "eb.assignment.query"].includes(operation) && binding.mode !== "run-bound") throw new ContractValidationError("authorization_error", "已绑定主机会话不能切换为其他执行的报告归属");
                         if (binding.mode === "run-bound") {
                             if (binding.owner_host !== actor.id) throw new ContractValidationError("authorization_error", "执行会话不属于当前主机");
-                            if (operation === "eb.job.commit" || operation === "eb.processing.read") {
+                            if (operation === "eb.report.accept") {
+                                const fence = (request as unknown as EbReportAcceptRequest).fence;
+                                if (fence.runId !== binding.work_run_id || fence.attemptId !== binding.attempt_id || fence.generation !== binding.generation || fence.owner !== binding.owner_host) throw new ContractValidationError("authorization_error", "报告执行不属于当前可信会话");
+                            } else if (operation === "eb.report.query") {
+                                const report = await tx.sql.get<{ run_id: string; attempt_id: string; body: string }>("SELECT run_id,attempt_id,body FROM eb_reports WHERE engagement_id=? AND request_id=?", actor.engagementId, request.requestId);
+                                if (!report || report.run_id !== binding.work_run_id || report.attempt_id !== binding.attempt_id || JSON.parse(report.body).fence.generation !== binding.generation) throw new ContractValidationError("authorization_error", "报告回执不属于当前可信会话");
+                            } else if (operation === "eb.assignment.query") {
+                                const job = await tx.sql.get<{ active_run_ref: string }>("SELECT j.active_run_ref FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.assignment_id=? AND a.engagement_id=?", request.assignmentId, actor.engagementId);
+                                const run = await tx.sql.get<{ generation: number; body: string }>("SELECT generation,body FROM work_runs WHERE run_id=? AND engagement_id=?", binding.work_run_id, actor.engagementId);
+                                if (job?.active_run_ref !== binding.work_run_id || !run || run.generation !== binding.generation || JSON.parse(run.body).attempt_ref !== binding.attempt_id) throw new ContractValidationError("authorization_error", "分派不属于当前可信会话");
+                            } else if (operation === "eb.job.commit" || operation === "eb.processing.read") {
                                 const execution = request.execution as EbJobExecution;
                                 if (execution.fence.runId !== binding.work_run_id || execution.fence.attemptId !== binding.attempt_id || execution.fence.generation !== binding.generation || execution.fence.owner !== binding.owner_host) throw new ContractValidationError("authorization_error", "请求执行不属于当前可信会话");
                             } else if (operation === "eb.job.query") {
@@ -1841,22 +1856,40 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                             } else throw new ContractValidationError("authorization_error", "执行会话不能取得新的控制或执行权限");
                         }
                     }
-                    if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
-                    if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);
-                    if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);
-                    if (operation === "eb.assignment.create") return createAssignment(tx, actor, request as unknown as EbAssignmentCreateRequest);
-                    if (operation === "eb.job.enqueue") return enqueueJob(tx, actor, request as unknown as EbJobEnqueueRequest);
-                    if (operation === "eb.job.claim") return claimJob(tx, actor, String(request.jobId));
-                    if (operation === "eb.job.commit") return commitJob(tx, actor, request as unknown as EbJobCommitRequest);
-                    if (operation === "eb.job.query") return queryJob(tx, actor, String(request.jobId));
-                    if (operation === "eb.processing.read") {
-                        const input = request as unknown as EbProcessingReadRequest;
-                        const source = await authorizeProcessingRead(tx, actor, input.execution, input.sourceRef);
-                        const page = await artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: String(source.session_id), content_ref: input.sourceRef, offset: input.offset, length: input.length, max_response_bytes: 16 * 1024, principal_id: actor.id });
-                        return { ...page, ...(page.next_cursor ? { nextOffset: Number(page.byte_offset) + Number(page.byte_length) } : {}) };
+                };
+                return safe(async () => {
+                    let verifiedReport: VerifiedReport | undefined;
+                    if (operation === "eb.report.accept") {
+                        const input = request as unknown as EbReportAcceptRequest;
+                        const prepared = await store.withEzBuddyTransaction(actor, "eb.assignment.query", async (tx) => {
+                            await checkLifecycleSession(tx);
+                            return prepareReport(tx, actor, input);
+                        });
+                        if (prepared.prior) return { ok: true as const, data: prepared.prior };
+                        verifiedReport = await verifyReportBytes(prepared, input, (source, chunk_cursor) => artifactStore.read({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, chunk_cursor, principal_id: actor.id }));
                     }
-                    throw new ContractValidationError("unsupported_capability", "生命周期操作未启用");
-                }) }));
+                    return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => {
+                        await checkLifecycleSession(tx);
+                        if (operation === "eb.report.accept") return acceptReport(tx, actor, request as unknown as EbReportAcceptRequest, verifiedReport!, testHooks);
+                        if (operation === "eb.report.query") return queryReport(tx, actor, String(request.requestId));
+                        if (operation === "eb.assignment.query") return queryAssignment(tx, actor, String(request.assignmentId));
+                        if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
+                        if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);
+                        if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);
+                        if (operation === "eb.assignment.create") return createAssignment(tx, actor, request as unknown as EbAssignmentCreateRequest);
+                        if (operation === "eb.job.enqueue") return enqueueJob(tx, actor, request as unknown as EbJobEnqueueRequest);
+                        if (operation === "eb.job.claim") return claimJob(tx, actor, String(request.jobId));
+                        if (operation === "eb.job.commit") return commitJob(tx, actor, request as unknown as EbJobCommitRequest);
+                        if (operation === "eb.job.query") return queryJob(tx, actor, String(request.jobId));
+                        if (operation === "eb.processing.read") {
+                            const input = request as unknown as EbProcessingReadRequest;
+                            const source = await authorizeProcessingRead(tx, actor, input.execution, input.sourceRef);
+                            const page = await artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: String(source.session_id), content_ref: input.sourceRef, offset: input.offset, length: input.length, max_response_bytes: 16 * 1024, principal_id: actor.id });
+                            return { ...page, ...(page.next_cursor ? { nextOffset: Number(page.byte_offset) + Number(page.byte_length) } : {}) };
+                        }
+                        throw new ContractValidationError("unsupported_capability", "生命周期操作未启用");
+                    }) };
+                });
             }
             if (operation === "review.submit" && (request.reviewer_id !== principal.id || request.reviewer_kind !== "reviewer"))
                 return error("authorization_error", "reviewer identity is bound to the authenticated principal");

@@ -2,13 +2,16 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:8e30300f41f9e76042887a1be7e504a31ba598b374e23cd37f739def81265dcc",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/1",
+      "implementation_digest": "sha256:989c93a098aa923a634ff6eb2be8435b5735aabf44dae1f718d4b5d79aa9b79d",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/2",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
         "eb.processing.authorize",
         "eb.processing.read",
+        "eb.report.accept",
+        "eb.report.query",
+        "eb.assignment.query",
         "eb.assignment.create",
         "eb.job.enqueue",
         "eb.job.claim",
@@ -19,16 +22,17 @@
       ],
       "evidence": [
         "packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts",
-        "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts"
+        "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts",
+        "packages/driver-bun-sqlite/test/ez-buddy-report.test.ts"
       ],
-      "certification_scope": "仅已执行本扩展场景的后端；上游宿主认证不包含此扩展"
+      "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；上游宿主认证不包含此扩展"
     }
   ],
   "schema_version": "1.0.0",
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/1",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/2",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -105,6 +109,69 @@
         "idempotency_conflict",
         "invalid_input",
         "unavailable_host"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.report.accept",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReportAcceptRequest",
+      "response_schema": "ebReportAcceptResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.report.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReportQueryRequest",
+      "response_schema": "ebReportAcceptResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.assignment.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebAssignmentQueryRequest",
+      "response_schema": "ebAssignmentQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
       ],
       "idempotent": false,
       "mutates_authority": false,

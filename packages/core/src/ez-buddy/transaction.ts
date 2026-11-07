@@ -1,5 +1,5 @@
 import { operationContract } from "@taric/schemas";
-import type { EbPrincipal, EbFence } from "@taric/schemas";
+import type { EbPrincipal, EbFence, JsonObject } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { AuthorityStore } from "../store.js";
@@ -9,6 +9,7 @@ import type { EbControlRow } from "./types.js";
 
 export type EbTransaction = {
   sql: AuthoritySqlDriver;
+  auditMetadata?: JsonObject;
   assertFence(principal: EbPrincipal, fence: EbFence, inputDigest?: string): Promise<void>;
   engagementRevision(engagementId: string): Promise<number>;
 };

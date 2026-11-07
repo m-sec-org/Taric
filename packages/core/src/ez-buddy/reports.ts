@@ -1,0 +1,127 @@
+import { createHash } from "node:crypto";
+import type { EbPrincipal, EbReportAcceptRequest, EbJobExecution, EbTaskManifest, JsonObject } from "@taric/schemas";
+import { ContractValidationError as DomainError } from "../validation.js";
+import { uuidv7 } from "../identity.js";
+import type { EbTransaction } from "./transaction.js";
+import { digest } from "./digest.js";
+import { readAssignment } from "./assignments.js";
+import { readCurrentJob, validateExecution, commitJobResult } from "./jobs.js";
+import { priorRequest, rememberRequest } from "./processing-authorization.js";
+
+export type ReportTestHooks = { /** 仅 Core 测试构造传入，协议请求不能触发。 */ fault?: (point: "report.after-insert") => void };
+type CatalogSource = { ref: string; sessionId: string; catalogDigest: string; row: JsonObject };
+export type ReportPreparation = { prior?: JsonObject; execution?: EbJobExecution; sources?: CatalogSource[]; pendingRefs?: string[] };
+export type VerifiedReport = ReportPreparation & { reportBytesBase64: string };
+
+async function executionForReport(tx: EbTransaction, principal: EbPrincipal, request: EbReportAcceptRequest): Promise<EbJobExecution> {
+  const series = await tx.sql.get<{ engagement_id: string; assignment_id: string }>("SELECT engagement_id,assignment_id FROM eb_reports WHERE report_id=? LIMIT 1", request.reportId);
+  if (series && (series.engagement_id !== principal.engagementId || series.assignment_id !== request.assignmentId)) throw new DomainError("conflict", "报告系列已经绑定其他项目或分派");
+  const assignment = await readAssignment(tx, principal, request.assignmentId);
+  if (assignment.phase !== "executing" || assignment.revision !== request.expectedRevision) throw new DomainError("stale_version", "分派阶段或修订已过期");
+  const job = await readCurrentJob(tx.sql, assignment.job_id);
+  const execution = { jobId: job.job_id, workItemId: job.work_item_id, fence: request.fence, input: JSON.parse(job.input_body) as JsonObject };
+  await validateExecution(tx, principal, execution);
+  const run = await tx.sql.get<{ body: string }>("SELECT body FROM work_runs WHERE run_id=? AND engagement_id=?", request.fence.runId, principal.engagementId);
+  const sessionId = run ? (JSON.parse(run.body) as JsonObject).task_session_ref : undefined;
+  const binding = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, request.historyWatermark.sessionId);
+  if (sessionId !== request.historyWatermark.sessionId || request.historyWatermark.branchId !== "main" || !binding || binding.mode !== "run-bound" || binding.work_run_id !== request.fence.runId || binding.attempt_id !== request.fence.attemptId || binding.generation !== request.fence.generation || binding.owner_host !== principal.id) throw new DomainError("authorization_error", "报告历史水位必须绑定当前真实执行会话");
+  const manifest = JSON.parse(assignment.task_manifest) as EbTaskManifest;
+  const itemIds = new Set(manifest.acceptanceCriteria.map((_, index) => `criterion:${index + 1}`));
+  const seen = new Set<string>();
+  const refs = new Set(request.evidenceRefs.map((item) => item.ref));
+  if (refs.size !== request.evidenceRefs.length) throw new DomainError("validation_error", "证据声明引用不能重复");
+  for (const item of request.checklistResults) {
+    if (!itemIds.has(item.itemId) || seen.has(item.itemId) || item.evidenceRefs.some((ref) => !refs.has(ref))) throw new DomainError("validation_error", "检查项必须唯一且属于冻结验收清单，引用必须已声明");
+    seen.add(item.itemId);
+  }
+  return execution;
+}
+async function catalogSource(tx: EbTransaction, principal: EbPrincipal, ref: string): Promise<CatalogSource | undefined> {
+  const record = await tx.sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", principal.engagementId, ref);
+  if (!record) return undefined;
+  const row = JSON.parse(record.body) as JsonObject;
+  if (row.storage_mode !== "taric_stored" || row.content_status !== "available" || row.integrity_status !== "verified" || ["task_credential", "credential", "credentials"].includes(String(row.category))) throw new DomainError("authorization_error", "报告及可解析证据必须是同项目已持久验证的非凭证正文");
+  if (row.content_ref !== ref || !Number.isSafeInteger(row.version) || Number(row.version) < 1 || ref !== `${row.artifact_id}@v${row.version}` || row.engagement_id !== principal.engagementId) throw new DomainError("conflict", "正文精确版本或项目绑定不符");
+  return { ref, sessionId: String(row.session_id), catalogDigest: digest(row), row };
+}
+/** 短事务只校验身份及不可变目录；全字节读取在事务外完成。 */
+export async function prepareReport(tx: EbTransaction, principal: EbPrincipal, request: EbReportAcceptRequest): Promise<ReportPreparation> {
+  const prior = await priorRequest(tx, principal, "eb.report.accept", request);
+  if (prior) return { prior };
+  const execution = await executionForReport(tx, principal, request);
+  const source = await catalogSource(tx, principal, request.reportArtifactRef);
+  if (!source || source.sessionId !== request.historyWatermark.sessionId || source.row.work_run_id !== request.fence.runId || source.row.attempt_id !== request.fence.attemptId || source.row.generation !== request.fence.generation) throw new DomainError("authorization_error", "正式报告必须来自当前执行和 Attempt 的精确 Artifact");
+  const sources = [source];
+  const pendingRefs: string[] = [];
+  for (const declaration of request.evidenceRefs) {
+    const evidence = declaration.hash === null ? undefined : await catalogSource(tx, principal, declaration.ref);
+    if (!evidence) { pendingRefs.push(declaration.ref); continue; }
+    if (evidence.row.content_hash !== declaration.hash) throw new DomainError("conflict", "证据声明摘要与真实正文不符");
+    if (!sources.some((item) => item.ref === evidence.ref)) sources.push(evidence);
+  }
+  return { execution, sources, pendingRefs };
+}
+export async function verifyReportBytes(preparation: ReportPreparation, request: EbReportAcceptRequest, read: (source: CatalogSource, cursor?: string) => Promise<Record<string, unknown>>): Promise<VerifiedReport> {
+  let reportBytesBase64 = "";
+  for (const source of preparation.sources!) {
+    const parts: Buffer[] = [];
+    const hash = createHash("sha256");
+    let cursor: string | undefined;
+    let length = 0;
+    do {
+      const page = await read(source, cursor);
+      const bytes = Buffer.from(String(page.data), "base64");
+      if (page.content_ref !== source.ref || page.content_hash !== source.row.content_hash || page.chunk_verified !== true || page.byte_offset !== length || page.byte_length !== bytes.length || bytes.length === 0 && Number(source.row.byte_length) !== 0) throw new DomainError("conflict", "正文分页不连续或校验失败");
+      length += bytes.length;
+      if (length > Number(source.row.byte_length)) throw new DomainError("conflict", "正文超出持久长度");
+      hash.update(bytes);
+      if (source.ref === request.reportArtifactRef) parts.push(bytes);
+      cursor = typeof page.next_cursor === "string" ? page.next_cursor : undefined;
+    } while (cursor);
+    if (length !== source.row.byte_length || `sha256:${hash.digest("hex")}` !== source.row.content_hash) throw new DomainError("conflict", "完整正文长度或摘要不符");
+    if (source.ref === request.reportArtifactRef) reportBytesBase64 = Buffer.concat(parts).toString("base64");
+  }
+  const { payloadHash, reportArtifactRef: _ref, ...content } = request;
+  if (digest({ ...content, reportBytesBase64 }) !== payloadHash) throw new DomainError("validation_error", "报告内容摘要与完整原始字节或受理字段不符");
+  return { ...preparation, reportBytesBase64 };
+}
+export async function acceptReport(tx: EbTransaction, principal: EbPrincipal, request: EbReportAcceptRequest, verified: VerifiedReport, hooks?: ReportTestHooks): Promise<JsonObject> {
+  tx.auditMetadata = { work_item_id: request.fence.workItemId, work_run_id: request.fence.runId, attempt_id: request.fence.attemptId, generation: request.fence.generation, input_hash: request.payloadHash, idempotency_key: request.requestId, report_id: request.reportId, report_artifact_ref: request.reportArtifactRef };
+  const prior = await priorRequest(tx, principal, "eb.report.accept", request);
+  if (prior) return prior;
+  const execution = await executionForReport(tx, principal, request);
+  for (const source of verified.sources!) {
+    const current = await catalogSource(tx, principal, source.ref);
+    if (!current || current.catalogDigest !== source.catalogDigest) throw new DomainError("stale_version", "正文目录在受理前已变化");
+  }
+  const previous = await tx.sql.get<{ revision: number }>("SELECT COALESCE(MAX(report_revision),0) AS revision FROM eb_reports WHERE assignment_id=? AND engagement_id=?", request.assignmentId, principal.engagementId);
+  const reportRevision = previous!.revision + 1;
+  const final = request.submissionKind === "final";
+  const phase = final ? "awaiting_evidence" : "executing";
+  await tx.sql.run("INSERT INTO eb_reports(report_id,engagement_id,request_id,assignment_id,report_revision,submission_kind,payload_hash,report_artifact_ref,run_id,attempt_id,session_id,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", request.reportId, principal.engagementId, request.requestId, request.assignmentId, reportRevision, request.submissionKind, request.payloadHash, request.reportArtifactRef, request.fence.runId, request.fence.attemptId, request.historyWatermark.sessionId, JSON.stringify(request));
+  hooks?.fault?.("report.after-insert");
+  let reviewCaseId: string | null = null;
+  let stopEffectId: string | null = null;
+  if (final) {
+    const assemblyId = uuidv7();
+    reviewCaseId = uuidv7();
+    stopEffectId = uuidv7();
+    const manifest = JSON.parse((await readAssignment(tx, principal, request.assignmentId)).task_manifest) as EbTaskManifest;
+    const assembly = { historyWatermark: request.historyWatermark, historyStatus: "pending", evidenceDeclarations: request.evidenceRefs.map((item) => ({ ...item, status: verified.pendingRefs!.includes(item.ref) ? "pending" : "verified_bytes", trust: "untrusted" })), missingChecklistItems: manifest.acceptanceCriteria.map((_, index) => `criterion:${index + 1}`).filter((id) => !request.checklistResults.some((item) => item.itemId === id)), coverageCellRefs: manifest.coverageCellRefs };
+    await tx.sql.run("INSERT INTO eb_evidence_assemblies(assembly_id,engagement_id,report_id,report_revision,status,body) VALUES(?,?,?,?,'pending',?)", assemblyId, principal.engagementId, request.reportId, reportRevision, JSON.stringify(assembly));
+    await tx.sql.run("INSERT INTO eb_review_cases(review_case_id,engagement_id,assignment_id,report_id,report_revision,assembly_id,phase) VALUES(?,?,?,?,?,?,'awaiting_evidence')", reviewCaseId, principal.engagementId, request.assignmentId, request.reportId, reportRevision, assemblyId);
+    const launch = await tx.sql.get<{ identity_body: string }>("SELECT identity_body FROM eb_runtime_effects WHERE engagement_id=? AND assignment_id=? AND run_id=? AND kind='launch'", principal.engagementId, request.assignmentId, request.fence.runId);
+    if (!launch) throw new DomainError("conflict", "执行缺少稳定启动意图");
+    await tx.sql.run("INSERT INTO eb_runtime_effects(effect_id,engagement_id,assignment_id,run_id,kind,status,manager_epoch,request_revision,identity_body,idempotency_key) VALUES(?,?,?,?,'stop','requested',?,?,?,?)", stopEffectId, principal.engagementId, request.assignmentId, request.fence.runId, request.fence.managerEpoch, request.expectedRevision + 1, launch.identity_body, `final:${request.reportId}:${reportRevision}`);
+    await commitJobResult(tx, principal, execution, { reportId: request.reportId, reportRevision, reportArtifactRef: request.reportArtifactRef, payloadHash: request.payloadHash, reviewCaseId });
+  }
+  const changed = await tx.sql.run("UPDATE eb_assignments SET revision=revision+1,phase=? WHERE assignment_id=? AND engagement_id=? AND revision=? AND phase='executing'", phase, request.assignmentId, principal.engagementId, request.expectedRevision);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "分派修订已过期");
+  await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND manager_epoch=?", principal.engagementId, request.fence.managerEpoch);
+  return rememberRequest(tx, principal, "eb.report.accept", request, { status: "REPORT_ACCEPTED", reportRevision, phase, reviewCaseId, stopEffectId });
+}
+export async function queryReport(tx: EbTransaction, principal: EbPrincipal, requestId: string): Promise<JsonObject> {
+  const receipt = await tx.sql.get<{ operation: string; principal: string; result: string }>("SELECT * FROM eb_authority_requests WHERE engagement_id=? AND request_id=?", principal.engagementId, requestId);
+  if (!receipt || receipt.operation !== "eb.report.accept" || receipt.principal !== `${principal.role}:${principal.id}`) throw new DomainError("authorization_error", "报告回执不属于当前项目和身份");
+  return JSON.parse(receipt.result) as JsonObject;
+}

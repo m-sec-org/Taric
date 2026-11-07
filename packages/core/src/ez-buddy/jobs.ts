@@ -76,7 +76,7 @@ export async function createAssignment(tx: EbTransaction, principal: EbPrincipal
   const input: JsonObject = { taskManifest: request.taskManifest, scopeRevision: request.scopeRevision, deadlineAt: request.deadlineAt };
   const job = await insertJob(tx, principal, "solver", input, request.budget, { title: request.taskManifest.title, goal: request.taskManifest.objective, acceptance_criteria: request.taskManifest.acceptanceCriteria, scope_ref: revision.scope_ref, scope_revision_ref: request.scopeRevision, policy_digest: revision.policy_digest });
   const assignmentId = uuidv7();
-  await tx.sql.run("INSERT INTO eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision) VALUES(?,?,?,?,?,?,?)", assignmentId, job.job_id, principal.engagementId, request.scopeRevision, request.deadlineAt, JSON.stringify(request.taskManifest), control.revision + 1);
+  await tx.sql.run("INSERT INTO eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision,revision) VALUES(?,?,?,?,?,?,?,?)", assignmentId, job.job_id, principal.engagementId, request.scopeRevision, request.deadlineAt, JSON.stringify(request.taskManifest), control.revision + 1, control.revision + 1);
   const changed = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'", principal.engagementId, request.expectedRevision, control.manager_epoch);
   if (changed.changes !== 1) throw new DomainError("stale_version", "分派控制面修订已过期");
   return rememberRequest(tx, principal, "eb.assignment.create", request, { assignmentId, jobId: job.job_id, workItemId: job.work_item_id, revision: control.revision + 1 });
@@ -162,7 +162,7 @@ export async function finishJobClaim(sql: AuthoritySqlDriver, job: JobRow, runId
   if (job.kind === "solver") {
     const assignment = await validateSolverJob(sql, job);
     const control = await requireControl(sql, job.engagement_id, undefined, true);
-    await sql.run("INSERT INTO eb_runtime_effects(effect_id,engagement_id,assignment_id,run_id,kind,status,manager_epoch,request_revision,identity_body) VALUES(?,?,?,?,'launch','requested',?,?,?) ON CONFLICT(run_id,kind) DO NOTHING", uuidv7(), job.engagement_id, assignment.assignment_id, runId, control.manager_epoch, control.revision, JSON.stringify({ state: "unbound" }));
+    await sql.run("INSERT INTO eb_runtime_effects(effect_id,engagement_id,assignment_id,run_id,kind,status,manager_epoch,request_revision,identity_body,idempotency_key) VALUES(?,?,?,?,'launch','requested',?,?,?,?) ON CONFLICT(run_id,kind) DO NOTHING", uuidv7(), job.engagement_id, assignment.assignment_id, runId, control.manager_epoch, control.revision, JSON.stringify({ state: "unbound" }), `launch:${runId}`);
   }
 }
 export async function authorizeProcessingRead(tx: EbTransaction, principal: EbPrincipal, execution: EbJobExecution, sourceRef: string): Promise<JsonObject> {

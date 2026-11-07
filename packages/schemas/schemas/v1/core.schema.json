@@ -4,6 +4,375 @@
   "title": "Taric Core Contracts v1",
   "description": "Phase 1 单机首发领域合同。所有合同都是严格的：缺失字段、额外字段、格式错误和非法枚举一律拒绝。",
   "$defs": {
+    "ebChecklistResult": {
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "conclusion": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "itemId",
+        "conclusion",
+        "evidenceRefs"
+      ],
+      "additionalProperties": false
+    },
+    "ebEvidenceDeclaration": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "hash"
+      ],
+      "additionalProperties": false
+    },
+    "ebReportHistoryWatermark": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "branchId": {
+          "const": "main"
+        },
+        "throughSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "sessionId",
+        "branchId",
+        "throughSequence"
+      ],
+      "additionalProperties": false
+    },
+    "ebReportContent": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "reportId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "submissionKind": {
+          "enum": [
+            "incremental",
+            "final"
+          ]
+        },
+        "checklistResults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebChecklistResult"
+          }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebEvidenceDeclaration"
+          }
+        },
+        "historyWatermark": {
+          "$ref": "#/$defs/ebReportHistoryWatermark"
+        },
+        "reportBytesBase64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "assignmentId",
+        "fence",
+        "reportId",
+        "submissionKind",
+        "checklistResults",
+        "evidenceRefs",
+        "historyWatermark",
+        "reportBytesBase64"
+      ],
+      "additionalProperties": false
+    },
+    "ebReportAcceptRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "reportId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "submissionKind": {
+          "enum": [
+            "incremental",
+            "final"
+          ]
+        },
+        "checklistResults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebChecklistResult"
+          }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebEvidenceDeclaration"
+          }
+        },
+        "historyWatermark": {
+          "$ref": "#/$defs/ebReportHistoryWatermark"
+        },
+        "payloadHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reportArtifactRef": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "assignmentId",
+        "fence",
+        "reportId",
+        "submissionKind",
+        "checklistResults",
+        "evidenceRefs",
+        "historyWatermark",
+        "payloadHash",
+        "reportArtifactRef"
+      ],
+      "additionalProperties": false
+    },
+    "ebReportAcceptResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "REPORT_ACCEPTED"
+        },
+        "reportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "phase": {
+          "enum": [
+            "executing",
+            "awaiting_evidence",
+            "awaiting_audit"
+          ]
+        },
+        "reviewCaseId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuidV7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stopEffectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuidV7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "reportRevision",
+        "phase",
+        "reviewCaseId",
+        "stopEffectId"
+      ],
+      "additionalProperties": false
+    },
+    "ebReportQueryRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "ebAssignmentQueryRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "engagementId",
+        "assignmentId"
+      ],
+      "additionalProperties": false
+    },
+    "ebAssignmentQueryResult": {
+      "type": "object",
+      "properties": {
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "phase": {
+          "enum": [
+            "executing",
+            "awaiting_evidence",
+            "awaiting_audit"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "activeRunRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuidV7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reportCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reviewCaseCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "stopEffectCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reviewCases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "reviewCaseId": {
+                "$ref": "#/$defs/uuidV7"
+              },
+              "reportId": {
+                "$ref": "#/$defs/uuidV7"
+              },
+              "reportRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "phase": {
+                "const": "awaiting_evidence"
+              },
+              "evidenceAssemblyId": {
+                "$ref": "#/$defs/uuidV7"
+              }
+            },
+            "required": [
+              "reviewCaseId",
+              "reportId",
+              "reportRevision",
+              "phase",
+              "evidenceAssemblyId"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "assignmentId",
+        "phase",
+        "revision",
+        "activeRunRef",
+        "reportCount",
+        "reviewCaseCount",
+        "stopEffectCount",
+        "reviewCases"
+      ],
+      "additionalProperties": false
+    },
     "ebProcessingAuthorizeRequest": {
       "type": "object",
       "properties": {
