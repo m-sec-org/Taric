@@ -15,7 +15,42 @@
 - observe/stop 核对 immutable ID、Created、State 和归属标签；Docker 失联、超时、身份不符或启动身份不可证明均返回 `unknown`，不使用 CLI 进程退出作为容器退出证明。
 - stop 只有 Docker 已退出且注入的私有执行树/通道/归属盘点全部完成时才产生 `exited`。
 
-`physical-reconcile.ts` 复用既有 `RuntimeIdentity`/`PhysicalObservation` 严格 schema。`tests/helpers/container.ts` 提供 Worker 安全策略断言及真实 Docker 测试边界：非 Linux 或未设置 `EZ_BUDDY_DOCKER_TEST=1` 时保持 skipped/pending，不能把 fake client 结果算作 Linux 认证。`deploy/worker.Dockerfile` 使用固定格式的镜像 digest、非 root、workspace 入口，未授予 Docker socket 或宿主根目录；该 digest 尚未纳入批准构建产物，不能作为可部署认证依据。
+`physical-reconcile.ts` 复用既有 `RuntimeIdentity`/`PhysicalObservation` 严格 schema。`tests/helpers/container.ts` 提供 Worker 安全策略断言及真实 Docker 测试边界：非 Linux 或未设置 `EZ_BUDDY_DOCKER_TEST=1` 时保持 skipped/pending，不能把 fake client 结果算作 Linux 认证。`deploy/worker.Dockerfile` 使用固定的 `node:24-alpine` 镜像 digest，复制真实入口到 `/usr/local/bin/ez-buddy-worker`，以非 root 用户和 `/workspace` 工作目录启动，未授予 Docker socket 或宿主根目录；入口只维持 worker 进程并处理停止信号，不调用目标能力。
+
+## FIX-GREEN
+
+独立审查指出两个问题后完成修复：
+
+- Dockerfile 从不存在入口的 distroless 静态镜像改为固定 digest 的 Node Alpine 镜像，复制 `deploy/worker-entrypoint.mjs` 并通过 `/usr/local/bin/ez-buddy-worker` 启动；入口使用 `65532:65532`，可在只读根文件系统运行，收到 SIGTERM/SIGINT 后退出。
+- Docker `created/configured` 且未运行时不再直接生成 `never_started`。无显式可信未启动证明统一返回 `unknown`；新增 start-attempt 已持久化但启动回执丢失、容器仍为 `created` 的回归测试。
+
+## FIX 验证
+
+```text
+bun test tests/integration/linux/physical-stop.test.ts tests/integration/linux/launch-recovery.test.ts
+13 pass, 0 fail, 22 expect() calls
+
+npx tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck src/runtime/docker-runtime.ts src/runtime/physical-reconcile.ts
+通过
+
+docker build --platform linux/amd64 -f deploy/worker.Dockerfile -t ez-buddy-worker:p0-10-fix .
+通过；固定 digest 可解析，入口已复制
+
+docker run --read-only --user 65532:65532 ez-buddy-worker:p0-10-fix
+通过；容器保持 running，发送停止信号后正常退出
+
+npm run build
+通过
+
+npm run typecheck
+通过
+
+npm run verify:matrix
+通过，输出 {"ok":true}
+
+git diff --check
+通过
+```
 
 ## 验证命令
 

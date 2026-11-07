@@ -47,9 +47,7 @@ export async function reconcileDockerObservation(identity: RuntimeIdentity, info
   const state = info.State;
   if (!state || typeof state.Status !== "string") return unknown(identity);
   if (["created", "configured"].includes(state.Status) && !state.Running) {
-    const observation: PhysicalObservation = { identity, outcome: "never_started", treeExited: false, channelsClosed: false, ownedJobsReconciled: false, ownedActionIds: [], unresolvedActionIds: [], inventoryDigest: null };
-    assertPhysicalObservation(observation);
-    return observation;
+    return unknown(identity);
   }
   if (state.Running === true || state.Status === "running") {
     if (!state.StartedAt || !Number.isFinite(Date.parse(state.StartedAt))) return unknown(identity);

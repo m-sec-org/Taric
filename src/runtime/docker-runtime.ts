@@ -136,7 +136,7 @@ export class DockerRuntime {
       const keyParts = record.key.split("/");
       const expected = { "ez-buddy.engine": "ez-buddy", "ez-buddy.run": keyParts[0] ?? "", "ez-buddy.launch-effect": keyParts[1] ?? "", "ez-buddy.incarnation": identity.supervisorIncarnation };
       if (info.Id !== identity.containerId || info.Created !== record.createdAt || !expected["ez-buddy.run"] || !expected["ez-buddy.launch-effect"]) return unknown(identity);
-      const observation = info.State?.Status && ["created", "configured"].includes(info.State.Status) && !info.State.Running && !(await this.options.store.hasStartAttempt(record.key))
+      const observation = info.State?.Status && ["created", "configured"].includes(info.State.Status) && !info.State.Running
         ? unknown(record.identity)
         : await reconcileDockerObservation(record.identity, info, { expectedLabels: expected, reconcile: this.options.reconcile });
       if (observation.outcome === "running" && observation.identity.state === "bound" && record.identity.processStartIdentity === null && observation.identity.processStartIdentity) await this.options.store.markStarted(record.key, observation.identity.processStartIdentity);

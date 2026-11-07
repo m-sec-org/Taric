@@ -1,4 +1,6 @@
-FROM gcr.io/distroless/static-debian12@sha256:2d3f4b5a7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef01
+FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53
+
+COPY --chmod=0555 deploy/worker-entrypoint.mjs /usr/local/bin/ez-buddy-worker
 USER 65532:65532
 WORKDIR /workspace
-ENTRYPOINT ["/usr/local/bin/ez-buddy-worker"]
+ENTRYPOINT ["node", "/usr/local/bin/ez-buddy-worker"]
