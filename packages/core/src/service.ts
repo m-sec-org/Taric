@@ -1854,7 +1854,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     if (principal.role === "host" && sessionId) {
                         const binding = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", actor.engagementId, sessionId);
                         if (!binding) throw new ContractValidationError("authorization_error", "可信会话缺少持久项目绑定");
-                        if (["eb.report.accept", "eb.report.query", "eb.assignment.query"].includes(operation) && binding.mode !== "run-bound") throw new ContractValidationError("authorization_error", "已绑定主机会话不能切换为其他执行的报告归属");
+                        if (["eb.report.accept", "eb.report.query", "eb.review.freeze", "eb.review.query", "eb.assignment.query"].includes(operation) && binding.mode !== "run-bound") throw new ContractValidationError("authorization_error", "已绑定主机会话不能切换为其他执行的报告归属");
                         if (binding.mode === "run-bound") {
                             if (binding.owner_host !== actor.id) throw new ContractValidationError("authorization_error", "执行会话不属于当前主机");
                             if (operation === "eb.report.accept") {
@@ -1863,6 +1863,8 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                             } else if (operation === "eb.report.query") {
                                 const report = await tx.sql.get<{ run_id: string; attempt_id: string; body: string }>("SELECT run_id,attempt_id,body FROM eb_reports WHERE engagement_id=? AND request_id=?", actor.engagementId, request.requestId);
                                 if (!report || report.run_id !== binding.work_run_id || report.attempt_id !== binding.attempt_id || JSON.parse(report.body).fence.generation !== binding.generation) throw new ContractValidationError("authorization_error", "报告回执不属于当前可信会话");
+                            } else if (operation === "eb.review.freeze" || operation === "eb.review.query") {
+                                throw new ContractValidationError("authorization_error", "执行会话不能取得审核控制或查询权限");
                             } else if (operation === "eb.assignment.query") {
                                 const job = await tx.sql.get<{ active_run_ref: string }>("SELECT j.active_run_ref FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.assignment_id=? AND a.engagement_id=?", request.assignmentId, actor.engagementId);
                                 const run = await tx.sql.get<{ generation: number; body: string }>("SELECT generation,body FROM work_runs WHERE run_id=? AND engagement_id=?", binding.work_run_id, actor.engagementId);
