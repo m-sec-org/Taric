@@ -384,6 +384,13 @@
       ],
       "additionalProperties": false
     },
+    "ebReviewFreezeRequest": {
+      "type":"object","properties":{"engagementId":{"$ref":"#/$defs/uuidV7"},"requestId":{"$ref":"#/$defs/nonEmptyString"},"reviewCaseId":{"$ref":"#/$defs/uuidV7"},"expectedSnapshotRevision":{"type":"integer","minimum":0},"sourceWatermark":{"type":"object","properties":{"sessionId":{"$ref":"#/$defs/nonEmptyString"},"branchId":{"const":"main"},"throughSequence":{"type":"integer","minimum":1}},"required":["sessionId","branchId","throughSequence"],"additionalProperties":false}},
+      "required":["engagementId","requestId","reviewCaseId","expectedSnapshotRevision","sourceWatermark"],"additionalProperties":false
+    },
+    "ebReviewFreezeResult": {"type":"object","properties":{"reviewCaseId":{"$ref":"#/$defs/uuidV7"},"phase":{"const":"awaiting_audit"},"snapshotRevision":{"type":"integer","minimum":1},"snapshotHash":{"$ref":"#/$defs/sha256"}},"required":["reviewCaseId","phase","snapshotRevision","snapshotHash"],"additionalProperties":false},
+    "ebReviewQueryRequest": {"type":"object","properties":{"engagementId":{"$ref":"#/$defs/uuidV7"},"reviewCaseId":{"$ref":"#/$defs/uuidV7"}},"required":["engagementId","reviewCaseId"],"additionalProperties":false},
+    "ebReviewQueryResult": {"type":"object","properties":{"reviewCaseId":{"$ref":"#/$defs/uuidV7"},"phase":{"$ref":"#/$defs/nonEmptyString"},"currentSnapshot":{"anyOf":[{"type":"object"},{"type":"null"}]}},"required":["reviewCaseId","phase","currentSnapshot"],"additionalProperties":false},
     "ebAssignmentQueryRequest": {
       "type": "object",
       "properties": {

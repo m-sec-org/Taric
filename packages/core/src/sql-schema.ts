@@ -1,7 +1,7 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/4";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/5";
 export const AUTHORITY_SQL_TABLES = `      CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, kind TEXT NOT NULL, trust_level TEXT NOT NULL, version INTEGER NOT NULL, display_id TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, subject_type TEXT NOT NULL, expected_version INTEGER NOT NULL, target_id TEXT, client_request_id TEXT, canonical_id TEXT, canonical_version INTEGER, status TEXT NOT NULL, content_hash TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS eb_reports (report_id TEXT NOT NULL, engagement_id TE
 CREATE UNIQUE INDEX IF NOT EXISTS eb_report_request ON eb_reports(engagement_id,request_id);
 CREATE UNIQUE INDEX IF NOT EXISTS eb_report_version ON eb_reports(assignment_id,report_revision);
 CREATE TABLE IF NOT EXISTS eb_evidence_assemblies (assembly_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, report_id TEXT NOT NULL, report_revision INTEGER NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS eb_review_cases (review_case_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, assignment_id TEXT NOT NULL, report_id TEXT NOT NULL, report_revision INTEGER NOT NULL, assembly_id TEXT NOT NULL, phase TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS eb_review_cases (review_case_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, assignment_id TEXT NOT NULL, report_id TEXT NOT NULL, report_revision INTEGER NOT NULL, assembly_id TEXT NOT NULL, phase TEXT NOT NULL, snapshot_revision INTEGER NOT NULL DEFAULT 0, snapshot_hash TEXT, snapshot_body TEXT);
+      CREATE TABLE IF NOT EXISTS eb_review_snapshot_revisions (review_case_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, snapshot_hash TEXT NOT NULL, PRIMARY KEY(review_case_id,revision));
 CREATE UNIQUE INDEX IF NOT EXISTS eb_review_case_report ON eb_review_cases(report_id,report_revision);
 CREATE UNIQUE INDEX IF NOT EXISTS eb_final_stop ON eb_runtime_effects(run_id,attempt_id,kind,idempotency_key);
       CREATE TABLE IF NOT EXISTS eb_authority_requests (engagement_id TEXT NOT NULL, request_id TEXT NOT NULL, operation TEXT NOT NULL, principal TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(engagement_id,request_id));

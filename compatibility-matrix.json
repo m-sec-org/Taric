@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:10154e060a56a4f33d751e5a2e678f6732948eb3cd951db9d27b5915c83ea030",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/4",
+      "implementation_digest": "sha256:a4380be501c4563b34db5ea5ec08e18555f6a91ad7a8730eceede6cef6148aef",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/5",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -17,6 +17,8 @@
         "eb.processing.read",
         "eb.report.accept",
         "eb.report.query",
+        "eb.review.freeze",
+        "eb.review.query",
         "eb.assignment.query",
         "eb.assignment.create",
         "eb.job.enqueue",
@@ -42,7 +44,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/3",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/4",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -287,6 +289,45 @@
         "internal_error",
         "idempotency_conflict",
         "invalid_input"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.review.freeze",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReviewFreezeRequest",
+      "response_schema": "ebReviewFreezeResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.review.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReviewQueryRequest",
+      "response_schema": "ebReviewQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error"
       ],
       "idempotent": false,
       "mutates_authority": false,

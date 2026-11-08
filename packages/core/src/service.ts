@@ -4,6 +4,8 @@ import { requestEffect, claimEffect, ackEffect, reconcileExecution } from "./ez-
 import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecutionReconcileRequest } from "@taric/schemas";
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
+import { freezeReview, queryReview } from "./ez-buddy/reviews.js";
+import type { EbReviewFreezeRequest, EbReviewQueryRequest } from "@taric/schemas";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
 import type { EbReportAcceptRequest } from "@taric/schemas";
 import { authorizeProcessing } from "./ez-buddy/processing-authorization.js";
@@ -1910,6 +1912,8 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.execution.reconcile") return reconcileExecution(tx, actor, request as unknown as EbExecutionReconcileRequest, ezBuddy);
                         if (operation === "eb.report.accept") return acceptReport(tx, actor, request as unknown as EbReportAcceptRequest, verifiedReport!, testHooks);
                         if (operation === "eb.report.query") return queryReport(tx, actor, String(request.requestId));
+                        if (operation === "eb.review.freeze") return freezeReview(tx, actor, request as EbReviewFreezeRequest);
+                        if (operation === "eb.review.query") return queryReview(tx, actor, request as EbReviewQueryRequest);
                         if (operation === "eb.assignment.query") return queryAssignment(tx, actor, String(request.assignmentId));
                         if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
                         if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);

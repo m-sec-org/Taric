@@ -30,6 +30,10 @@ export type EbReportContent = { engagementId: string; requestId: string; expecte
 export type EbReportAcceptRequest = Omit<EbReportContent, "reportBytesBase64"> & { payloadHash: string; reportArtifactRef: string };
 export type EbReportAcceptResult = { status: "REPORT_ACCEPTED"; reportRevision: number; phase: "executing" | "awaiting_evidence" | "awaiting_audit"; reviewCaseId: string | null; stopEffectId: string | null };
 export type EbReportQueryRequest = { engagementId: string; requestId: string };
+export type EbReviewFreezeRequest = { engagementId: string; requestId: string; reviewCaseId: string; expectedSnapshotRevision: number; sourceWatermark: { sessionId: string; branchId: "main"; throughSequence: number } };
+export type EbReviewFreezeResult = { reviewCaseId: string; phase: "awaiting_audit"; snapshotRevision: number; snapshotHash: string };
+export type EbReviewQueryRequest = { engagementId: string; reviewCaseId: string };
+export type EbReviewQueryResult = { reviewCaseId: string; phase: string; currentSnapshot: Record<string, unknown> | null };
 export type EbAssignmentQueryRequest = { engagementId: string; assignmentId: string };
 export type EbAssignmentQueryResult = { assignmentId: string; phase: "executing" | "awaiting_evidence" | "awaiting_audit"; revision: number; activeRunRef: string | null; reportCount: number; reviewCaseCount: number; stopEffectCount: number; reviewCases: { reviewCaseId: string; reportId: string; reportRevision: number; phase: "awaiting_evidence"; evidenceAssemblyId: string }[] };
 export type EbProcessingReadRequest = { engagementId: string; execution: EbJobExecution; sourceRef: string; offset?: number; length?: number };
@@ -1535,6 +1539,10 @@ export interface ContractTypeMap {
   ebReportAcceptRequest: EbReportAcceptRequest;
   ebReportAcceptResult: EbReportAcceptResult;
   ebReportQueryRequest: EbReportQueryRequest;
+  ebReviewFreezeRequest: EbReviewFreezeRequest;
+  ebReviewFreezeResult: EbReviewFreezeResult;
+  ebReviewQueryRequest: EbReviewQueryRequest;
+  ebReviewQueryResult: EbReviewQueryResult;
   ebAssignmentQueryRequest: EbAssignmentQueryRequest;
   ebAssignmentQueryResult: EbAssignmentQueryResult;
   ebJobInput: EbJobInput;
