@@ -1,72 +1,132 @@
-import type { EbPrincipal, EbReviewFreezeRequest, EbReviewQueryRequest, JsonObject, EbTaskManifest } from "@taric/schemas";
+import type { EbPrincipal, EbReviewFreezeRequest, EbReviewQueryRequest, EbReviewSnapshot, EbReportAcceptRequest, EbTaskManifest, JsonObject } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
+import { compileSchema } from "../validation.js";
+import { coreSchema } from "@taric/schemas";
+const reportSchema = compileSchema({ $defs: coreSchema.$defs, $ref: "#/$defs/ebReportAcceptRequest" });
+const snapshotSchema = compileSchema({ $defs: coreSchema.$defs, $ref: "#/$defs/ebReviewSnapshot" });
+function requireSchema(kind: "report" | "snapshot", value: unknown): void {
+  if (!(kind === "report" ? reportSchema : snapshotSchema)(value)) throw new DomainError("conflict", "持久审核材料不符合严格合同");
+}
 import type { EbTransaction } from "./transaction.js";
-import { digest } from "./digest.js";
-import { priorRequest, rememberRequest } from "./processing-authorization.js";
+import { canonicalJson, digest } from "./digest.js";
+import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
+import { historicalExecution } from "./effects.js";
+import { catalogSource, verifyReportBytes, type CatalogSource, type ReportTestHooks } from "./reports.js";
 
-export async function freezeReview(tx: EbTransaction, principal: EbPrincipal, request: EbReviewFreezeRequest): Promise<JsonObject> {
-  if (principal.role !== "host" || principal.engagementId !== request.engagementId) throw new DomainError("authorization_error", "审核冻结只接受当前项目主机");
-  const prior = await priorRequest(tx, principal, "eb.review.freeze", request as unknown as JsonObject);
-  if (prior) return prior;
-  const row = await tx.sql.get<{ review_case_id:string; assignment_id:string; report_id:string; report_revision:number; assembly_id:string; phase:string; snapshot_revision:number; snapshot_body:string|null; snapshot_hash:string|null }>("SELECT * FROM eb_review_cases WHERE review_case_id=? AND engagement_id=?", request.reviewCaseId, principal.engagementId);
+type CaseRow = { review_case_id: string; assignment_id: string; report_id: string; report_revision: number; assembly_id: string; phase: string; snapshot_revision: number; snapshot_body: string | null; snapshot_hash: string | null };
+type ReportRow = { body: string; submission_kind: string; session_id: string; report_id: string; report_revision: number; report_artifact_ref: string; payload_hash: string; assignment_id: string; run_id: string; attempt_id: string };
+type SourceBody = Omit<EbReviewSnapshot, "snapshotRevision" | "snapshotHash">;
+export type ReviewPreparation = { prior?: JsonObject; source?: SourceBody; sourceDigest?: string; report?: EbReportAcceptRequest; sources?: CatalogSource[] };
+
+async function requireManager(tx: EbTransaction, principal: EbPrincipal, engagementId: string): Promise<void> {
+  if (principal.role !== "host" || principal.engagementId !== engagementId) throw new DomainError("authorization_error", "审核只接受当前项目管理主机");
+  await requireControl(tx.sql, engagementId, principal.id);
+}
+async function readCase(tx: EbTransaction, principal: EbPrincipal, reviewCaseId: string): Promise<CaseRow> {
+  const row = await tx.sql.get<CaseRow>("SELECT * FROM eb_review_cases WHERE review_case_id=? AND engagement_id=?", reviewCaseId, principal.engagementId);
   if (!row) throw new DomainError("authorization_error", "审核案例不属于当前项目");
-  if (row.snapshot_revision !== request.expectedSnapshotRevision) throw new DomainError("stale_version", "审核快照修订已过期");
-  const report = await tx.sql.get<{body:string; submission_kind:string; session_id:string; report_id:string; report_revision:number; report_artifact_ref:string; payload_hash:string; assignment_id:string; run_id:string; attempt_id:string}>("SELECT body,submission_kind,session_id,report_id,report_revision,report_artifact_ref,payload_hash,assignment_id,run_id,attempt_id FROM eb_reports WHERE report_id=? AND report_revision=? AND engagement_id=?", row.report_id, row.report_revision, principal.engagementId);
-  if (!report || report.submission_kind !== "final") throw new DomainError("conflict", "审核来源不是已受理最终报告");
-  const assembly = await tx.sql.get<{body:string}>("SELECT body FROM eb_evidence_assemblies WHERE assembly_id=? AND engagement_id=?", row.assembly_id, principal.engagementId);
-  if (!assembly) throw new DomainError("conflict", "审核证据汇编不存在");
-  const body = JSON.parse(report.body) as JsonObject;
-  if (report.assignment_id !== row.assignment_id) throw new DomainError("conflict", "审核案例与报告分派不一致");
-  const fence = body.fence as JsonObject;
-  const run = await tx.sql.get<{body:string; generation:number; work_item_id:string}>("SELECT body,generation,work_item_id FROM work_runs WHERE run_id=? AND engagement_id=?", report.run_id, principal.engagementId);
-  const attempt = await tx.sql.get<{body:string; generation:number; work_item_id:string; owner_host:string}>("SELECT body,generation,work_item_id,owner_host FROM attempts WHERE attempt_id=? AND engagement_id=?", report.attempt_id, principal.engagementId);
-  const assignmentRow = await tx.sql.get<{job_id:string}>("SELECT job_id FROM eb_assignments WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
-  const job = assignmentRow ? await tx.sql.get<{work_item_id:string; input_body:string}>("SELECT work_item_id,input_body FROM eb_jobs WHERE job_id=? AND engagement_id=?", assignmentRow.job_id, principal.engagementId) : undefined;
-  const runBody = run ? JSON.parse(run.body) as JsonObject : undefined;
-  const attemptBody = attempt ? JSON.parse(attempt.body) as JsonObject : undefined;
-  const control = await tx.sql.get<{manager_epoch:number}>("SELECT manager_epoch FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
-  if (!fence || !Number.isSafeInteger(fence.managerEpoch) || Number(fence.managerEpoch) < 0 || !run || !attempt || !job || !control || fence.managerEpoch !== control.manager_epoch || fence.runId !== report.run_id || fence.attemptId !== report.attempt_id || fence.generation !== run.generation || fence.generation !== attempt.generation || fence.workItemId !== job.work_item_id || fence.owner !== attempt.owner_host || runBody?.attempt_ref !== report.attempt_id || attemptBody?.run_id !== report.run_id || body.historyWatermark && (body.historyWatermark as JsonObject).sessionId !== report.session_id) throw new DomainError("conflict", "报告执行 fence 与持久执行不一致");
-  const assignment = await tx.sql.get<{task_manifest:string}>("SELECT task_manifest FROM eb_assignments WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
-  if (!assignment) throw new DomainError("conflict", "审核分派不存在");
-  const manifest = JSON.parse(assignment.task_manifest) as EbTaskManifest;
-  const criteria = (body.checklistResults as JsonObject[] | undefined) ?? [];
-  const ids = new Set(criteria.map((item) => String(item.itemId)));
-  if (manifest.acceptanceCriteria.some((_, index) => !ids.has(`criterion:${index + 1}`))) throw new DomainError("conflict", "报告未覆盖完整验收清单");
-  const assemblyBody = JSON.parse(assembly.body) as JsonObject;
-  const declarations = (assemblyBody.evidenceDeclarations as JsonObject[] | undefined) ?? [];
-  if (declarations.some((item) => item.status === "pending")) throw new DomainError("conflict", "证据来源仍待归档");
-  const reportEvidence = (body.evidenceRefs as JsonObject[] | undefined) ?? [];
-  if (declarations.length !== reportEvidence.length || declarations.some((item) => !reportEvidence.some((decl) => decl.ref === item.ref && decl.hash === item.hash && item.status === "verified_bytes"))) throw new DomainError("conflict", "汇编证据声明与报告声明不一致");
-  const artifact = await tx.sql.get<{body:string}>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", principal.engagementId, report.report_artifact_ref);
-  if (!artifact) throw new DomainError("conflict", "报告正文目录不存在");
-  const artifactBody = JSON.parse(artifact.body) as JsonObject;
-  const exactRef = typeof artifactBody.artifact_id === "string" && Number.isSafeInteger(artifactBody.version) && report.report_artifact_ref === `${artifactBody.artifact_id}@v${artifactBody.version}`;
-  if (!exactRef || artifactBody.storage_mode !== "taric_stored" || artifactBody.content_status !== "available" || artifactBody.integrity_status !== "verified" || artifactBody.content_hash === null || artifactBody.engagement_id !== principal.engagementId || artifactBody.work_run_id !== report.run_id || artifactBody.attempt_id !== report.attempt_id) throw new DomainError("conflict", "报告正文目录绑定不完整");
-  for (const declaration of ((body.evidenceRefs as JsonObject[] | undefined) ?? [])) {
-    const ref = String(declaration.ref); const evidence = await tx.sql.get<{body:string}>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", principal.engagementId, ref);
-    if (!evidence) throw new DomainError("conflict", "证据目录不存在");
-    const item = JSON.parse(evidence.body) as JsonObject;
-    if (item.storage_mode !== "taric_stored" || item.content_status !== "available" || item.integrity_status !== "verified" || item.engagement_id !== principal.engagementId || ["credential","credentials","task_credential"].includes(String(item.category)) || item.content_ref !== `${item.artifact_id}@v${item.version}` || (declaration.hash !== null && declaration.hash !== item.content_hash) || (declaration.hash === null && item.content_hash === null)) throw new DomainError("conflict", "证据来源未完成精确验证");
-  }
-  const watermark = body.historyWatermark as JsonObject;
-  if (!watermark || watermark.sessionId !== request.sourceWatermark.sessionId || watermark.throughSequence !== request.sourceWatermark.throughSequence) throw new DomainError("conflict", "历史水位与最终报告不符");
-  for (let sequence=1, previous:string|null=null; sequence<=request.sourceWatermark.throughSequence; sequence++) {
-    const segment = await tx.sql.get<{content_hash:string; previous_hash:string|null; body:string}>("SELECT content_hash,previous_hash,body FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, request.sourceWatermark.sessionId, sequence);
-    if (!segment || segment.previous_hash !== previous || digest(JSON.parse(segment.body)) !== segment.content_hash) throw new DomainError("conflict", "历史链不连续或摘要校验失败");
-    previous = segment.content_hash;
-  }
-  const solverFence = { ...fence, managerEpoch: (fence.managerEpoch ?? null) };
-  const snapshot: JsonObject = { version: "eb.review.snapshot/1", reviewCaseId: row.review_case_id, snapshotRevision: row.snapshot_revision + 1, assignmentId: row.assignment_id, reportId: row.report_id, reportRevision: row.report_revision, solverFence, fenceHash: digest(solverFence), solverSession: report.session_id, manifest, manifestHash: digest(manifest), reportArtifactRef: report.report_artifact_ref, reportPayloadHash: report.payload_hash, reportContentHash: artifactBody.content_hash, report: body, assembly: assemblyBody, historyWatermark: request.sourceWatermark };
-  const snapshotHash = digest(snapshot);
-  await tx.sql.run("INSERT INTO eb_review_snapshot_revisions(review_case_id,revision,body,snapshot_hash) VALUES(?,?,?,?)", row.review_case_id, snapshot.snapshotRevision as number, JSON.stringify(snapshot), snapshotHash);
-  await tx.sql.run("UPDATE eb_review_cases SET snapshot_revision=?,snapshot_hash=?,snapshot_body=?,phase='awaiting_audit' WHERE review_case_id=? AND engagement_id=? AND snapshot_revision=?", snapshot.snapshotRevision, snapshotHash, JSON.stringify(snapshot), row.review_case_id, principal.engagementId, request.expectedSnapshotRevision);
-  const result = { reviewCaseId: row.review_case_id, phase: "awaiting_audit", snapshotRevision: snapshot.snapshotRevision, snapshotHash };
-  return rememberRequest(tx, principal, "eb.review.freeze", request as unknown as JsonObject, result);
+  return row;
+}
+function storedSnapshot(row: CaseRow): EbReviewSnapshot | null {
+  if (row.snapshot_revision === 0 && row.snapshot_body === null && row.snapshot_hash === null) return null;
+  if (!row.snapshot_body) throw new DomainError("conflict", "审核快照指针损坏");
+  const snapshot = JSON.parse(row.snapshot_body) as EbReviewSnapshot;
+  requireSchema("snapshot", snapshot);
+  const { snapshotHash, ...body } = snapshot;
+  if (snapshot.reviewCaseId !== row.review_case_id || snapshot.snapshotRevision !== row.snapshot_revision || snapshotHash !== row.snapshot_hash || snapshotHash !== digest(body)) throw new DomainError("conflict", "审核快照摘要或指针损坏");
+  return snapshot;
 }
 
+/** 短事务只读取权威材料；正文全字节校验在事务外进行。 */
+export async function prepareReview(tx: EbTransaction, principal: EbPrincipal, request: EbReviewFreezeRequest): Promise<ReviewPreparation> {
+  await requireManager(tx, principal, request.engagementId);
+  const prior = await priorRequest(tx, principal, "eb.review.freeze", request);
+  if (prior) return { prior };
+  const row = await readCase(tx, principal, request.reviewCaseId);
+  const report = await tx.sql.get<ReportRow>("SELECT * FROM eb_reports WHERE report_id=? AND report_revision=? AND engagement_id=?", row.report_id, row.report_revision, principal.engagementId);
+  const latest = await tx.sql.get<{ revision: number }>("SELECT MAX(report_revision) AS revision FROM eb_reports WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
+  if (!report || report.assignment_id !== row.assignment_id || report.submission_kind !== "final" || report.report_revision !== latest?.revision) throw new DomainError("conflict", "审核必须绑定分派最新最终报告");
+  const body = JSON.parse(report.body) as EbReportAcceptRequest;
+  requireSchema("report", body);
+  if (body.engagementId !== principal.engagementId || body.assignmentId !== row.assignment_id || body.reportId !== row.report_id || body.payloadHash !== report.payload_hash || body.reportArtifactRef !== report.report_artifact_ref || body.submissionKind !== "final" || body.fence.runId !== report.run_id || body.fence.attemptId !== report.attempt_id || body.historyWatermark.sessionId !== report.session_id) throw new DomainError("conflict", "报告持久字段与受理原文不一致");
+  const { run, runBody } = await historicalExecution(tx.sql, principal.engagementId, body.fence);
+  if (run.generation !== body.fence.generation || runBody.attempt_ref !== body.fence.attemptId || runBody.task_session_ref !== report.session_id || runBody.eb_manager_epoch !== body.fence.managerEpoch) throw new DomainError("conflict", "历史执行与报告会话不一致");
+  const assignment = await tx.sql.get<{ task_manifest: string; job_id: string; scope_revision: string; deadline_at: string }>("SELECT * FROM eb_assignments WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
+  const job = assignment ? await tx.sql.get<{ work_item_id: string; input_digest: string; input_body: string }>("SELECT * FROM eb_jobs WHERE job_id=? AND engagement_id=?", assignment.job_id, principal.engagementId) : undefined;
+  if (!assignment || !job || job.work_item_id !== body.fence.workItemId) throw new DomainError("conflict", "审核分派与执行任务不一致");
+  const taskManifest = JSON.parse(assignment.task_manifest) as EbTaskManifest;
+  if (digest(JSON.parse(job.input_body)) !== job.input_digest || digest({ taskManifest, scopeRevision: assignment.scope_revision, deadlineAt: assignment.deadline_at }) !== job.input_digest) throw new DomainError("conflict", "审核分派输入摘要不一致");
+  const assembly = await tx.sql.get<{ body: string; report_id: string; report_revision: number }>("SELECT * FROM eb_evidence_assemblies WHERE assembly_id=? AND engagement_id=?", row.assembly_id, principal.engagementId);
+  if (!assembly || assembly.report_id !== row.report_id || assembly.report_revision !== row.report_revision) throw new DomainError("conflict", "审核证据汇编归属不一致");
+  const assemblyBody = JSON.parse(assembly.body) as { historyWatermark: EbReportAcceptRequest["historyWatermark"]; evidenceDeclarations: { ref: string; hash: string | null; status: string; trust: string }[] };
+  const declarations = assemblyBody.evidenceDeclarations;
+  if (!Array.isArray(declarations) || declarations.length !== body.evidenceRefs.length || new Set(declarations.map((d) => d.ref)).size !== declarations.length || declarations.some((item) => !body.evidenceRefs.some((decl) => decl.ref === item.ref && decl.hash === item.hash) || !["pending", "verified_bytes"].includes(item.status) || item.trust !== "untrusted") || digest(assemblyBody.historyWatermark) !== digest(body.historyWatermark)) throw new DomainError("conflict", "汇编证据与报告声明不一致");
+  if (digest(request.sourceWatermark) !== digest(body.historyWatermark) || body.historyWatermark.branchId !== "main") throw new DomainError("conflict", "冻结水位必须精确匹配受理报告");
+  const session = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, report.session_id);
+  if (!session || session.mode !== "run-bound" || session.work_run_id !== body.fence.runId || session.attempt_id !== body.fence.attemptId || session.generation !== body.fence.generation || session.owner_host !== body.fence.owner) throw new DomainError("authorization_error", "报告会话绑定失效");
+  const sources: CatalogSource[] = [];
+  const sourceFor = async (ref: string): Promise<CatalogSource> => {
+    const source = await catalogSource(tx, principal, ref);
+    if (!source) throw new DomainError("conflict", "来源正文尚未归档");
+    // 执行私有来源只能来自本分派；无执行归属的项目共享来源仍可读取。
+    if (source.row.work_run_id && source.row.work_run_id !== body.fence.runId) throw new DomainError("authorization_error", "不能读取其他分派私有来源");
+    if (!sources.some((item) => item.ref === ref)) sources.push(source);
+    return source;
+  };
+  const reportSource = await sourceFor(report.report_artifact_ref);
+  if (reportSource.sessionId !== report.session_id || reportSource.row.work_run_id !== body.fence.runId || reportSource.row.attempt_id !== body.fence.attemptId || reportSource.row.generation !== body.fence.generation) throw new DomainError("authorization_error", "报告 Artifact 执行归属不一致");
+  const evidence: EbReviewSnapshot["evidence"] = [];
+  for (const declaration of body.evidenceRefs) {
+    const source = await sourceFor(declaration.ref);
+    if (typeof source.row.content_hash !== "string" || declaration.hash !== null && declaration.hash !== source.row.content_hash) throw new DomainError("conflict", "证据声明摘要不符");
+    const assembled = declarations.find((item) => item.ref === declaration.ref)!;
+    if (declaration.hash !== null && assembled.status !== "verified_bytes") throw new DomainError("conflict", "已声明摘要证据机械状态不一致");
+    evidence.push({ ref: declaration.ref, declaredHash: declaration.hash, hash: source.row.content_hash, catalog: source.row, trust: "untrusted" });
+  }
+  const historySegments: EbReviewSnapshot["historySegments"] = [];
+  let previous: string | null = null;
+  for (let sequence = 1; sequence <= request.sourceWatermark.throughSequence; sequence++) {
+    const segment = await tx.sql.get<{ content_hash: string; previous_hash: string | null; content_ref: string; body: string }>("SELECT * FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, report.session_id, sequence);
+    const ref = `history:${principal.engagementId}:${report.session_id}:main:${sequence}`;
+    if (!segment || segment.previous_hash !== previous || segment.content_ref !== ref || digest(JSON.parse(segment.body)) !== segment.content_hash) throw new DomainError("conflict", "历史链不连续或规范摘要损坏");
+    historySegments.push({ sequence, ref, hash: segment.content_hash, previousHash: previous });
+    previous = segment.content_hash;
+  }
+  const criteria = taskManifest.acceptanceCriteria.map((text, index) => ({ itemId: `criterion:${index + 1}`, text }));
+  const source: SourceBody = { version: "eb.review.snapshot/1", reviewCaseId: row.review_case_id, assignmentId: row.assignment_id, reportId: row.report_id, reportRevision: row.report_revision, solverFence: body.fence, fenceHash: digest(body.fence), solverSession: report.session_id, taskManifest, taskManifestHash: digest(taskManifest), reportArtifactRef: report.report_artifact_ref, payloadHash: report.payload_hash, contentHash: String(reportSource.row.content_hash), criteria, checklistResults: body.checklistResults, missingChecklistItems: criteria.filter((item) => !body.checklistResults.some((result) => result.itemId === item.itemId)).map((item) => item.itemId), evidence, historyWatermark: body.historyWatermark, historyHeadHash: previous, historySegments, coverageManifestRef: taskManifest.coverageManifestRef, coverageCellRefs: taskManifest.coverageCellRefs };
+  return { source, sourceDigest: digest({ source, report: body, catalogs: sources.map((item) => item.catalogDigest) }), report: body, sources };
+}
+
+export async function verifyReviewBytes(preparation: ReviewPreparation, read: (source: CatalogSource, cursor?: string) => Promise<Record<string, unknown>>): Promise<ReviewPreparation> {
+  await verifyReportBytes({ sources: preparation.sources }, preparation.report!, read);
+  return preparation;
+}
+export async function freezeReview(tx: EbTransaction, principal: EbPrincipal, request: EbReviewFreezeRequest, verified: ReviewPreparation, hooks?: ReportTestHooks): Promise<JsonObject> {
+  const current = await prepareReview(tx, principal, request);
+  if (current.prior) return current.prior;
+  if (current.sourceDigest !== verified.sourceDigest) throw new DomainError("stale_version", "冻结前来源目录或材料已变化");
+  const row = await readCase(tx, principal, request.reviewCaseId);
+  const snapshot = storedSnapshot(row);
+  const resultFor = (value: EbReviewSnapshot): JsonObject => ({ reviewCaseId: value.reviewCaseId, phase: "awaiting_audit", snapshotRevision: value.snapshotRevision, snapshotHash: value.snapshotHash });
+  if (snapshot) {
+    const { snapshotHash: _hash, snapshotRevision: _revision, ...oldSource } = snapshot;
+    if (digest(oldSource) === digest(current.source!)) return rememberRequest(tx, principal, "eb.review.freeze", request, resultFor(snapshot));
+  }
+  if (row.snapshot_revision !== request.expectedSnapshotRevision) throw new DomainError("stale_version", "审核快照修订已过期");
+  const body = { ...current.source!, snapshotRevision: row.snapshot_revision + 1 };
+  const next: EbReviewSnapshot = { ...body, snapshotHash: digest(body) };
+  requireSchema("snapshot", next);
+  await tx.sql.run("INSERT INTO eb_review_snapshot_revisions(review_case_id,revision,body,snapshot_hash) VALUES(?,?,?,?)", row.review_case_id, next.snapshotRevision, canonicalJson(next), next.snapshotHash);
+  hooks?.fault?.("review.after-insert");
+  const changed = await tx.sql.run("UPDATE eb_review_cases SET snapshot_revision=?,snapshot_hash=?,snapshot_body=?,phase='awaiting_audit' WHERE review_case_id=? AND engagement_id=? AND snapshot_revision=?", next.snapshotRevision, next.snapshotHash, canonicalJson(next), row.review_case_id, principal.engagementId, request.expectedSnapshotRevision);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "审核快照并发修订失败");
+  await tx.sql.run("UPDATE eb_evidence_assemblies SET status='ready',body=? WHERE assembly_id=? AND engagement_id=?", canonicalJson({ historyWatermark: next.historyWatermark, historyStatus: "ready", evidenceDeclarations: next.evidence.map((item) => ({ ref: item.ref, hash: item.declaredHash, status: "verified_bytes", trust: "untrusted" })), missingChecklistItems: next.missingChecklistItems, coverageCellRefs: next.coverageCellRefs }), row.assembly_id, principal.engagementId);
+  await tx.sql.run("UPDATE eb_assignments SET phase='awaiting_audit',revision=revision+1 WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
+  return rememberRequest(tx, principal, "eb.review.freeze", request, resultFor(next));
+}
 export async function queryReview(tx: EbTransaction, principal: EbPrincipal, request: EbReviewQueryRequest): Promise<JsonObject> {
-  if (principal.role !== "host" || principal.engagementId !== request.engagementId) throw new DomainError("authorization_error", "审核查询只接受当前项目主机");
-  const row = await tx.sql.get<{phase:string; snapshot_body:string|null}>("SELECT phase,snapshot_body FROM eb_review_cases WHERE review_case_id=? AND engagement_id=?", request.reviewCaseId, principal.engagementId);
-  if (!row) throw new DomainError("authorization_error", "审核案例不属于当前项目");
-  return { reviewCaseId: request.reviewCaseId, phase: row.phase, currentSnapshot: row.snapshot_body ? JSON.parse(row.snapshot_body) : null };
+  await requireManager(tx, principal, request.engagementId);
+  const row = await readCase(tx, principal, request.reviewCaseId);
+  const snapshot = storedSnapshot(row);
+  return { reviewCaseId: row.review_case_id, phase: row.phase, currentSnapshot: snapshot as unknown as JsonObject | null };
 }

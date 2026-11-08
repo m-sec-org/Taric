@@ -4,7 +4,7 @@ import { requestEffect, claimEffect, ackEffect, reconcileExecution } from "./ez-
 import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecutionReconcileRequest } from "@taric/schemas";
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
-import { freezeReview, queryReview } from "./ez-buddy/reviews.js";
+import { prepareReview, verifyReviewBytes, freezeReview, queryReview, type ReviewPreparation } from "./ez-buddy/reviews.js";
 import type { EbReviewFreezeRequest, EbReviewQueryRequest } from "@taric/schemas";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
 import type { EbReportAcceptRequest } from "@taric/schemas";
@@ -1896,6 +1896,13 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         const verified = await verifyRecoveryBytes(prepared, (source, chunk_cursor) => artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.contentRef, chunk_cursor, max_response_bytes: 16 * 1024, principal_id: actor.id }));
                         return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => { await checkLifecycleSession(tx); return commitRecovery(tx, actor, input, verified, recoveryContentRoot, ezBuddy); }) };
                     }
+                    let verifiedReview: ReviewPreparation | undefined;
+                    if (operation === "eb.review.freeze") {
+                        const input = request as EbReviewFreezeRequest;
+                        const prepared = await store.withEzBuddyTransaction(actor, "eb.review.query", async (tx) => { await checkLifecycleSession(tx); return prepareReview(tx, actor, input); });
+                        if (prepared.prior) return { ok: true as const, data: prepared.prior };
+                        verifiedReview = await verifyReviewBytes(prepared, (source, chunk_cursor) => artifactStore.read({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, chunk_cursor, principal_id: actor.id }));
+                    }
                     let verifiedReport: VerifiedReport | undefined;
                     if (operation === "eb.report.accept") {
                         const input = request as unknown as EbReportAcceptRequest;
@@ -1914,7 +1921,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.execution.reconcile") return reconcileExecution(tx, actor, request as unknown as EbExecutionReconcileRequest, ezBuddy);
                         if (operation === "eb.report.accept") return acceptReport(tx, actor, request as unknown as EbReportAcceptRequest, verifiedReport!, testHooks);
                         if (operation === "eb.report.query") return queryReport(tx, actor, String(request.requestId));
-                        if (operation === "eb.review.freeze") return freezeReview(tx, actor, request as EbReviewFreezeRequest);
+                        if (operation === "eb.review.freeze") return freezeReview(tx, actor, request as EbReviewFreezeRequest, verifiedReview!, testHooks);
                         if (operation === "eb.review.query") return queryReview(tx, actor, request as EbReviewQueryRequest);
                         if (operation === "eb.assignment.query") return queryAssignment(tx, actor, String(request.assignmentId));
                         if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);

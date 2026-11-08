@@ -385,12 +385,296 @@
       "additionalProperties": false
     },
     "ebReviewFreezeRequest": {
-      "type":"object","properties":{"engagementId":{"$ref":"#/$defs/uuidV7"},"requestId":{"$ref":"#/$defs/nonEmptyString"},"reviewCaseId":{"$ref":"#/$defs/uuidV7"},"expectedSnapshotRevision":{"type":"integer","minimum":0},"sourceWatermark":{"type":"object","properties":{"sessionId":{"$ref":"#/$defs/nonEmptyString"},"branchId":{"const":"main"},"throughSequence":{"type":"integer","minimum":1}},"required":["sessionId","branchId","throughSequence"],"additionalProperties":false}},
-      "required":["engagementId","requestId","reviewCaseId","expectedSnapshotRevision","sourceWatermark"],"additionalProperties":false
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "expectedSnapshotRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceWatermark": {
+          "$ref": "#/$defs/ebReportHistoryWatermark"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "reviewCaseId",
+        "expectedSnapshotRevision",
+        "sourceWatermark"
+      ],
+      "additionalProperties": false
     },
-    "ebReviewFreezeResult": {"type":"object","properties":{"reviewCaseId":{"$ref":"#/$defs/uuidV7"},"phase":{"const":"awaiting_audit"},"snapshotRevision":{"type":"integer","minimum":1},"snapshotHash":{"$ref":"#/$defs/sha256"}},"required":["reviewCaseId","phase","snapshotRevision","snapshotHash"],"additionalProperties":false},
+    "ebReviewFreezeResult": {
+      "type": "object",
+      "properties": {
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "phase": {
+          "const": "awaiting_audit"
+        },
+        "snapshotRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "reviewCaseId",
+        "phase",
+        "snapshotRevision",
+        "snapshotHash"
+      ],
+      "additionalProperties": false
+    },
     "ebReviewQueryRequest": {"type":"object","properties":{"engagementId":{"$ref":"#/$defs/uuidV7"},"reviewCaseId":{"$ref":"#/$defs/uuidV7"}},"required":["engagementId","reviewCaseId"],"additionalProperties":false},
-    "ebReviewQueryResult": {"type":"object","properties":{"reviewCaseId":{"$ref":"#/$defs/uuidV7"},"phase":{"$ref":"#/$defs/nonEmptyString"},"currentSnapshot":{"anyOf":[{"type":"object"},{"type":"null"}]}},"required":["reviewCaseId","phase","currentSnapshot"],"additionalProperties":false},
+    "ebReviewSnapshot": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "eb.review.snapshot/1"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "snapshotRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "reportId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "reportRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "solverFence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "fenceHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "solverSession": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "taskManifest": {
+          "$ref": "#/$defs/ebTaskManifest"
+        },
+        "taskManifestHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reportArtifactRef": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "payloadHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "contentHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "itemId": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "itemId",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "checklistResults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebChecklistResult"
+          }
+        },
+        "missingChecklistItems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "declaredHash": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hash": {
+                "$ref": "#/$defs/sha256"
+              },
+              "catalog": {
+                "type": "object"
+              },
+              "trust": {
+                "const": "untrusted"
+              }
+            },
+            "required": [
+              "ref",
+              "declaredHash",
+              "hash",
+              "catalog",
+              "trust"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "historyWatermark": {
+          "$ref": "#/$defs/ebReportHistoryWatermark"
+        },
+        "historyHeadHash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "historySegments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sequence": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "ref": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "hash": {
+                "$ref": "#/$defs/sha256"
+              },
+              "previousHash": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "sequence",
+              "ref",
+              "hash",
+              "previousHash"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "coverageManifestRef": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "coverageCellRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "version",
+        "reviewCaseId",
+        "snapshotRevision",
+        "assignmentId",
+        "reportId",
+        "reportRevision",
+        "solverFence",
+        "fenceHash",
+        "solverSession",
+        "taskManifest",
+        "taskManifestHash",
+        "reportArtifactRef",
+        "payloadHash",
+        "contentHash",
+        "criteria",
+        "checklistResults",
+        "missingChecklistItems",
+        "evidence",
+        "historyWatermark",
+        "historyHeadHash",
+        "historySegments",
+        "coverageManifestRef",
+        "coverageCellRefs",
+        "snapshotHash"
+      ],
+      "additionalProperties": false
+    },
+    "ebReviewQueryResult": {
+      "type": "object",
+      "properties": {
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "phase": {
+          "enum": [
+            "awaiting_evidence",
+            "awaiting_audit"
+          ]
+        },
+        "currentSnapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ebReviewSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "reviewCaseId",
+        "phase",
+        "currentSnapshot"
+      ],
+      "additionalProperties": false
+    },
     "ebAssignmentQueryRequest": {
       "type": "object",
       "properties": {

@@ -51,7 +51,7 @@ for (const contract of operationContracts) {
 }
 
 const matrix = {
-  extensions: [{ version: EZ_BUDDY_LIFECYCLE_VERSION, implementation_digest: runtimeImplementationDigest(), sql_schema_version: AUTHORITY_SQL_SCHEMA_VERSION, runtime_conformance_version: EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, runtime_scenario: EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, operations: operationContracts.filter(({ operation }) => operation.startsWith("eb.")).map(({ operation }) => operation), evidence: ["packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-report.test.ts"], certification_scope: "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；上游宿主认证不包含此扩展" }],
+  extensions: [{ version: EZ_BUDDY_LIFECYCLE_VERSION, implementation_digest: runtimeImplementationDigest(), sql_schema_version: AUTHORITY_SQL_SCHEMA_VERSION, runtime_conformance_version: EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, runtime_scenario: EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, operations: operationContracts.filter(({ operation }) => operation.startsWith("eb.")).map(({ operation }) => operation), evidence: ["packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-report.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-review.test.ts"], certification_scope: "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展" }],
   schema_version: SCHEMA_VERSION,
   core_version: corePackage.version,
   api_contract_version: API_CONTRACT_VERSION,

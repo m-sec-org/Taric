@@ -9,8 +9,8 @@ import { readAssignment } from "./assignments.js";
 import { readCurrentJob, validateExecution, commitJobResult, commitRecoveredJobResult } from "./jobs.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
 
-export type ReportTestHooks = { /** 仅 Core 测试构造传入，协议请求不能触发。 */ fault?: (point: "report.after-insert") => void };
-type CatalogSource = { ref: string; sessionId: string; catalogDigest: string; row: JsonObject };
+export type ReportTestHooks = { /** 仅 Core 测试构造传入，协议请求不能触发。 */ fault?: (point: "report.after-insert" | "review.after-insert") => void };
+export type CatalogSource = { ref: string; sessionId: string; catalogDigest: string; row: JsonObject };
 export type ReportPreparation = { prior?: JsonObject; execution?: EbJobExecution; sources?: CatalogSource[]; pendingRefs?: string[] };
 export type VerifiedReport = ReportPreparation & { reportBytesBase64: string };
 
@@ -37,7 +37,7 @@ async function executionForReport(tx: EbTransaction, principal: EbPrincipal, req
   }
   return execution;
 }
-async function catalogSource(tx: EbTransaction, principal: EbPrincipal, ref: string): Promise<CatalogSource | undefined> {
+export async function catalogSource(tx: EbTransaction, principal: EbPrincipal, ref: string): Promise<CatalogSource | undefined> {
   const record = await tx.sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", principal.engagementId, ref);
   if (!record) return undefined;
   const row = JSON.parse(record.body) as JsonObject;
