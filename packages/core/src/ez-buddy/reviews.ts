@@ -79,8 +79,7 @@ export async function prepareReview(tx: EbTransaction, principal: EbPrincipal, r
   for (const declaration of body.evidenceRefs) {
     const source = await sourceFor(declaration.ref);
     if (typeof source.row.content_hash !== "string" || declaration.hash !== null && declaration.hash !== source.row.content_hash) throw new DomainError("conflict", "证据声明摘要不符");
-    const assembled = declarations.find((item) => item.ref === declaration.ref)!;
-    if (declaration.hash !== null && assembled.status !== "verified_bytes") throw new DomainError("conflict", "已声明摘要证据机械状态不一致");
+    // 汇编保留受理时的机械状态；当前目录与事务外全字节核验决定是否就绪。
     evidence.push({ ref: declaration.ref, declaredHash: declaration.hash, hash: source.row.content_hash, catalog: source.row, trust: "untrusted" });
   }
   const historySegments: EbReviewSnapshot["historySegments"] = [];

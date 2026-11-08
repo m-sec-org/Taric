@@ -45,7 +45,7 @@ export type EbReviewSnapshot = {
 };
 export type EbReviewQueryResult = { reviewCaseId: string; phase: "awaiting_evidence" | "awaiting_audit"; currentSnapshot: EbReviewSnapshot | null };
 export type EbAssignmentQueryRequest = { engagementId: string; assignmentId: string };
-export type EbAssignmentQueryResult = { assignmentId: string; phase: "executing" | "awaiting_evidence" | "awaiting_audit"; revision: number; activeRunRef: string | null; reportCount: number; reviewCaseCount: number; stopEffectCount: number; reviewCases: { reviewCaseId: string; reportId: string; reportRevision: number; phase: "awaiting_evidence"; evidenceAssemblyId: string }[] };
+export type EbAssignmentQueryResult = { assignmentId: string; phase: "executing" | "awaiting_evidence" | "awaiting_audit"; revision: number; activeRunRef: string | null; reportCount: number; reviewCaseCount: number; stopEffectCount: number; reviewCases: { reviewCaseId: string; reportId: string; reportRevision: number; phase: "awaiting_evidence" | "awaiting_audit"; evidenceAssemblyId: string }[] };
 export type EbProcessingReadRequest = { engagementId: string; execution: EbJobExecution; sourceRef: string; offset?: number; length?: number };
 export type EbReconciliationReceipt = { supervisorIncarnation: string; inventoryDigest: string; observedAt: string; unresolvedIds: string[]; signature: string };
 export type EbAuthorityActivateRequest = { engagementId: string; requestId: string; expectedRevision: number; supervisorIncarnation: string; recoveryIncarnation: string; approvedBuildDigest: string };

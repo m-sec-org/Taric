@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import { createPrincipal, uuidv7 } from "@taric/core";
+import { compileSchema, createPrincipal, uuidv7 } from "@taric/core";
+import { coreSchema } from "@taric/schemas";
+import { createHash } from "node:crypto";
 import { withEbAuthority, prepareEbReport, uploadEbArtifact, ebDigest } from "../../core/test/helpers/ez-buddy.mjs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { prepareReview } from "../../core/dist/ez-buddy/reviews.js";
 type Fixture = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
+const assignmentSchema = compileSchema({ $defs: coreSchema.$defs, $ref: "#/$defs/ebAssignmentQueryResult" });
 async function ready(f: Fixture, missing = false, nullHash = false, watermark = 3) {
   const a = await prepareEbReport(f, { chunkBytes: 8 });
   const evidence = await uploadEbArtifact(f, a.sessionId, "证据原文字节", a.host, { chunkBytes: 5 });
@@ -33,13 +36,54 @@ test("最终报告冻结查询冷重开与同源幂等保留原始停止状态",
     expect(result.currentSnapshot.historySegments).toHaveLength(3);
     const { snapshotHash, ...body } = result.currentSnapshot;
     expect(ebDigest(body)).toBe(snapshotHash);
-    expect((await r.a.queryAssignment()).phase).toBe("awaiting_audit");
+    const assignment = await r.a.queryAssignment();
+    expect(assignment.phase).toBe("awaiting_audit");
+    expect(assignment.reviewCases[0].phase).toBe("awaiting_audit");
+    expect(assignmentSchema(assignment)).toBe(true);
     expect((await f.driver.get("SELECT status FROM eb_runtime_effects WHERE kind='stop'")).status).toBe("requested");
     await f.closeAndReopen();
     expect(await f.dispatch("eb.review.query", f.host, r.query)).toEqual(result);
   });
 });
-for (const kind of ["水位", "缺段", "坏链", "错fence", "错epoch", "错hash", "待归档", "旧报告", "外域证据", "正文篡改", "非管理者", "执行会话", "故障回滚"]) {
+test("非空摘要证据仍缺来源时拒绝且真实归档后可冻结", async () => {
+ await withEbAuthority(async (f: Fixture) => {
+  const a = await prepareEbReport(f, { chunkBytes: 8 });
+  const sessionId = "延迟归档证据";
+  await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "host-session" });
+  const bytes = Buffer.from("最终报告受理后才归档的真实证据");
+  const hash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  const common = { engagement_id: f.engagementId, session_id: sessionId };
+  const upload = await f.dispatch("artifact.store.begin", f.host, { ...common, payload_kind: "text", media_type: "text/plain", expected_bytes: bytes.length, expected_hash: hash });
+  const ref = `${upload.artifact_id}@v${upload.version}`;
+  const content = { ...a.content, checklistResults: [], evidenceRefs: [{ ref, hash }], historyWatermark: { ...a.content.historyWatermark, throughSequence: 0 } };
+  const { reportBytesBase64: _bytes, ...fields } = content;
+  const accepted = await f.dispatch("eb.report.accept", a.host, { ...fields, reportArtifactRef: a.artifact.content_ref, payloadHash: ebDigest(content) });
+  const freeze = { engagementId: f.engagementId, requestId: uuidv7(), reviewCaseId: accepted.reviewCaseId, expectedSnapshotRevision: 0, sourceWatermark: content.historyWatermark };
+  const assembly = async () => {
+   const row = await f.driver.get("SELECT status,body FROM eb_evidence_assemblies");
+   return { status: row.status, ...JSON.parse(row.body) };
+  };
+  expect((await assembly()).evidenceDeclarations).toEqual([{ ref, hash, status: "pending", trust: "untrusted" }]);
+  await expect(f.dispatch("eb.review.freeze", f.host, freeze)).rejects.toMatchObject({ code: "conflict" });
+  expect((await f.driver.get("SELECT count(*) AS total FROM eb_review_snapshot_revisions")).total).toBe(0);
+  const pendingAssignment = await a.queryAssignment();
+  expect(pendingAssignment.reviewCases[0].phase).toBe("awaiting_evidence");
+  expect(assignmentSchema(pendingAssignment)).toBe(true);
+  await f.dispatch("artifact.store.append", f.host, { ...common, upload_id: upload.upload_id, ordinal: 0, data: bytes.toString("base64"), chunk_hash: hash });
+  const stored = await f.dispatch("artifact.store.commit", f.host, { ...common, upload_id: upload.upload_id, total_bytes: bytes.length, chunk_count: 1, content_hash: hash });
+  expect(stored).toMatchObject({ content_ref: ref, content_hash: hash, content_status: "available", integrity_status: "verified" });
+  expect((await assembly()).evidenceDeclarations[0].status).toBe("pending");
+  expect(await f.dispatch("eb.review.freeze", f.host, freeze)).toMatchObject({ snapshotRevision: 1, phase: "awaiting_audit" });
+  expect(await assembly()).toMatchObject({ status: "ready", historyStatus: "ready", evidenceDeclarations: [{ ref, hash, status: "verified_bytes", trust: "untrusted" }] });
+  const snapshot = (await f.dispatch("eb.review.query", f.host, { engagementId: f.engagementId, reviewCaseId: accepted.reviewCaseId })).currentSnapshot;
+  expect(snapshot.evidence).toMatchObject([{ ref, declaredHash: hash, hash, trust: "untrusted" }]);
+  const assignment = await a.queryAssignment();
+  expect(assignment.phase).toBe("awaiting_audit");
+  expect(assignment.reviewCases[0].phase).toBe("awaiting_audit");
+  expect(assignmentSchema(assignment)).toBe(true);
+ });
+});
+for (const kind of ["水位", "缺段", "坏链", "错fence", "错epoch", "错hash", "旧报告", "外域证据", "正文篡改", "证据篡改", "非管理者", "执行会话", "故障回滚"]) {
  test(`审核冻结拒绝${kind}且不留下半快照`, async () => {
   await withEbAuthority(async (f: Fixture) => {
    const r = await ready(f); let principal = f.host;
@@ -51,11 +95,11 @@ for (const kind of ["水位", "缺段", "坏链", "错fence", "错epoch", "错ha
    if (kind === "错fence") await f.driver.run("UPDATE eb_reports SET body=json_set(body,'$.fence.runId',?)", uuidv7());
    if (kind === "错epoch") await f.driver.run("UPDATE eb_reports SET body=json_set(body,'$.fence.managerEpoch',99)");
    if (kind === "错hash") await f.driver.run("UPDATE artifact_catalog SET body=json_set(body,'$.content_hash',?) WHERE content_ref=?", `sha256:${"a".repeat(64)}`, r.evidence.content_ref);
-   if (kind === "待归档") await f.driver.run("UPDATE eb_evidence_assemblies SET body=json_set(body,'$.evidenceDeclarations[0].status','pending')");
    if (kind === "旧报告") await f.driver.run("INSERT INTO eb_reports SELECT report_id,engagement_id,request_id||'新',assignment_id,report_revision+1,submission_kind,payload_hash,report_artifact_ref,run_id,attempt_id,session_id,body FROM eb_reports");
    if (kind === "外域证据") await f.driver.run("UPDATE artifact_catalog SET engagement_id=? WHERE content_ref=?", uuidv7(), r.evidence.content_ref);
-   if (kind === "正文篡改") {
-    const chunk = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? LIMIT 1", r.a.artifact.content_ref);
+   if (kind === "正文篡改" || kind === "证据篡改") {
+    const ref = kind === "证据篡改" ? r.evidence.content_ref : r.a.artifact.content_ref;
+    const chunk = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? LIMIT 1", ref);
     const file = join(f.contentRoot, r.a.sessionId, chunk.relative_path); const bytes = await readFile(file); bytes[0] ^= 1; await writeFile(file, bytes);
    }
    if (kind === "非管理者") principal = createPrincipal("host", "其他主机", f.engagementId);
@@ -78,11 +122,15 @@ test("并发同源只产生一个修订且异内容请求号冲突", async () =>
   await expect(f.dispatch("eb.review.freeze", f.host, { ...r.freeze, sourceWatermark: { ...r.freeze.sourceWatermark, throughSequence: 2 } })).rejects.toMatchObject({ code: "idempotency_conflict" });
  });
 });
-test("未知及跨域案例查询拒绝", async () => {
+test("未知及跨域案例查询与冻结以精确权限错误拒绝", async () => {
  await withEbAuthority(async (f: Fixture) => {
   const r = await ready(f);
-  await expect(f.dispatch("eb.review.query", f.host, { ...r.query, reviewCaseId: uuidv7() })).rejects.toBeDefined();
-  await expect(f.dispatch("eb.review.query", createPrincipal("host", f.host.id, uuidv7()), r.query)).rejects.toBeDefined();
+  const unknownCase = uuidv7();
+  const otherDomain = createPrincipal("host", f.host.id, uuidv7());
+  await expect(f.dispatch("eb.review.query", f.host, { ...r.query, reviewCaseId: unknownCase })).rejects.toMatchObject({ code: "authorization_error" });
+  await expect(f.dispatch("eb.review.freeze", f.host, { ...r.freeze, reviewCaseId: unknownCase })).rejects.toMatchObject({ code: "authorization_error" });
+  await expect(f.dispatch("eb.review.query", otherDomain, r.query)).rejects.toMatchObject({ code: "authorization_error" });
+  await expect(f.dispatch("eb.review.freeze", otherDomain, r.freeze)).rejects.toMatchObject({ code: "authorization_error" });
  });
 });
 test("恢复后当前管理者可冻结历史epoch来源且目录变化与CAS失败均原子拒绝", async () => {
