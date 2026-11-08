@@ -24,7 +24,8 @@ export async function freezeReview(tx: EbTransaction, principal: EbPrincipal, re
   const job = assignmentRow ? await tx.sql.get<{work_item_id:string; input_body:string}>("SELECT work_item_id,input_body FROM eb_jobs WHERE job_id=? AND engagement_id=?", assignmentRow.job_id, principal.engagementId) : undefined;
   const runBody = run ? JSON.parse(run.body) as JsonObject : undefined;
   const attemptBody = attempt ? JSON.parse(attempt.body) as JsonObject : undefined;
-  if (!fence || !run || !attempt || !job || fence.runId !== report.run_id || fence.attemptId !== report.attempt_id || fence.generation !== run.generation || fence.generation !== attempt.generation || fence.workItemId !== job.work_item_id || fence.owner !== attempt.owner_host || runBody?.attempt_ref !== report.attempt_id || attemptBody?.run_id !== report.run_id || body.historyWatermark && (body.historyWatermark as JsonObject).sessionId !== report.session_id) throw new DomainError("conflict", "报告执行 fence 与持久执行不一致");
+  const control = await tx.sql.get<{manager_epoch:number}>("SELECT manager_epoch FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
+  if (!fence || !Number.isSafeInteger(fence.managerEpoch) || Number(fence.managerEpoch) < 0 || !run || !attempt || !job || !control || fence.managerEpoch !== control.manager_epoch || fence.runId !== report.run_id || fence.attemptId !== report.attempt_id || fence.generation !== run.generation || fence.generation !== attempt.generation || fence.workItemId !== job.work_item_id || fence.owner !== attempt.owner_host || runBody?.attempt_ref !== report.attempt_id || attemptBody?.run_id !== report.run_id || body.historyWatermark && (body.historyWatermark as JsonObject).sessionId !== report.session_id) throw new DomainError("conflict", "报告执行 fence 与持久执行不一致");
   const assignment = await tx.sql.get<{task_manifest:string}>("SELECT task_manifest FROM eb_assignments WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
   if (!assignment) throw new DomainError("conflict", "审核分派不存在");
   const manifest = JSON.parse(assignment.task_manifest) as EbTaskManifest;
@@ -34,6 +35,8 @@ export async function freezeReview(tx: EbTransaction, principal: EbPrincipal, re
   const assemblyBody = JSON.parse(assembly.body) as JsonObject;
   const declarations = (assemblyBody.evidenceDeclarations as JsonObject[] | undefined) ?? [];
   if (declarations.some((item) => item.status === "pending")) throw new DomainError("conflict", "证据来源仍待归档");
+  const reportEvidence = (body.evidenceRefs as JsonObject[] | undefined) ?? [];
+  if (declarations.length !== reportEvidence.length || declarations.some((item) => !reportEvidence.some((decl) => decl.ref === item.ref && decl.hash === item.hash && item.status === "verified_bytes"))) throw new DomainError("conflict", "汇编证据声明与报告声明不一致");
   const artifact = await tx.sql.get<{body:string}>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", principal.engagementId, report.report_artifact_ref);
   if (!artifact) throw new DomainError("conflict", "报告正文目录不存在");
   const artifactBody = JSON.parse(artifact.body) as JsonObject;
