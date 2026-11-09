@@ -1,7 +1,7 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/5";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/1";
 export const AUTHORITY_SQL_TABLES = `      CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, kind TEXT NOT NULL, trust_level TEXT NOT NULL, version INTEGER NOT NULL, display_id TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, subject_type TEXT NOT NULL, expected_version INTEGER NOT NULL, target_id TEXT, client_request_id TEXT, canonical_id TEXT, canonical_version INTEGER, status TEXT NOT NULL, content_hash TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL);

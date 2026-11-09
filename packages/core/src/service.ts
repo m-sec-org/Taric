@@ -24,7 +24,7 @@ import { buildContextPack, ContextBudgetError, type ContextPack } from "./contex
 import { InvalidCursorError } from "./cursor-key.js";
 import { TARIC_COMPATIBILITY_MANIFEST } from "./compatibility.js";
 import { ContractValidationError, normalizeDiagnosticDetails, schemaValidator, UUID_V7_PATTERN, validateContract, validateProposalEnvelope, type DiagnosticDetails } from "./validation.js";
-import { API_CONTRACT_VERSION, coreSchema, operationContract, operationContracts, SCHEMA_VERSION, type ActionNetworkProvenance, type ContractName, type ProposalEnvelope, type ProposalCandidate, type PromotionL2 } from "@taric/schemas";
+import { EZ_BUDDY_WORKBENCH_VERSION, API_CONTRACT_VERSION, coreSchema, operationContract, operationContracts, SCHEMA_VERSION, type ActionNetworkProvenance, type ContractName, type ProposalEnvelope, type ProposalCandidate, type PromotionL2 } from "@taric/schemas";
 import { createAccessDecisionObservation, createControlObservation, validateCoverageCellInput, type AccessDecisionObservationInput, type ControlObservationInput, type CoverageCellInput, coverageGateSnapshot } from "./coverage.js";
 import { ArtifactContentStore, ARTIFACT_CHUNK_BYTES, type ArtifactBeginInput, type ArtifactAppendInput, type ArtifactBinaryAppendStreamInput, type ArtifactCommitInput } from "./artifact-content-store.js";
 import { dirname } from "node:path";
@@ -1839,6 +1839,8 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             if (request.contract_version !== undefined && request.contract_version !== API_CONTRACT_VERSION)
                 return error("unsupported_schema_version", "unsupported API contract version");
             const lifecycleOperation = operation.startsWith("eb.");
+            if (lifecycleOperation && operationContract(operation)?.extension_contract_version !== EZ_BUDDY_WORKBENCH_VERSION)
+                return error("unapproved_build", "工作台操作未绑定当前扩展合同");
             if (lifecycleOperation) {
                 const invalidRequest = validateOperationRequest(operation, request);
                 if (invalidRequest) return invalidRequest;

@@ -1,4 +1,4 @@
-import { SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION } from "./version.js";
+import { SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION, EZ_BUDDY_WORKBENCH_VERSION } from "./version.js";
 
 /**
  * Phase 1 合同注册表（tasks 1.3）。
@@ -58,6 +58,8 @@ export interface OperationContract {
   /** 需要 Engagement 归属校验。 */
   engagement_scoped: boolean;
   capability?: string;
+  /** 扩展操作绑定其实际工作台合同版本。 */
+  extension_contract_version?: typeof EZ_BUDDY_WORKBENCH_VERSION;
 }
 
 export interface UnsupportedContract {
@@ -79,7 +81,7 @@ const COMMON_WRITE_ERRORS: ApiErrorCode[] = [
 ];
 
 /** 本期受支持的 Phase 1 操作目录。顺序即文档中的稳定顺序。 */
-export const operationContracts: OperationContract[] = [
+const builtinOperationContracts: OperationContract[] = [
   { operation: "eb.effect.request", roles: ["host"], request: "ebEffectRequest", response: "ebEffectResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.effect.claim", roles: ["host"], request: "ebEffectClaimRequest", response: "ebEffectClaimResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.effect.ack", roles: ["host"], request: "ebEffectAckRequest", response: "ebEffectResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
@@ -175,6 +177,10 @@ export const operationContracts: OperationContract[] = [
   { operation: "resource.impact", roles: ["host", "writer", "operator"], request: "resourceImpactRequest", response: "apiSuccess", errors: COMMON_WRITE_ERRORS, idempotent: false, mutates_authority: true, engagement_scoped: true },
 ];
 
+export const operationContracts: OperationContract[] = builtinOperationContracts.map((contract) =>
+  contract.operation.startsWith("eb.") ? { ...contract, extension_contract_version: EZ_BUDDY_WORKBENCH_VERSION } : contract,
+);
+
 /** 本期不交付、必须返回 unsupported_capability 的能力。 */
 export const unsupportedContracts: UnsupportedContract[] = [
   { capability: "snapshot.import", follow_up: "evolve-engagement-memory", reason: "公开快照导入不是宿主迁移 API；仅隔离后端 backup/restore/conformance 保留" },
@@ -228,7 +234,7 @@ export const followUpChanges = [
 export type FollowUpChange = (typeof followUpChanges)[number];
 
 export const contractRegistry = {
-  extensions: [EZ_BUDDY_LIFECYCLE_VERSION],
+  extensions: [EZ_BUDDY_LIFECYCLE_VERSION, EZ_BUDDY_WORKBENCH_VERSION],
   schema_version: SCHEMA_VERSION,
   api_contract_version: API_CONTRACT_VERSION,
   adapter_contract_version: ADAPTER_CONTRACT_VERSION,

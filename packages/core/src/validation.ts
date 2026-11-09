@@ -360,7 +360,8 @@ export function validateContract(name: ContractName, value: unknown): asserts va
     kind: "contract", contract_name: name, violations: Object.freeze([{ instance_path: "", keyword: "type", params: Object.freeze({ type: "object" }), message: `${name} must be an object` }]),
   } satisfies ContractDiagnosticDetails);
   const candidate = value as Record<string, unknown>;
-  const versioned = !["proposalEnvelope", "proposalProvenance", "promotionL2", "apiSuccess", "apiError", "auditEvent"].includes(name) && !name.startsWith("artifact");
+  const extensionWire = name.startsWith("eb");
+  const versioned = !extensionWire && !["proposalEnvelope", "proposalProvenance", "promotionL2", "apiSuccess", "apiError", "auditEvent"].includes(name) && !name.startsWith("artifact");
   if (versioned && candidate.schema_version !== SCHEMA_VERSION) {
     throw new ContractValidationError("unsupported_schema_version", `unsupported schema version for ${name}`, {
       kind: "contract", contract_name: name,
@@ -373,6 +374,7 @@ export function validateContract(name: ContractName, value: unknown): asserts va
   }
   const validate = validators.get(name);
   if (validate && !validate(value)) throw new ContractValidationError("validation_error", `invalid ${name} contract`, normalizeContractValidationDetails(name, validate.errors));
+  if (extensionWire) return;
   if (name === "proposalEnvelope") { validateProposalEnvelope(value); return; }
   if (name === "proposalCandidate" || name === "proposalProvenance" || name === "promotionL2" || name === "apiSuccess" || name === "apiError" || name === "auditEvent" || name.startsWith("artifact")) return;
   validateCanonicalRecord(candidate);

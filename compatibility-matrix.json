@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:cba9939870904fda39d5e87bca84f2a0c0ecb69c5158bab5195b222defbf5574",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/5",
+      "implementation_digest": "sha256:46a6060f350efb7e18418c08101e5c2f66535c20100bf5595e2dcc246efe5b23",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/1",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -39,13 +39,28 @@
         "packages/driver-bun-sqlite/test/ez-buddy-review.test.ts"
       ],
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
+    },
+    {
+      "version": "ez-buddy-workbench/1",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/1",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/1",
+      "contracts": [
+        "ebApplicationCommand",
+        "ebSystemJobInput",
+        "ebAssignmentStateProjection"
+      ],
+      "operations": [],
+      "evidence": [
+        "packages/driver-bun-sqlite/test/ez-buddy-workbench-contracts.test.ts"
+      ],
+      "certification_scope": "工作台严格 wire 合同、既有操作的扩展绑定及旧 SQL 格式拒绝；本版本没有新增领域 operation"
     }
   ],
   "schema_version": "1.0.0",
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/4",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/1",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",

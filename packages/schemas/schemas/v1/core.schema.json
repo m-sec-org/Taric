@@ -4,6 +4,318 @@
   "title": "Taric Core Contracts v1",
   "description": "Phase 1 单机首发领域合同。所有合同都是严格的：缺失字段、额外字段、格式错误和非法枚举一律拒绝。",
   "$defs": {
+    "ebSystemJobKind": {
+      "enum": [
+        "manager.recover",
+        "planner.tick",
+        "observer.inspect",
+        "reviewer.shard",
+        "report.writer",
+        "report.qa"
+      ]
+    },
+    "ebFinalizationPhase": {
+      "enum": [
+        "open",
+        "sealing_requested",
+        "execution_sealed",
+        "source_set_frozen",
+        "aggregating",
+        "draft_ready",
+        "qa_running",
+        "ready_to_publish",
+        "published",
+        "reopened",
+        "blocked",
+        "manual_review"
+      ]
+    },
+    "ebApplicationCommand": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "body": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ebJsonValue"
+          }
+        }
+      },
+      "required": [
+        "operation",
+        "requestId",
+        "expectedRevision",
+        "engagementId",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "ebSystemJobInput": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ebSystemJobKind"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ebJsonValue"
+          }
+        },
+        "inputDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "processingAuthorizationRef": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ebJsonValue"
+          }
+        },
+        "roleBinding": {
+          "enum": [
+            "host_proxy",
+            "reviewer_execution"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "engagementId",
+        "input",
+        "inputDigest",
+        "processingAuthorizationRef",
+        "budget",
+        "roleBinding"
+      ],
+      "additionalProperties": false
+    },
+    "ebAssignmentStateProjection": {
+      "type": "object",
+      "properties": {
+        "product": {
+          "enum": [
+            "queued",
+            "running",
+            "submitted",
+            "reviewing",
+            "awaiting_decision",
+            "continuing",
+            "verified",
+            "blocked",
+            "manual_review",
+            "deadline_exceeded",
+            "handed_off",
+            "cancelled"
+          ]
+        },
+        "authorityPhase": {
+          "enum": [
+            "assigned",
+            "executing",
+            "report_submitted",
+            "awaiting_evidence",
+            "awaiting_audit",
+            "audit_running",
+            "awaiting_planner",
+            "continuing",
+            "verified_complete",
+            "verified_blocked",
+            "manual_review",
+            "deadline_exceeded",
+            "handed_off",
+            "cancelled"
+          ]
+        },
+        "activeRunRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "product",
+        "authorityPhase",
+        "activeRunRef"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "assigned"
+            },
+            "product": {
+              "const": "queued"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "executing"
+            },
+            "product": {
+              "const": "running"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "report_submitted"
+            },
+            "product": {
+              "const": "submitted"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "awaiting_evidence"
+            },
+            "product": {
+              "const": "submitted"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "awaiting_audit"
+            },
+            "product": {
+              "const": "reviewing"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "audit_running"
+            },
+            "product": {
+              "const": "reviewing"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "awaiting_planner"
+            },
+            "product": {
+              "const": "awaiting_decision"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "continuing"
+            },
+            "product": {
+              "const": "continuing"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "verified_complete"
+            },
+            "product": {
+              "const": "verified"
+            },
+            "activeRunRef": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "verified_blocked"
+            },
+            "product": {
+              "const": "blocked"
+            },
+            "activeRunRef": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "manual_review"
+            },
+            "product": {
+              "const": "manual_review"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "deadline_exceeded"
+            },
+            "product": {
+              "const": "deadline_exceeded"
+            },
+            "activeRunRef": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "handed_off"
+            },
+            "product": {
+              "const": "handed_off"
+            },
+            "activeRunRef": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "authorityPhase": {
+              "const": "cancelled"
+            },
+            "product": {
+              "const": "cancelled"
+            },
+            "activeRunRef": {
+              "type": "null"
+            }
+          }
+        }
+      ]
+    },
     "ebJsonValue": {
       "anyOf": [
         { "type": "null" },

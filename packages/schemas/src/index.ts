@@ -2,13 +2,14 @@ import contractSchema from "../schemas/v1/core.schema.json" with { type: "json" 
 import { SCHEMA_VERSION } from "./version.js";
 import { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION } from "./registry.js";
 
-export { SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION } from "./version.js";
+export { SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION, EZ_BUDDY_WORKBENCH_VERSION } from "./version.js";
 export * from "./registry.js";
 export * from "./types.js";
 
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
 export const contractNames = [
+  "ebApplicationCommand", "ebSystemJobInput", "ebAssignmentStateProjection",
   "ebRuntimeIdentity", "ebPhysicalObservation", "ebPhysicalProof", "ebEffectRequest", "ebEffectClaimRequest", "ebEffectClaimResult", "ebEffectAckRequest", "ebEffectResult", "ebExecutionReconcileRequest", "ebExecutionReconcileResult", "ebRecoveryEntry", "ebSpoolProof", "ebRecoveryIngestRequest", "ebRecoveryIngestResult", "ebRecoveryCommitRequest", "ebRecoveryCommitResult",
   "ebChecklistResult", "ebEvidenceDeclaration", "ebReportHistoryWatermark", "ebReportContent", "ebReportAcceptRequest", "ebReportAcceptResult", "ebReportQueryRequest", "ebReviewFreezeRequest", "ebReviewFreezeResult", "ebReviewQueryRequest", "ebReviewQueryResult", "ebReviewSnapshot", "ebAssignmentQueryRequest", "ebAssignmentQueryResult",
   "ebProcessingAuthorizeRequest", "ebProcessingAuthorizeResult", "ebJobInput", "ebJobRef", "ebJobClaimRequest", "ebJobCommitRequest", "ebJobQueryRequest", "ebJobQueryResult", "ebTaskManifest", "ebAssignmentCreateRequest", "ebAssignmentCreateResult", "ebProcessingReadRequest", "ebJobEnqueueRequest",

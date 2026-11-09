@@ -8,6 +8,12 @@
  */
 export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
 export type JsonObject = { [key: string]: JsonValue };
+export type EbSystemJobKind = "manager.recover" | "planner.tick" | "observer.inspect" | "reviewer.shard" | "report.writer" | "report.qa";
+export type EbSystemJobInput = EbJobInput & { kind: EbSystemJobKind; roleBinding: "host_proxy" | "reviewer_execution" };
+export type EbApplicationCommand = { operation: string; requestId: string; expectedRevision: number; engagementId: string; body: JsonObject };
+export type EbFinalizationPhase = "open" | "sealing_requested" | "execution_sealed" | "source_set_frozen" | "aggregating" | "draft_ready" | "qa_running" | "ready_to_publish" | "published" | "reopened" | "blocked" | "manual_review";
+export type EbProductAssignmentState = "queued" | "running" | "submitted" | "reviewing" | "awaiting_decision" | "continuing" | "verified" | "blocked" | "manual_review" | "deadline_exceeded" | "handed_off" | "cancelled";
+export type EbAssignmentStateProjection = { product: EbProductAssignmentState; authorityPhase: "assigned" | "executing" | "report_submitted" | "awaiting_evidence" | "awaiting_audit" | "audit_running" | "awaiting_planner" | "continuing" | "verified_complete" | "verified_blocked" | "manual_review" | "deadline_exceeded" | "handed_off" | "cancelled"; activeRunRef: string | null };
 export type EbPrincipal = { role: "operator" | "host" | "model" | "reviewer" | "writer"; id: string; engagementId: string };
 export type EbFence = { workItemId: string; runId: string; attemptId: string; generation: number; owner: string; managerEpoch: number };
 export type EbJobExecution = { jobId: string; workItemId: string; fence: EbFence; input: JsonObject };

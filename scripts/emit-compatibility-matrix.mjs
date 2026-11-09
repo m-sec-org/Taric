@@ -12,7 +12,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION, SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION, contractNames, operationContracts } from "../packages/schemas/dist/src/index.js";
+import { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION, SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION, EZ_BUDDY_WORKBENCH_VERSION, contractNames, operationContracts } from "../packages/schemas/dist/src/index.js";
 import { AUTHORITY_STORAGE_CONTRACT_VERSION, AUTHORITY_SQL_SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, runtimeImplementationDigest, TARIC_COMPATIBILITY_MANIFEST } from "../packages/core/dist/index.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -51,7 +51,7 @@ for (const contract of operationContracts) {
 }
 
 const matrix = {
-  extensions: [{ version: EZ_BUDDY_LIFECYCLE_VERSION, implementation_digest: runtimeImplementationDigest(), sql_schema_version: AUTHORITY_SQL_SCHEMA_VERSION, runtime_conformance_version: EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, runtime_scenario: EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, operations: operationContracts.filter(({ operation }) => operation.startsWith("eb.")).map(({ operation }) => operation), evidence: ["packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-report.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-review.test.ts"], certification_scope: "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展" }],
+  extensions: [{ version: EZ_BUDDY_LIFECYCLE_VERSION, implementation_digest: runtimeImplementationDigest(), sql_schema_version: AUTHORITY_SQL_SCHEMA_VERSION, runtime_conformance_version: EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, runtime_scenario: EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO, operations: operationContracts.filter(({ operation }) => operation.startsWith("eb.")).map(({ operation }) => operation), evidence: ["packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-report.test.ts", "packages/driver-bun-sqlite/test/ez-buddy-review.test.ts"], certification_scope: "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展" }, { version: EZ_BUDDY_WORKBENCH_VERSION, storage_contract_version: AUTHORITY_STORAGE_CONTRACT_VERSION, sql_schema_version: AUTHORITY_SQL_SCHEMA_VERSION, contracts: ["ebApplicationCommand", "ebSystemJobInput", "ebAssignmentStateProjection"], operations: [], evidence: ["packages/driver-bun-sqlite/test/ez-buddy-workbench-contracts.test.ts"], certification_scope: "工作台严格 wire 合同、既有操作的扩展绑定及旧 SQL 格式拒绝；本版本没有新增领域 operation" }],
   schema_version: SCHEMA_VERSION,
   core_version: corePackage.version,
   api_contract_version: API_CONTRACT_VERSION,
