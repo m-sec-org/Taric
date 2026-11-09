@@ -1,3 +1,4 @@
+import { assertCurrentProductPlan } from "./engagement.js";
 import type { EbPrincipal, EbFence, EbJobExecution, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbTaskManifest, JsonObject, JsonValue } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -53,6 +54,7 @@ export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: 
   const product = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND kind='engagement'", engagementId);
   const metadata = product ? JSON.parse(product.body).eb_workbench : undefined;
   if (metadata) {
+    await assertCurrentProductPlan(sql, engagementId, metadata);
     const projection = await sql.get<{ manifest_ref: string }>("SELECT manifest_ref FROM eb_coverage_projections WHERE engagement_id=? AND plan_revision=? AND scope_revision=?", engagementId, metadata.currentPlanRevision, scopeRevision);
     if (metadata.currentScopeRevision !== scopeRevision || !projection || projection.manifest_ref !== taskManifest.coverageManifestRef) throw new DomainError("stale_version", "分派必须绑定产品当前计划与范围");
   }

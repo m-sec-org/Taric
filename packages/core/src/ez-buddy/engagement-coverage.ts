@@ -2,7 +2,7 @@ import type { CoverageCellBinding, EbPrincipal, ProjectCoverageInput } from "@ta
 import { createCoverageCell, evaluateCoverageGate } from "../coverage.js";
 import type { CoverageDimension, CoverageCell } from "../coverage.js";
 import { ContractValidationError as DomainError } from "../validation.js";
-import { productEngagement, productWrite } from "./engagement.js";
+import { productEngagement, productWrite, assertCurrentProductPlan } from "./engagement.js";
 import { queryPlan, queryScope, queryTestItems } from "./engagement-scope.js";
 import { transactionStore } from "./transaction.js";
 import type { EbTransaction } from "./transaction.js";
@@ -18,19 +18,24 @@ export async function queryCoverage(tx: EbTransaction, engagementId: string, sco
  if (!row) throw new DomainError("validation_error", "计划尚未建立真实覆盖清单");
  const manifest = (await store.get(row.manifest_ref))!;
  const bindings: CoverageCellBinding[] = [];
+ const nativeCells: CoverageCell[] = [];
  let cursor: string | undefined, snapshotDigest: string | undefined, readSeq: number | undefined;
  do {
   const page = await store.coverageSnapshotPage({ engagement_id: engagementId, manifest_ref: manifest.id, manifest_digest: String(manifest.manifest_digest), scope_revision_ref: scopeRevision, policy_digest: String(manifest.policy_digest), include_candidates: true, visibility_mode: "complete", page_size: 100, ...(cursor ? { cursor } : {}) });
   if (snapshotDigest && (page.snapshot_digest !== snapshotDigest || page.read_seq !== readSeq)) throw new DomainError("conflict", "覆盖分页水位或摘要不一致");
   snapshotDigest = page.snapshot_digest; readSeq = page.read_seq;
+  nativeCells.push(...page.cells as CoverageCell[]);
   for (const cell of page.cells) bindings.push({ cellId: String(cell.id), assetId: String(cell.resource_ref), testItemId: String(cell.operation), coverageManifestRef: manifest.id, scopeRevision, status: coverageStatus(String(cell.status)), nativeStatus: String(cell.status), gaps: evaluateCoverageGate([cell as CoverageCell]).gaps.map(g => g.kind) });
   cursor = page.next_cursor;
  } while (cursor);
+ const gaps = evaluateCoverageGate(nativeCells).gaps;
+ for (const binding of bindings) binding.gaps = gaps.filter(gap => gap.cell_ids.includes(binding.cellId)).map(gap => gap.kind);
  return { manifestRef: manifest.id, bindings, snapshotDigest: snapshotDigest!, readSeq: readSeq! };
 }
 export async function projectCoverage(tx: EbTransaction, actor: EbPrincipal, input: ProjectCoverageInput) {
  return productWrite(tx, actor, "eb.coverage.project", input, async (_record, metadata) => {
   if (input.scopeRevision !== metadata.currentScopeRevision || input.planRevision !== metadata.currentPlanRevision) throw new DomainError("stale_version", "覆盖必须绑定当前范围和计划");
+  await assertCurrentProductPlan(tx.sql, actor.engagementId, metadata);
   const existing = await tx.sql.get("SELECT manifest_ref FROM eb_coverage_projections WHERE engagement_id=? AND plan_revision=?", actor.engagementId, input.planRevision);
   if (existing) return queryCoverage(tx, actor.engagementId, input.scopeRevision, input.planRevision);
   const plan = await queryPlan(tx, actor.engagementId), scope = await queryScope(tx, actor.engagementId), items = await queryTestItems(tx, actor.engagementId);

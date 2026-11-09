@@ -86,3 +86,21 @@ test("覆盖审计失败全部回滚且真实单元可用于分派校验", async
   await expect(validateAssignment(f.driver, p.engagementId, p.scope.scope.scopeRevision, { title: "真实任务", objective: "只读检查", acceptanceCriteria: ["保留证据"], coverageManifestRef: projected.manifestRef, coverageCellRefs: projected.bindings.map(c => c.cellId), sourceRefs: [p.artifact.content_ref] }, p.plan.plan.budgets.deadlineAt)).resolves.toBeDefined();
  });
 });
+test("工作台项目不能绕过全局槽位直接领取原生WorkRun", async () => {
+ await withEbAuthority(async f => {
+  const p = await prepareWorkbench(f);
+  const item = await f.store.createRecord({ engagement_id: p.engagementId, kind: "work_item", title: "原生领取", status: "queued", acceptance_criteria: ["测试槽位约束"] }, "L2");
+  await expect(f.store.claimWorkRun({ engagement_id: p.engagementId, work_item_id: item.id, host_id: p.host.id, agent_id: "测试代理" })).rejects.toMatchObject({ code: "conflict" });
+  const projected = await p.call("eb.coverage.project", { requestId: uuidv7(), expectedRevision: p.plan.revision, scopeRevision: p.scope.scope.scopeRevision, planRevision: p.plan.plan.planRevision });
+  await f.dispatch("eb.engagement.activate", f.operator, { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: projected.revision, expectedSlotRevision: 0 });
+  await expect(f.store.claimWorkRun({ engagement_id: p.engagementId, work_item_id: item.id, host_id: p.host.id, agent_id: "测试代理" })).rejects.toMatchObject({ code: "conflict" });
+ });
+});
+test("原生资产版本变化后冻结计划不能继续投影或激活", async () => {
+ await withEbAuthority(async f => {
+  const p = await prepareWorkbench(f), id = p.assets.assets[0].assetId;
+  const resource = await f.store.get(id);
+  await f.store.commit({ ...resource, tags: ["原生修订"] }, "L2", undefined, { operation: "resource.patch", principal: p.actor.id }, true, resource.version);
+  await expect(p.call("eb.coverage.project", { requestId: uuidv7(), expectedRevision: p.plan.revision, scopeRevision: p.scope.scope.scopeRevision, planRevision: p.plan.plan.planRevision })).rejects.toMatchObject({ code: "stale_version" });
+ });
+});

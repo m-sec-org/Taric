@@ -18,11 +18,15 @@ export async function acquireEngagementSlot(sql: AuthoritySqlDriver, engagementI
 export async function assertWorkbenchActive(sql: AuthoritySqlDriver, engagement: Record<string, unknown>): Promise<void> {
   const metadata = engagement.eb_workbench as EngagementMetadata | undefined;
   if (metadata && (!metadata.currentScopeRevision || !metadata.currentPlanRevision || (await engagementSlot(sql)).activeEngagementId !== engagement.id)) throw new DomainError("conflict", "工作台项目未占用活动槽位");
+  if (metadata) await assertCurrentProductPlan(sql, String(engagement.id), metadata);
 }
 export async function productEngagement(store: AuthorityStore, sql: AuthoritySqlDriver, id: string): Promise<EngagementRecord> {
   const record = await store.get(id);
   if (!record || record.kind !== "engagement" || !record.eb_workbench) throw new DomainError("validation_error", "工作台项目不存在");
-  return { ...(record.eb_workbench as unknown as EngagementMetadata), engagementId: id, name: String(record.name), active: (await engagementSlot(sql)).activeEngagementId === id };
+  const metadata = record.eb_workbench as unknown as EngagementMetadata;
+  const control = await sql.get<{ launch_gate: string }>("SELECT launch_gate FROM eb_engagement_control WHERE engagement_id=?", id);
+  const active = (await engagementSlot(sql)).activeEngagementId === id;
+  return { ...metadata, status: active && metadata.status === "ready" && control?.launch_gate === "open" ? "running" : metadata.status, engagementId: id, name: String(record.name), active };
 }
 export async function updateEngagement(store: AuthorityStore, record: CanonicalRecord, metadata: EngagementMetadata, operation: string, actor: string): Promise<void> {
   await store.commit({ ...record, eb_workbench: metadata }, "L2", undefined, { operation, principal: actor, engagement_id: record.engagement_id }, true, Number(record.version));
@@ -82,6 +86,7 @@ export async function activateEngagement(store: AuthorityStore, sql: AuthoritySq
  const manifest = await store.get(projection.manifest_ref);
  const snapshot = await store.coverageSnapshotPage({ engagement_id: input.engagementId, manifest_ref: projection.manifest_ref, manifest_digest: String(manifest!.manifest_digest), scope_revision_ref: scope.id, policy_digest: String(scope.policy_digest), include_candidates: true, visibility_mode: "complete", page_size: 200 });
  if (!snapshot.manifest_binding_verified || snapshot.missing_items.length || !snapshot.cells.length || !snapshot.complete_domain) throw new DomainError("conflict", "覆盖投影缺少真实完整单元");
+ await assertCurrentProductPlan(sql, input.engagementId, product);
  await acquireEngagementSlot(sql, input.engagementId, input.expectedSlotRevision);
  const record = (await store.get(input.engagementId))!;
  const metadata = structuredClone(record.eb_workbench) as unknown as EngagementMetadata;
@@ -90,4 +95,19 @@ export async function activateEngagement(store: AuthorityStore, sql: AuthoritySq
  const result = await productEngagement(store, sql, input.engagementId);
  await sql.run("INSERT INTO eb_bootstrap_requests(request_id,operation,principal,request_hash,result) VALUES(?,?,?,?,?)", input.requestId, "eb.engagement.activate", actor, digest(input), JSON.stringify(result));
  return result;
+}
+
+export async function assertCurrentProductPlan(sql: AuthoritySqlDriver, engagementId: string, metadata: EngagementMetadata): Promise<void> {
+ const row = await sql.get<{ body: string }>("SELECT body FROM eb_test_plans WHERE engagement_id=? AND plan_revision=?", engagementId, metadata.currentPlanRevision);
+ if (!row) throw new DomainError("stale_version", "工作台当前计划不存在");
+ const plan = JSON.parse(row.body) as import("@taric/schemas").TestPlanRevision;
+ if (plan.scopeRevision !== metadata.currentScopeRevision || Date.parse(plan.budgets.deadlineAt) <= Date.parse(await sql.now())) throw new DomainError("stale_version", "当前计划范围或期限已失效");
+ for (const [assetId, version] of Object.entries(plan.assetVersions)) {
+  const asset = await sql.get<{ version: number }>("SELECT version FROM records WHERE id=? AND engagement_id=? AND kind='resource'", assetId, engagementId);
+  if (!asset || asset.version !== version) throw new DomainError("stale_version", "冻结计划的原生资产版本已变化");
+ }
+ for (const [testItemId, version] of Object.entries(plan.testItemVersions)) {
+  const item = await sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE test_item_id=? AND engagement_id=?", testItemId, engagementId);
+  if (!item || item.version !== version) throw new DomainError("stale_version", "冻结计划的测试项版本已变化");
+ }
 }

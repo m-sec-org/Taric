@@ -1,3 +1,4 @@
+import { assertWorkbenchActive } from "./ez-buddy/engagement.js";
 import { operationContract } from "@taric/schemas";
 import { processingRunBinding } from "./ez-buddy/processing-authorization.js";
 import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
@@ -3114,6 +3115,8 @@ export class AuthorityStore {
                 throw new ContractValidationError("validation_error", "WorkRun requires an initialized Engagement");
             if (engagement && ["completed", "archived"].includes(String(engagement.status)))
                 throw new ContractValidationError("conflict", "closed Engagements cannot claim WorkRuns");
+            await assertWorkbenchActive(this.sql, engagement);
+            if (engagement.eb_workbench && !(await this.sql.get("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND work_item_id=?", input.engagement_id, input.work_item_id))) throw new ContractValidationError("conflict", "工作台原生执行必须具有当前受控 Job 或 Assignment 绑定");
             const prior = (await this.sql.get("SELECT generation,status,lease_expires_at,engagement_id,work_item_id,body FROM work_runs WHERE run_id=?", runId)) as any;
             if (prior && prior.engagement_id !== input.engagement_id)
                 throw new ContractValidationError("authorization_error", "work run belongs to another engagement");
