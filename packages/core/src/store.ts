@@ -427,6 +427,13 @@ export class AuthorityStore {
         this.#filename = this.sql.filename;
     }
     /** 生命周期处理器复用既有可写校验、审计链及同一 SQL 提交。 */
+    async withEngagementBootstrapTransaction<T>(actor: string, operation: string, body: (sql: AuthoritySqlDriver) => Promise<T>): Promise<T> {
+        return this.transaction(async () => {
+            const output = await body(this.sql);
+            if (operationContract(operation)?.mutates_authority) await this.nextEvent(operation, { actor_id: actor, actor_role: "operator" });
+            return output;
+        });
+    }
     async withEzBuddyTransaction<T>(principal: EbPrincipal, operation: string, body: (tx: EbTransaction) => Promise<T>): Promise<T> {
         return this.transaction(async () => {
             const tx = await createEbTransaction(this.sql, principal, operation, this);
@@ -2075,7 +2082,7 @@ export class AuthorityStore {
             }
             if (!internal && !["engagement.close", "engagement.reopen"].includes(operation)) {
                 const engagement = await this.get(normalized.engagement_id);
-                if (engagement?.kind === "engagement" && engagement.status === "completed")
+                if (engagement?.kind === "engagement" && ["completed", "archived"].includes(String(engagement.status)))
                     throw new ContractValidationError("conflict", "completed Engagements are read-only until an audited reopen decision");
             }
             const now = (await this.sql.now());

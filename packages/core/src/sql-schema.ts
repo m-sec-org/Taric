@@ -1,7 +1,7 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/1";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/2";
 export const AUTHORITY_SQL_TABLES = `      CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, kind TEXT NOT NULL, trust_level TEXT NOT NULL, version INTEGER NOT NULL, display_id TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, subject_type TEXT NOT NULL, expected_version INTEGER NOT NULL, target_id TEXT, client_request_id TEXT, canonical_id TEXT, canonical_version INTEGER, status TEXT NOT NULL, content_hash TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -29,6 +29,8 @@ export const AUTHORITY_SQL_TABLES = `      CREATE TABLE IF NOT EXISTS metadata (
       CREATE TABLE IF NOT EXISTS artifact_idempotency (key TEXT PRIMARY KEY, operation TEXT NOT NULL, principal TEXT NOT NULL, engagement_id TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS artifact_publications (upload_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, content_ref TEXT NOT NULL, phase TEXT NOT NULL, body TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS execution_catalog (execution_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, work_run_id TEXT, attempt_id TEXT, sequence INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_active_engagement (singleton INTEGER PRIMARY KEY CHECK(singleton=1), active_engagement_id TEXT, revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_bootstrap_requests (request_id TEXT PRIMARY KEY, operation TEXT NOT NULL, principal TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_engagement_control (engagement_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, launch_gate TEXT NOT NULL CHECK(launch_gate IN ('open','closed')), execution_generation INTEGER NOT NULL, manager_epoch INTEGER NOT NULL, supervisor_incarnation TEXT NOT NULL, recovery_incarnation TEXT NOT NULL, owner_host TEXT NOT NULL, approved_build_digest TEXT NOT NULL, approval_version TEXT NOT NULL, reconciliation_receipt TEXT);
 CREATE TABLE IF NOT EXISTS eb_processing_authorizations (authorization_ref TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL, approved_by TEXT NOT NULL, source_hashes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_jobs (job_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, work_item_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, input_digest TEXT NOT NULL, input_body TEXT NOT NULL, active_run_ref TEXT, next_attempt_at TEXT, result_ref TEXT, budget_body TEXT NOT NULL, status TEXT NOT NULL);

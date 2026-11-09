@@ -1,3 +1,4 @@
+import { assertWorkbenchActive } from "./engagement.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { EZ_BUDDY_LIFECYCLE_VERSION } from "@taric/schemas";
 import type { EbPrincipal, EbAuthorityActivateRequest, EbAuthorityReadyRequest, EbAuthorityResult, JsonValue } from "@taric/schemas";
@@ -31,6 +32,7 @@ async function activeEngagement(tx: EbTransaction, engagementId: string): Promis
   const row = await tx.sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=? AND kind='engagement'", engagementId, engagementId);
   const engagement = row ? JSON.parse(row.body) as Record<string, unknown> : undefined;
   if (!engagement || engagement.status !== "active" || engagement.sealed === true) throw new DomainError("conflict", "项目未激活或已经封板");
+  await assertWorkbenchActive(tx.sql, engagement);
 }
 export async function activateAuthority(tx: EbTransaction, principal: EbPrincipal, request: EbAuthorityActivateRequest, config?: EzBuddyConfiguration): Promise<EbAuthorityResult> {
   const original = await retry(tx, principal, "eb.authority.activate", request);

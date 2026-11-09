@@ -5,10 +5,12 @@ import { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION } from "./registry.js";
 export { SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION, EZ_BUDDY_WORKBENCH_VERSION } from "./version.js";
 export * from "./registry.js";
 export * from "./types.js";
+export * from "./ez-buddy/engagement.js";
 
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
 export const contractNames = [
+  "ebEngagementMetadata", "ebEngagementRecord", "ebBootstrapPrincipal", "ebEngagementCreateRequest", "ebEngagementQueryRequest", "ebEngagementSlot", "ebEngagementQueryResult",
   "ebApplicationCommand", "ebSystemJobInput", "ebAssignmentStateProjection",
   "ebRuntimeIdentity", "ebPhysicalObservation", "ebPhysicalProof", "ebEffectRequest", "ebEffectClaimRequest", "ebEffectClaimResult", "ebEffectAckRequest", "ebEffectResult", "ebExecutionReconcileRequest", "ebExecutionReconcileResult", "ebRecoveryEntry", "ebSpoolProof", "ebRecoveryIngestRequest", "ebRecoveryIngestResult", "ebRecoveryCommitRequest", "ebRecoveryCommitResult",
   "ebChecklistResult", "ebEvidenceDeclaration", "ebReportHistoryWatermark", "ebReportContent", "ebReportAcceptRequest", "ebReportAcceptResult", "ebReportQueryRequest", "ebReviewFreezeRequest", "ebReviewFreezeResult", "ebReviewQueryRequest", "ebReviewQueryResult", "ebReviewSnapshot", "ebAssignmentQueryRequest", "ebAssignmentQueryResult",

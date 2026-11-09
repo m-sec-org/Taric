@@ -1636,3 +1636,5 @@ export type EbRecoveryIngestRequest = EbCurrentManager & { spoolProof: EbSpoolPr
 export type EbRecoveryIngestResult = { recoverySessionId: string; entryId: string; contentRef: string; byteHash: string; byteLength: number };
 export type EbRecoveryCommitRequest = EbCurrentManager & { spoolProof: EbSpoolProof; entries: { entryId: string; recoverySessionId: string; contentRef: string }[] };
 export type EbRecoveryCommitResult = { recoveryRef: string; disposition: "report_accepted" | "already_accepted" | "historical_material"; reportReceipt: JsonObject | null; unresolvedActionIds: string[] };
+
+export type { BootstrapPrincipal, EngagementRecord, EngagementMetadata, EngagementSlot, CreateEngagementInput } from "./ez-buddy/engagement.js";

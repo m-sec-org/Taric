@@ -26,6 +26,8 @@ export function isValidOperationName(operation: string): boolean {
 /** 稳定的 API 错误码；CLI/MCP/Pi 必须原样保留，不得改写为通用失败。 */
 export const apiErrorCodes = [
   "invalid_input",
+  "active_engagement_exists",
+  "engagement_not_quiescent",
   "unapproved_build",
   "invalid_receipt",
   "validation_error",
@@ -82,6 +84,8 @@ const COMMON_WRITE_ERRORS: ApiErrorCode[] = [
 
 /** 本期受支持的 Phase 1 操作目录。顺序即文档中的稳定顺序。 */
 const builtinOperationContracts: OperationContract[] = [
+  { operation: "eb.engagement.create", roles: ["operator"], request: "ebEngagementCreateRequest", response: "ebEngagementRecord", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: false, capability: "operator" },
+  { operation: "eb.engagement.query", roles: ["operator", "host"], request: "ebEngagementQueryRequest", response: "ebEngagementQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: false, capability: "read" },
   { operation: "eb.effect.request", roles: ["host"], request: "ebEffectRequest", response: "ebEffectResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.effect.claim", roles: ["host"], request: "ebEffectClaimRequest", response: "ebEffectClaimResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.effect.ack", roles: ["host"], request: "ebEffectAckRequest", response: "ebEffectResult", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt"], idempotent: true, mutates_authority: true, engagement_scoped: true },

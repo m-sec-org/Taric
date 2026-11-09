@@ -1,3 +1,5 @@
+import { createEngagement, productEngagement, engagementSlot } from "./ez-buddy/engagement.js";
+import type { CreateEngagementInput } from "@taric/schemas";
 import { recoveryBinding, prepareRecoveryIngest, completeRecoveryIngest, prepareRecoveryCommit, verifyRecoveryBytes, commitRecovery } from "./ez-buddy/recovery.js";
 import type { EbRecoveryIngestRequest, EbRecoveryCommitRequest } from "@taric/schemas";
 import { requestEffect, claimEffect, ackEffect, reconcileExecution } from "./ez-buddy/effects.js";
@@ -1849,6 +1851,10 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             const access = authorize(principal, operation, requestedEngagement);
             if (!access.ok)
                 return access;
+            if (operation === "eb.engagement.create" || operation === "eb.engagement.query") {
+                if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || operation === "eb.engagement.create" && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");
+                return safe(async () => ({ ok: true as const, data: await store.withEngagementBootstrapTransaction(principal.id, operation, async (sql) => operation === "eb.engagement.create" ? createEngagement(store, sql, principal.id, request as unknown as CreateEngagementInput) : requestedEngagement ? productEngagement(store, sql, requestedEngagement) : engagementSlot(sql)) }));
+            }
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
                 const checkLifecycleSession = async (tx: EbTransaction) => {
@@ -2083,6 +2089,7 @@ async function hostTransportAttribution(store: AuthorityStore, principal: Princi
     return { attempt_id: typeof run.attempt_ref === "string" ? run.attempt_ref : undefined, session_id: sessionId };
 }
 function capabilityForOperation(operation: string): PrincipalCapability | undefined {
+    if (operationContract(operation)?.capability) return operationContract(operation)!.capability as PrincipalCapability;
     if (operation === "eb.processing.authorize") return "operator";
     if (operation.startsWith("eb.")) return "work";
     if (operation === "admission.promote_l2")

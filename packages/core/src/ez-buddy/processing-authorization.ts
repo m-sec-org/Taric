@@ -1,3 +1,4 @@
+import { assertWorkbenchActive } from "./engagement.js";
 import type { EbPrincipal, JsonObject, EbProcessingAuthorizeRequest } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -14,6 +15,7 @@ export async function assertActiveEngagement(sql: AuthoritySqlDriver, engagement
   const row = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=? AND kind='engagement'", engagementId, engagementId);
   const engagement = row ? JSON.parse(row.body) : undefined;
   if (!engagement || engagement.status !== "active" || engagement.sealed) throw new DomainError("conflict", "项目已关闭或未激活");
+  await assertWorkbenchActive(sql, engagement);
 }
 export async function requireControl(sql: AuthoritySqlDriver, engagementId: string, hostId?: string, targetExecution = false): Promise<EbControlRow> {
   await assertActiveEngagement(sql, engagementId);

@@ -4,6 +4,304 @@
   "title": "Taric Core Contracts v1",
   "description": "Phase 1 单机首发领域合同。所有合同都是严格的：缺失字段、额外字段、格式错误和非法枚举一律拒绝。",
   "$defs": {
+    "ebEngagementMetadata": {
+      "type": "object",
+      "properties": {
+        "clientProjectId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "ready",
+            "running",
+            "paused",
+            "sealing",
+            "published",
+            "closed",
+            "archived"
+          ]
+        },
+        "testWindow": {
+          "type": "object",
+          "properties": {
+            "startsAt": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "endsAt": {
+              "$ref": "#/$defs/timestamp"
+            }
+          },
+          "required": [
+            "startsAt",
+            "endsAt"
+          ],
+          "additionalProperties": false
+        },
+        "currentScopeRevision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currentPlanRevision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authorizationMaterialRefs": {
+          "$ref": "#/$defs/stringList"
+        },
+        "roeRefs": {
+          "$ref": "#/$defs/stringList"
+        },
+        "authorizationStatus": {
+          "enum": [
+            "unknown",
+            "recorded",
+            "confirmed",
+            "expired"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "clientProjectId",
+        "status",
+        "testWindow",
+        "currentScopeRevision",
+        "currentPlanRevision",
+        "authorizationMaterialRefs",
+        "roeRefs",
+        "authorizationStatus",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "ebEngagementRecord": {
+      "type": "object",
+      "properties": {
+        "clientProjectId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "ready",
+            "running",
+            "paused",
+            "sealing",
+            "published",
+            "closed",
+            "archived"
+          ]
+        },
+        "testWindow": {
+          "type": "object",
+          "properties": {
+            "startsAt": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "endsAt": {
+              "$ref": "#/$defs/timestamp"
+            }
+          },
+          "required": [
+            "startsAt",
+            "endsAt"
+          ],
+          "additionalProperties": false
+        },
+        "currentScopeRevision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currentPlanRevision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authorizationMaterialRefs": {
+          "$ref": "#/$defs/stringList"
+        },
+        "roeRefs": {
+          "$ref": "#/$defs/stringList"
+        },
+        "authorizationStatus": {
+          "enum": [
+            "unknown",
+            "recorded",
+            "confirmed",
+            "expired"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "name": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "clientProjectId",
+        "status",
+        "testWindow",
+        "currentScopeRevision",
+        "currentPlanRevision",
+        "authorizationMaterialRefs",
+        "roeRefs",
+        "authorizationStatus",
+        "revision",
+        "engagementId",
+        "name",
+        "active"
+      ],
+      "additionalProperties": false
+    },
+    "ebBootstrapPrincipal": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "const": "operator"
+        },
+        "id": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "role",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "ebEngagementCreateRequest": {
+      "type": "object",
+      "properties": {
+        "clientProjectId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "testWindow": {
+          "type": "object",
+          "properties": {
+            "startsAt": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "endsAt": {
+              "$ref": "#/$defs/timestamp"
+            }
+          },
+          "required": [
+            "startsAt",
+            "endsAt"
+          ],
+          "additionalProperties": false
+        },
+        "authorizationMaterialRefs": {
+          "$ref": "#/$defs/stringList"
+        },
+        "roeRefs": {
+          "$ref": "#/$defs/stringList"
+        },
+        "name": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "clientProjectId",
+        "testWindow",
+        "authorizationMaterialRefs",
+        "roeRefs",
+        "name",
+        "requestId",
+        "expectedRevision"
+      ],
+      "additionalProperties": false
+    },
+    "ebEngagementQueryRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuid"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "ebEngagementSlot": {
+      "type": "object",
+      "properties": {
+        "activeEngagementId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slotRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "activeEngagementId",
+        "slotRevision"
+      ],
+      "additionalProperties": false
+    },
+    "ebEngagementQueryResult": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ebEngagementRecord"
+        },
+        {
+          "$ref": "#/$defs/ebEngagementSlot"
+        }
+      ]
+    },
     "ebSystemJobKind": {
       "enum": [
         "manager.recover",
@@ -2356,7 +2654,7 @@
           "properties": {
             "allowed_targets": {
               "type": "array",
-              "minItems": 1,
+              "minItems": 0,
               "items": {
                 "$ref": "#/$defs/nonEmptyString"
               }
@@ -2384,13 +2682,31 @@
               "minimum": 1
             },
             "revision_state": {
-              "enum": ["approved", "invalidated"]
+              "enum": [
+                "approved",
+                "invalidated"
+              ]
             },
             "invalidation_ref": {
               "$ref": "#/$defs/uuid"
             },
             "policy_digest": {
               "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "current_revision_ref"
+            ]
+          },
+          "then": {
+            "properties": {
+              "allowed_targets": {
+                "type": "array",
+                "minItems": 1
+              }
             }
           }
         }
@@ -2550,6 +2866,9 @@
             },
             "action_mode": {
               "$ref": "#/$defs/actionMode"
+            },
+            "eb_workbench": {
+              "$ref": "#/$defs/ebEngagementMetadata"
             }
           }
         }
