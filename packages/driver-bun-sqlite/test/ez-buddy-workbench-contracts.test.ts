@@ -56,3 +56,17 @@ test("真实 SQLite 拒绝旧存储版本而不会升级伪装为新工作台", 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("扩展注册表声明并真实返回未批准构建拒绝", async () => {
+  const contract = operationContract("eb.job.claim")!;
+  expect(contract.errors).toContain("unapproved_build");
+  await withEbAuthority(async (f) => {
+    const version = contract.extension_contract_version;
+    try {
+      delete contract.extension_contract_version;
+      await expect(f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: "019a0000-0000-7000-8000-000000000002" })).rejects.toMatchObject({ code: "unapproved_build" });
+    } finally {
+      contract.extension_contract_version = version;
+    }
+  });
+});

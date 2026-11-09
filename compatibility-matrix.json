@@ -114,7 +114,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_receipt"
+        "invalid_receipt",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -135,7 +136,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_receipt"
+        "invalid_receipt",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -156,7 +158,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_receipt"
+        "invalid_receipt",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -177,7 +180,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_receipt"
+        "invalid_receipt",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -198,7 +202,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_receipt"
+        "invalid_receipt",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -219,7 +224,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_receipt"
+        "invalid_receipt",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -240,7 +246,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -262,7 +269,8 @@
         "internal_error",
         "idempotency_conflict",
         "invalid_input",
-        "unavailable_host"
+        "unavailable_host",
+        "unapproved_build"
       ],
       "idempotent": false,
       "mutates_authority": false,
@@ -283,7 +291,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -304,7 +313,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": false,
       "mutates_authority": false,
@@ -325,7 +335,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -343,7 +354,8 @@
         "authorization_error",
         "invalid_cursor",
         "minimum_budget_required",
-        "internal_error"
+        "internal_error",
+        "unapproved_build"
       ],
       "idempotent": false,
       "mutates_authority": false,
@@ -364,7 +376,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": false,
       "mutates_authority": false,
@@ -385,7 +398,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -406,7 +420,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -427,7 +442,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": false,
       "mutates_authority": true,
@@ -448,7 +464,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -469,7 +486,8 @@
         "unsupported_schema_version",
         "internal_error",
         "idempotency_conflict",
-        "invalid_input"
+        "invalid_input",
+        "unapproved_build"
       ],
       "idempotent": false,
       "mutates_authority": false,
@@ -532,7 +550,8 @@
         "conflict",
         "unsupported_schema_version",
         "internal_error",
-        "idempotency_conflict"
+        "idempotency_conflict",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -551,7 +570,8 @@
         "invalid_cursor",
         "minimum_budget_required",
         "internal_error",
-        "conflict"
+        "conflict",
+        "unapproved_build"
       ],
       "idempotent": false,
       "mutates_authority": false,
@@ -571,7 +591,8 @@
         "conflict",
         "unsupported_schema_version",
         "internal_error",
-        "idempotency_conflict"
+        "idempotency_conflict",
+        "unapproved_build"
       ],
       "idempotent": true,
       "mutates_authority": true,
@@ -589,7 +610,8 @@
         "authorization_error",
         "invalid_cursor",
         "minimum_budget_required",
-        "internal_error"
+        "internal_error",
+        "unapproved_build"
       ],
       "idempotent": false,
       "mutates_authority": false,

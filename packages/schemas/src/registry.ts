@@ -178,7 +178,7 @@ const builtinOperationContracts: OperationContract[] = [
 ];
 
 export const operationContracts: OperationContract[] = builtinOperationContracts.map((contract) =>
-  contract.operation.startsWith("eb.") ? { ...contract, extension_contract_version: EZ_BUDDY_WORKBENCH_VERSION } : contract,
+  contract.operation.startsWith("eb.") ? { ...contract, errors: [...new Set<ApiErrorCode>([...contract.errors, "unapproved_build"])], extension_contract_version: EZ_BUDDY_WORKBENCH_VERSION } : contract,
 );
 
 /** 本期不交付、必须返回 unsupported_capability 的能力。 */
