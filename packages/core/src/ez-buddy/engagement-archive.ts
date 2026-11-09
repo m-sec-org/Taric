@@ -1,5 +1,6 @@
+import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type { ArchiveEngagementInput, EbPrincipal, EngagementMetadata, JsonValue } from "@taric/schemas";
+import type { ArchiveEngagementInput, ArchiveBusinessInput, EngagementRecord, EbPrincipal, EngagementMetadata, JsonValue } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { canonicalJson, digest } from "./digest.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
@@ -8,17 +9,14 @@ import { transactionStore } from "./transaction.js";
 import { engagementSlot, productEngagement, updateEngagement } from "./engagement.js";
 
 export async function archiveEngagement(tx: EbTransaction, actor: EbPrincipal, input: ArchiveEngagementInput, config?: EzBuddyConfiguration) {
- const previous = await tx.sql.get<{ operation: string; principal: string; request_hash: string; result: string }>("SELECT * FROM eb_authority_requests WHERE engagement_id=? AND request_id=?", actor.engagementId, input.requestId);
- if (previous) {
-  if (previous.operation !== "eb.engagement.archive" || previous.principal !== actor.id || previous.request_hash !== digest(input)) throw new DomainError("idempotency_conflict", "归档请求号已经绑定其他内容");
-  return JSON.parse(previous.result);
- }
+ const { archiveReceipt: _receipt, ...request } = input;
+ const original = await queryArchiveReceipt(tx.sql, actor.id, request);
+ if (original.engagement) return original.engagement;
  const store = transactionStore(tx), product = await productEngagement(store, tx.sql, actor.engagementId);
  const control = await tx.sql.get<EbControlRow>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", actor.engagementId);
  if (product.revision !== input.expectedRevision || !control || control.manager_epoch !== input.managerEpoch) throw new DomainError("stale_version", "归档项目修订或监管代际已过期");
  if (!product.active || product.status === "archived") throw new DomainError("conflict", "只有当前活动项目可以归档");
  const { signature, ...receipt } = input.archiveReceipt;
- const { archiveReceipt: _receipt, ...request } = input;
  const observed = Date.parse(receipt.observedAt), now = Date.parse(await tx.sql.now());
  if (!receipt.physicalComplete || !receipt.spoolComplete || receipt.unresolvedIds.length || receipt.pendingDeliveryIds.length) throw new DomainError("engagement_not_quiescent", "物理资源或持久 spool 仍有未决项");
  if (!config || !Number.isFinite(observed) || observed > now || now-observed > 30000 || receipt.supervisorIncarnation !== control.supervisor_incarnation) throw new DomainError("invalid_receipt", "归档证明来源不符或已经过期");
@@ -49,6 +47,15 @@ export async function archiveEngagement(tx: EbTransaction, actor: EbPrincipal, i
  if (changed.changes !== 1) throw new DomainError("stale_version", "活动槽位在归档时变化");
  await tx.sql.run("INSERT INTO eb_archive_receipts(receipt_id,engagement_id,body) VALUES(?,?,?)", receipt.receiptId, actor.engagementId, JSON.stringify(input));
  const output = await productEngagement(store, tx.sql, actor.engagementId);
- await tx.sql.run("INSERT INTO eb_authority_requests(engagement_id,request_id,operation,principal,request_hash,result) VALUES(?,?,?,?,?,?)", actor.engagementId, input.requestId, "eb.engagement.archive", actor.id, digest(input), JSON.stringify(output));
+ await tx.sql.run("INSERT INTO eb_authority_requests(engagement_id,request_id,operation,principal,request_hash,result) VALUES(?,?,?,?,?,?)", actor.engagementId, input.requestId, "eb.engagement.archive", actor.id, digest(request), JSON.stringify(output));
  return output;
+}
+
+/** 只读取已经提交的业务回执；首次归档的物理证明仍由写入口独立验证。 */
+export async function queryArchiveReceipt(sql: AuthoritySqlDriver, actorId: string, request: ArchiveBusinessInput): Promise<{ engagement: EngagementRecord | null }> {
+ const previous = await sql.get<{ principal: string; request_hash: string; result: string }>("SELECT principal,request_hash,result FROM eb_authority_requests WHERE operation='eb.engagement.archive' AND request_id=?", request.requestId);
+ if (!previous) return { engagement: null };
+ if (previous.principal !== actorId) throw new DomainError("authorization_error", "归档回执不属于当前操作员");
+ if (previous.request_hash !== digest(request)) throw new DomainError("idempotency_conflict", "归档请求号已经绑定其他业务内容");
+ return { engagement: JSON.parse(previous.result) as EngagementRecord };
 }

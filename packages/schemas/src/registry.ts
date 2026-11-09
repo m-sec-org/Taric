@@ -84,6 +84,7 @@ const COMMON_WRITE_ERRORS: ApiErrorCode[] = [
 
 /** 本期受支持的 Phase 1 操作目录。顺序即文档中的稳定顺序。 */
 const builtinOperationContracts: OperationContract[] = [
+  { operation: "eb.engagement.archive-query", roles: ["operator"], request: "ebEngagementArchiveQueryRequest", response: "ebEngagementArchiveQueryResult", errors: [...COMMON_READ_ERRORS, "idempotency_conflict"], idempotent: false, mutates_authority: false, engagement_scoped: false, capability: "operator" },
   { operation: "eb.engagement.archive", roles: ["operator"], request: "ebEngagementArchiveRequest", response: "ebEngagementRecord", errors: [...COMMON_WRITE_ERRORS, "invalid_receipt", "engagement_not_quiescent"], idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "operator" },
   { operation: "eb.asset.put", roles: ["operator"], request: "ebAssetPutRequest", response: "ebAssetPutResult", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "operator" },
   { operation: "eb.asset.query", roles: ["operator", "host"], request: "ebAssetQueryRequest", response: "ebAssetQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true, capability: "read" },

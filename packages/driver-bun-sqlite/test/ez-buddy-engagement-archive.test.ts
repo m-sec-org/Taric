@@ -46,3 +46,31 @@ test("归档审计失败回滚槽位、epoch和证明消费", async () => {
   expect((await p.call("eb.engagement.archive", p.request)).active).toBe(false);
  });
 });
+test("归档业务重试不绑定新盘点证明且冷重开可按原身份找回回执", async () => {
+ await withEbAuthority(async f => {
+  const p = await archiveFixture(f);
+  const archived = await p.call("eb.engagement.archive", p.request);
+  const { archiveReceipt, ...business } = p.request;
+  const retry = { ...p.request, archiveReceipt: { ...archiveReceipt, receiptId: uuidv7(), observedAt: new Date(Date.now()+1).toISOString() } };
+  expect(await p.call("eb.engagement.archive", retry)).toEqual(archived);
+  await f.closeAndReopen();
+  expect(await f.dispatch("eb.engagement.archive-query", f.operator, business)).toEqual({ engagement: archived });
+  for (const patch of [{ reason: "另一个归档理由" }, { expectedRevision: business.expectedRevision+1 }, { engagementId: f.engagementId }]) await expect(f.dispatch("eb.engagement.archive-query", f.operator, { ...business, ...patch })).rejects.toMatchObject({ code: "idempotency_conflict" });
+  const { createPrincipal } = await import("../../core/dist/index.js");
+  await expect(f.dispatch("eb.engagement.archive-query", createPrincipal("operator", "其他操作员"), business)).rejects.toMatchObject({ code: "authorization_error" });
+ });
+});
+test("未提交归档拒绝过期篡改和ready域证明且允许相同业务请求重新盘点", async () => {
+ await withEbAuthority(async f => {
+  const p = await archiveFixture(f);
+  const { archiveReceipt, ...request } = p.request;
+  expect(await f.dispatch("eb.engagement.archive-query", f.operator, request)).toEqual({ engagement: null });
+  for (const bad of [
+    { ...archiveReceipt, observedAt: new Date(Date.now()-60000).toISOString() },
+    { ...archiveReceipt, signature: "0".repeat(64) },
+    { ...archiveReceipt, signature: createHmac("sha256", f.configuration.reconciliationKey).update(canonical({ protocol: "ez-buddy-lifecycle/1", operation: "eb.authority.ready", request, receipt: archiveReceipt })).digest("hex") },
+  ]) await expect(p.call("eb.engagement.archive", { ...request, archiveReceipt: bad })).rejects.toMatchObject({ code: "invalid_receipt" });
+  expect((await p.query()).active).toBe(true);
+  expect((await p.call("eb.engagement.archive", p.request)).status).toBe("archived");
+ });
+});

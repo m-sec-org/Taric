@@ -17,8 +17,7 @@ export async function acquireEngagementSlot(sql: AuthoritySqlDriver, engagementI
 }
 export async function assertWorkbenchActive(sql: AuthoritySqlDriver, engagement: Record<string, unknown>): Promise<void> {
   const metadata = engagement.eb_workbench as EngagementMetadata | undefined;
-  if (metadata && (!metadata.currentScopeRevision || !metadata.currentPlanRevision || (await engagementSlot(sql)).activeEngagementId !== engagement.id)) throw new DomainError("conflict", "工作台项目未占用活动槽位");
-  if (metadata) await assertCurrentProductPlan(sql, String(engagement.id), metadata);
+  if (metadata && (await engagementSlot(sql)).activeEngagementId !== engagement.id) throw new DomainError("conflict", "工作台项目未占用活动槽位");
 }
 export async function productEngagement(store: AuthorityStore, sql: AuthoritySqlDriver, id: string): Promise<EngagementRecord> {
   const record = await store.get(id);

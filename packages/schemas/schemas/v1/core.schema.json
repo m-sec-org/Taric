@@ -4,6 +4,55 @@
   "title": "Taric Core Contracts v1",
   "description": "Phase 1 单机首发领域合同。所有合同都是严格的：缺失字段、额外字段、格式错误和非法枚举一律拒绝。",
   "$defs": {
+    "ebEngagementArchiveQueryRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "managerEpoch",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "ebEngagementArchiveQueryResult": {
+      "type": "object",
+      "properties": {
+        "engagement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ebEngagementRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "engagement"
+      ],
+      "additionalProperties": false
+    },
     "ebAssetInput": {
       "type": "object",
       "properties": {

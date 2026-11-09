@@ -24,3 +24,5 @@ export type CoverageCellBinding = { cellId: string; assetId: string; testItemId:
 export type ProjectCoverageInput = { engagementId: string; requestId: string; expectedRevision: number; scopeRevision: string; planRevision: string };
 export type ArchiveReceipt = { receiptId: string; supervisorIncarnation: string; observedAt: string; physicalInventoryDigest: string; spoolInventoryDigest: string; physicalComplete: boolean; spoolComplete: boolean; unresolvedIds: string[]; pendingDeliveryIds: string[]; signature: string };
 export type ArchiveEngagementInput = { engagementId: string; requestId: string; expectedRevision: number; managerEpoch: number; reason: string; archiveReceipt: ArchiveReceipt };
+
+export type ArchiveBusinessInput = Omit<ArchiveEngagementInput, "archiveReceipt">;

@@ -2,11 +2,12 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:5a02a02a86707419ea402f3f704f715bdc94c30cc5311f9f30c4ca1a4f58bd40",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/2",
+      "implementation_digest": "sha256:560d0b058fe97fd90134aa3fbc721a6b3536336bc6a6e44fbf6daf8efced72fd",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/3",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
+        "eb.engagement.archive-query",
         "eb.engagement.archive",
         "eb.asset.put",
         "eb.asset.query",
@@ -55,10 +56,12 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/2",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/2",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/2",
+      "version": "ez-buddy-workbench/3",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/3",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/3",
       "contracts": [
+        "ebEngagementArchiveQueryRequest",
+        "ebEngagementArchiveQueryResult",
         "ebScopePolicyProjection",
         "ebEngagementArchiveRequest",
         "ebAssetInput",
@@ -101,6 +104,7 @@
         "ebEngagementQueryResult"
       ],
       "operations": [
+        "eb.engagement.archive-query",
         "eb.engagement.archive",
         "eb.asset.put",
         "eb.asset.query",
@@ -120,7 +124,8 @@
         "packages/driver-bun-sqlite/test/ez-buddy-workbench-contracts.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-engagement-bootstrap.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-engagement-coverage.test.ts",
-        "packages/driver-bun-sqlite/test/ez-buddy-engagement-archive.test.ts"
+        "packages/driver-bun-sqlite/test/ez-buddy-engagement-archive.test.ts",
+        "packages/driver-bun-sqlite/test/ez-buddy-engagement-lifecycle.test.ts"
       ],
       "certification_scope": "真实 Bun SQLite 验证工作台项目槽位、原生资源、真实范围正文、不可变计划和原生覆盖单元；宿主认证另行执行"
     }
@@ -129,7 +134,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/2",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/3",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -168,6 +173,27 @@
     }
   ],
   "operations": [
+    {
+      "operation": "eb.engagement.archive-query",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebEngagementArchiveQueryRequest",
+      "response_schema": "ebEngagementArchiveQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": false,
+      "capability": "operator"
+    },
     {
       "operation": "eb.engagement.archive",
       "roles": [

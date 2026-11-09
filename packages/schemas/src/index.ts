@@ -10,6 +10,7 @@ export * from "./ez-buddy/engagement.js";
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
 export const contractNames = [
+  "ebEngagementArchiveQueryRequest", "ebEngagementArchiveQueryResult",
   "ebScopePolicyProjection",
   "ebArchiveReceipt", "ebEngagementArchiveRequest",
   "ebSystemJobKind", "ebFinalizationPhase", "ebJsonValue", "ebJsonObject", "ebAssetInput", "ebAsset", "ebTestItemInput", "ebTestItem", "ebTransportPolicy", "ebScopeInput", "ebScopeRevision", "ebPlanInput", "ebTestPlanRevision", "ebCoverageCellBinding", "ebAssetPutRequest", "ebAssetPutResult", "ebAssetQueryRequest", "ebAssetQueryResult", "ebTestItemPutRequest", "ebTestItemPutResult", "ebTestItemQueryRequest", "ebTestItemQueryResult", "ebScopeCommitRequest", "ebScopeCommitResult", "ebScopeQueryRequest", "ebScopeQueryResult", "ebPlanCommitRequest", "ebPlanCommitResult", "ebPlanQueryRequest", "ebPlanQueryResult", "ebCoverageProjectRequest", "ebCoverageProjectResult", "ebCoverageQueryRequest", "ebCoverageQueryResult", "ebEngagementActivateRequest",
