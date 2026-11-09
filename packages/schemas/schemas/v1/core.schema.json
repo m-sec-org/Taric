@@ -931,6 +931,9 @@
       "properties": {
         "engagementId": {
           "$ref": "#/$defs/uuid"
+        },
+        "planRevision": {
+          "$ref": "#/$defs/uuid"
         }
       },
       "required": [

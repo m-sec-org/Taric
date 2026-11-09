@@ -59,7 +59,17 @@ export async function putAssets(tx: EbTransaction, actor: EbPrincipal, input: { 
   return { assets: (await queryAssets(tx, actor.engagementId)).filter(a => ids.includes(a.assetId)) };
  });
 }
-export async function queryTestItems(tx: EbTransaction, engagementId: string): Promise<TestItem[]> {
+export async function queryTestItems(tx: EbTransaction, engagementId: string, planRevision?: string): Promise<TestItem[]> {
+ if (planRevision) {
+  const plan = await queryPlan(tx, engagementId, planRevision);
+  const items: TestItem[] = [];
+  for (const testItemId of plan.testItemIds) {
+   const historical = await tx.sql.get<{ body: string }>("SELECT body FROM eb_test_item_versions WHERE engagement_id=? AND test_item_id=? AND version=?", engagementId, testItemId, plan.testItemVersions[testItemId]);
+   if (!historical) throw new DomainError("conflict", "冻结计划对应的测试项历史正文不存在");
+   items.push(JSON.parse(historical.body) as TestItem);
+  }
+  return items;
+ }
  return (await tx.sql.all<{ body: string }>("SELECT body FROM eb_test_items WHERE engagement_id=? ORDER BY test_item_id", engagementId)).map(row => JSON.parse(row.body) as TestItem);
 }
 export async function putTestItems(tx: EbTransaction, actor: EbPrincipal, input: { requestId: string; expectedRevision: number; testItems: (Omit<TestItem, "testItemId"> & { testItemId?: string })[] }) {
@@ -72,6 +82,7 @@ export async function putTestItems(tx: EbTransaction, actor: EbPrincipal, input:
     if (item.testItemId && !old) throw new DomainError("validation_error", "测试项不存在");
     const saved = { ...item, testItemId: item.testItemId ?? uuidv7() };
     await tx.sql.run("INSERT INTO eb_test_items(test_item_id,engagement_id,version,body) VALUES(?,?,?,?) ON CONFLICT(test_item_id) DO UPDATE SET version=excluded.version,body=excluded.body", saved.testItemId, actor.engagementId, (old?.version ?? 0)+1, JSON.stringify(saved));
+    await tx.sql.run("INSERT INTO eb_test_item_versions(engagement_id,test_item_id,version,body) VALUES(?,?,?,?)", actor.engagementId, saved.testItemId, (old?.version ?? 0)+1, JSON.stringify(saved));
     result.push(saved);
   }
   metadata.currentPlanRevision = null;

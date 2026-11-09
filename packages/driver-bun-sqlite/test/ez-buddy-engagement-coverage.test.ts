@@ -104,3 +104,14 @@ test("原生资产版本变化后冻结计划不能继续投影或激活", async
   await expect(p.call("eb.coverage.project", { requestId: uuidv7(), expectedRevision: p.plan.revision, scopeRevision: p.scope.scope.scopeRevision, planRevision: p.plan.plan.planRevision })).rejects.toMatchObject({ code: "stale_version" });
  });
 });
+test("冷重开后旧计划仍读取旧测试项正文且不能再用于新派发", async () => {
+ await withEbAuthority(async f => {
+  const p = await prepareWorkbench(f), original = p.items.testItems[0];
+  const changed = await p.call("eb.test-item.put", { requestId: uuidv7(), expectedRevision: p.plan.revision, testItems: [{ ...original, acceptanceCriteria: ["第二版验收要求"] }] });
+  await f.closeAndReopen();
+  const frozen = await p.call("eb.test-item.query", { planRevision: p.plan.plan.planRevision });
+  expect(frozen.testItems).toEqual([original]);
+  expect((await p.call("eb.test-item.query", {})).testItems[0].acceptanceCriteria).toEqual(["第二版验收要求"]);
+  await expect(p.call("eb.coverage.project", { requestId: uuidv7(), expectedRevision: changed.revision, scopeRevision: p.scope.scope.scopeRevision, planRevision: p.plan.plan.planRevision })).rejects.toMatchObject({ code: "stale_version" });
+ });
+});

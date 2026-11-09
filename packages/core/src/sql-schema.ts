@@ -30,6 +30,7 @@ export const AUTHORITY_SQL_TABLES = `      CREATE TABLE IF NOT EXISTS metadata (
       CREATE TABLE IF NOT EXISTS artifact_publications (upload_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, content_ref TEXT NOT NULL, phase TEXT NOT NULL, body TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS execution_catalog (execution_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, work_run_id TEXT, attempt_id TEXT, sequence INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_archive_receipts (receipt_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_test_item_versions (engagement_id TEXT NOT NULL, test_item_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(engagement_id,test_item_id,version));
 CREATE TABLE IF NOT EXISTS eb_test_items (test_item_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_scope_revisions (scope_revision TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_test_plans (plan_revision TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL);

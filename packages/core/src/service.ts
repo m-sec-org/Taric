@@ -1934,7 +1934,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.asset.put") return putAssets(tx, actor, request as unknown as Parameters<typeof putAssets>[2]);
                         if (operation === "eb.asset.query") return { assets: await queryAssets(tx, actor.engagementId) };
                         if (operation === "eb.test-item.put") return putTestItems(tx, actor, request as unknown as Parameters<typeof putTestItems>[2]);
-                        if (operation === "eb.test-item.query") return { testItems: await queryTestItems(tx, actor.engagementId) };
+                        if (operation === "eb.test-item.query") return { testItems: await queryTestItems(tx, actor.engagementId, request.planRevision as string | undefined) };
                         if (operation === "eb.scope.commit") return commitScope(tx, actor, request as unknown as Parameters<typeof commitScope>[2], artifactStore);
                         if (operation === "eb.scope.query") return { scope: await queryScope(tx, actor.engagementId, request.scopeRevision as string | undefined), projection: await queryScopeProjection(tx, actor.engagementId, request.scopeRevision as string | undefined) };
                         if (operation === "eb.plan.commit") return commitPlan(tx, actor, request as unknown as Parameters<typeof commitPlan>[2]);
