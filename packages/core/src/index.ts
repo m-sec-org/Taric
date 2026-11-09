@@ -38,3 +38,6 @@ export { digest } from "./ez-buddy/digest.js";
 export type { EzBuddyConfiguration } from "./ez-buddy/types.js";
 export { verifyEzBuddyActivationConformance } from "./runtime-conformance.js";
 export { EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_SCENARIO } from "./storage-contract.js";
+
+export { buildScopeArtifact, nativeScopePolicy, DEFAULT_TRANSPORT_POLICY } from "./ez-buddy/engagement-scope.js";
+export { coverageStatus } from "./ez-buddy/engagement-coverage.js";

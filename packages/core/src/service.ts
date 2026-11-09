@@ -1,4 +1,7 @@
-import { createEngagement, productEngagement, engagementSlot } from "./ez-buddy/engagement.js";
+import { archiveEngagement } from "./ez-buddy/engagement-archive.js";
+import { putAssets, queryAssets, putTestItems, queryTestItems, commitScope, queryScope, commitPlan, queryPlan, queryScopeProjection } from "./ez-buddy/engagement-scope.js";
+import { projectCoverage, queryCoverage } from "./ez-buddy/engagement-coverage.js";
+import { createEngagement, productEngagement, engagementSlot, activateEngagement } from "./ez-buddy/engagement.js";
 import type { CreateEngagementInput } from "@taric/schemas";
 import { recoveryBinding, prepareRecoveryIngest, completeRecoveryIngest, prepareRecoveryCommit, verifyRecoveryBytes, commitRecovery } from "./ez-buddy/recovery.js";
 import type { EbRecoveryIngestRequest, EbRecoveryCommitRequest } from "@taric/schemas";
@@ -1851,9 +1854,13 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             const access = authorize(principal, operation, requestedEngagement);
             if (!access.ok)
                 return access;
-            if (operation === "eb.engagement.create" || operation === "eb.engagement.query") {
-                if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || operation === "eb.engagement.create" && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");
-                return safe(async () => ({ ok: true as const, data: await store.withEngagementBootstrapTransaction(principal.id, operation, async (sql) => operation === "eb.engagement.create" ? createEngagement(store, sql, principal.id, request as unknown as CreateEngagementInput) : requestedEngagement ? productEngagement(store, sql, requestedEngagement) : engagementSlot(sql)) }));
+            if (requestedEngagement && operationContract(operation)?.mutates_authority && operation !== "eb.engagement.archive") {
+                const engagement = await store.get(requestedEngagement);
+                if (engagement?.status === "archived") return error("conflict", "归档项目只读，旧会话不能继续写入");
+            }
+            if (operation === "eb.engagement.create" || operation === "eb.engagement.query" || operation === "eb.engagement.activate") {
+                if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || ["eb.engagement.create", "eb.engagement.activate"].includes(operation) && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");
+                return safe(async () => ({ ok: true as const, data: await store.withEngagementBootstrapTransaction(principal.id, operation, async (sql) => operation === "eb.engagement.create" ? createEngagement(store, sql, principal.id, request as unknown as CreateEngagementInput) : operation === "eb.engagement.activate" ? activateEngagement(store, sql, principal.id, request as unknown as Parameters<typeof activateEngagement>[3]) : requestedEngagement ? productEngagement(store, sql, requestedEngagement) : engagementSlot(sql)) }));
             }
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
@@ -1923,6 +1930,17 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     }
                     return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => {
                         await checkLifecycleSession(tx);
+                        if (operation === "eb.engagement.archive") return archiveEngagement(tx, actor, request as unknown as Parameters<typeof archiveEngagement>[2], ezBuddy);
+                        if (operation === "eb.asset.put") return putAssets(tx, actor, request as unknown as Parameters<typeof putAssets>[2]);
+                        if (operation === "eb.asset.query") return { assets: await queryAssets(tx, actor.engagementId) };
+                        if (operation === "eb.test-item.put") return putTestItems(tx, actor, request as unknown as Parameters<typeof putTestItems>[2]);
+                        if (operation === "eb.test-item.query") return { testItems: await queryTestItems(tx, actor.engagementId) };
+                        if (operation === "eb.scope.commit") return commitScope(tx, actor, request as unknown as Parameters<typeof commitScope>[2], artifactStore);
+                        if (operation === "eb.scope.query") return { scope: await queryScope(tx, actor.engagementId, request.scopeRevision as string | undefined), projection: await queryScopeProjection(tx, actor.engagementId, request.scopeRevision as string | undefined) };
+                        if (operation === "eb.plan.commit") return commitPlan(tx, actor, request as unknown as Parameters<typeof commitPlan>[2]);
+                        if (operation === "eb.plan.query") return { plan: await queryPlan(tx, actor.engagementId, request.planRevision as string | undefined) };
+                        if (operation === "eb.coverage.project") return projectCoverage(tx, actor, request as unknown as Parameters<typeof projectCoverage>[2]);
+                        if (operation === "eb.coverage.query") return queryCoverage(tx, actor.engagementId, String(request.scopeRevision), String(request.planRevision));
                         if (operation === "eb.effect.request") return requestEffect(tx, actor, request as unknown as EbEffectRequest, ezBuddy);
                         if (operation === "eb.effect.claim") return claimEffect(tx, actor, request as unknown as EbEffectClaimRequest);
                         if (operation === "eb.effect.ack") return ackEffect(tx, actor, request as unknown as EbEffectAckRequest, ezBuddy);

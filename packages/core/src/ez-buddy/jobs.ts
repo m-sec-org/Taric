@@ -50,6 +50,12 @@ function dimension(value: JsonObject): string {
   return coverageDimensions(value as unknown as CoverageCell);
 }
 export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: string, scopeRevision: string, taskManifest: EbTaskManifest, deadlineAt: string): Promise<JsonObject> {
+  const product = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND kind='engagement'", engagementId);
+  const metadata = product ? JSON.parse(product.body).eb_workbench : undefined;
+  if (metadata) {
+    const projection = await sql.get<{ manifest_ref: string }>("SELECT manifest_ref FROM eb_coverage_projections WHERE engagement_id=? AND plan_revision=? AND scope_revision=?", engagementId, metadata.currentPlanRevision, scopeRevision);
+    if (metadata.currentScopeRevision !== scopeRevision || !projection || projection.manifest_ref !== taskManifest.coverageManifestRef) throw new DomainError("stale_version", "分派必须绑定产品当前计划与范围");
+  }
   const now = Date.parse(await sql.now());
   if (Date.parse(deadlineAt) <= now) throw new DomainError("stale_version", "分派期限已过期");
   const revision = await record(sql, engagementId, scopeRevision, "scope_revision");

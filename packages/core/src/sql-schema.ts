@@ -29,6 +29,11 @@ export const AUTHORITY_SQL_TABLES = `      CREATE TABLE IF NOT EXISTS metadata (
       CREATE TABLE IF NOT EXISTS artifact_idempotency (key TEXT PRIMARY KEY, operation TEXT NOT NULL, principal TEXT NOT NULL, engagement_id TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS artifact_publications (upload_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, content_ref TEXT NOT NULL, phase TEXT NOT NULL, body TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS execution_catalog (execution_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, work_run_id TEXT, attempt_id TEXT, sequence INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_archive_receipts (receipt_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_test_items (test_item_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_scope_revisions (scope_revision TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_test_plans (plan_revision TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_coverage_projections (plan_revision TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, scope_revision TEXT NOT NULL, manifest_ref TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_active_engagement (singleton INTEGER PRIMARY KEY CHECK(singleton=1), active_engagement_id TEXT, revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_bootstrap_requests (request_id TEXT PRIMARY KEY, operation TEXT NOT NULL, principal TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_engagement_control (engagement_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, launch_gate TEXT NOT NULL CHECK(launch_gate IN ('open','closed')), execution_generation INTEGER NOT NULL, manager_epoch INTEGER NOT NULL, supervisor_incarnation TEXT NOT NULL, recovery_incarnation TEXT NOT NULL, owner_host TEXT NOT NULL, approved_build_digest TEXT NOT NULL, approval_version TEXT NOT NULL, reconciliation_receipt TEXT);

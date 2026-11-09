@@ -2080,6 +2080,8 @@ export class AuthorityStore {
                     return JSON.parse(prior.result!) as CanonicalRecord;
                 }
             }
+            const archivedOwner = await this.get(normalized.engagement_id);
+            if (archivedOwner?.status === "archived" && operation !== "eb.engagement.archive") throw new ContractValidationError("conflict", "归档项目不能写入或重新激活");
             if (!internal && !["engagement.close", "engagement.reopen"].includes(operation)) {
                 const engagement = await this.get(normalized.engagement_id);
                 if (engagement?.kind === "engagement" && ["completed", "archived"].includes(String(engagement.status)))
