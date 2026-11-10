@@ -5,6 +5,17 @@ export type EzBuddyConfiguration = {
   approvedBuildDigests: readonly string[];
   approvalVersion: string;
   reconciliationKey: Uint8Array;
+  approvedProviders?: readonly {
+    approvalRef: string;
+    modelDigest: string;
+    endpointDigest: string;
+    rateVersion: string;
+    currency: string;
+    contextLimit: number;
+    maxOutputTokens: number;
+    thinking: "required" | "optional";
+    rates: { inputMicrosPerMillion: number; outputMicrosPerMillion: number };
+  }[];
 };
 export type EbControlRow = {
   engagement_id: string;

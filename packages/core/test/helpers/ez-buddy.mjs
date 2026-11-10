@@ -16,7 +16,7 @@ export async function withEbAuthority(callback, configOverrides = {}) {
   const { BunSqliteAuthorityDriver } = await import("../../../driver-bun-sqlite/dist/index.js");
   const directory = await mkdtemp(join(tmpdir(), "taric-eb-"));
   const filename = join(directory, "authority.sqlite");
-  const config = { approvedBuildDigests: [approvedBuildDigest], reconciliationKey: receiptKey, approvalVersion: "测试批准一", ...configOverrides };
+  const config = { approvedBuildDigests: [approvedBuildDigest], reconciliationKey: receiptKey, approvalVersion: "测试批准一", approvedProviders: [{ approvalRef: "测试批准模型", modelDigest: `sha256:${"b".repeat(64)}`, endpointDigest: `sha256:${"c".repeat(64)}`, rateVersion: "测试费率一", currency: "USD", contextLimit: 10000, maxOutputTokens: 1000, thinking: "required", rates: { inputMicrosPerMillion: 1000000, outputMicrosPerMillion: 2000000 } }], ...configOverrides };
   const services = [];
   let failurePoint;
   let clockOverride;
@@ -34,7 +34,7 @@ export async function withEbAuthority(callback, configOverrides = {}) {
   const initialized = await current.service.dispatch("engagement.init", operator, { scope: { allowed_targets: ["https://example.invalid"], excluded_targets: [], rules_of_engagement_ref: "roe:测试授权" } });
   if (!initialized.ok) throw new Error(JSON.stringify(initialized));
   const engagementId = initialized.data.id;
-  const host = createPrincipal("host", "主机一", engagementId);
+  const host = createPrincipal("host", "主机一", engagementId, ["provider_request", "provider_settle", "provider_read"]);
   const invoke = async (service, operation, principal, request) => {
     const response = await service.dispatch(operation, principal, request);
     if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });

@@ -31,6 +31,7 @@ export async function archiveEngagement(tx: EbTransaction, actor: EbPrincipal, i
   "SELECT effect_id FROM eb_runtime_effects WHERE engagement_id=? AND ((kind='stop' AND status<>'applied') OR (kind='launch' AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects stop WHERE stop.run_id=eb_runtime_effects.run_id AND stop.attempt_id=eb_runtime_effects.attempt_id AND stop.kind='stop' AND stop.status='applied'))) LIMIT 1",
   "SELECT delivery_id FROM eb_recovery_deliveries WHERE engagement_id=? AND result_body IS NULL LIMIT 1",
   "SELECT upload_id FROM artifact_publications WHERE engagement_id=? AND phase<>'committed' LIMIT 1",
+  "SELECT provider_attempt_id FROM eb_provider_requests WHERE engagement_id=? AND status IN ('begun','unknown') LIMIT 1",
  ];
  for (const query of queries) if (await tx.sql.get(query, actor.engagementId)) throw new DomainError("engagement_not_quiescent", "权威存在未结束执行、交付或副作用");
  const record = (await store.get(actor.engagementId))!;

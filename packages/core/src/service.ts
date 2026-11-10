@@ -17,6 +17,8 @@ import { authorizeProcessing } from "./ez-buddy/processing-authorization.js";
 import { enqueueJob, claimJob, commitJob, queryJob, createAssignment, authorizeProcessingRead } from "./ez-buddy/jobs.js";
 import type { EbProcessingAuthorizeRequest, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbProcessingReadRequest, EbJobExecution } from "@taric/schemas";
 import { activateAuthority, readyAuthority, trustedEzBuddyConfiguration } from "./ez-buddy/activation.js";
+import { beginProvider, queryProvider, settleProvider, unknownProvider } from "./ez-buddy/provider.js";
+import { commitRecovery as commitManagerRecovery, queryAudit, queryAuthority, queryRecovery } from "./ez-buddy/manager.js";
 import type { EzBuddyConfiguration } from "./ez-buddy/types.js";
 import type { EbPrincipal, EbAuthorityActivateRequest, EbAuthorityReadyRequest } from "@taric/schemas";
 import { AuthorityStore, type CanonicalRecord, type TrustLevel } from "./store.js";
@@ -40,7 +42,7 @@ import type { EbContextInstallRequest, EbContextQueryRequest, EbHistoryAppendReq
 export { API_CONTRACT_VERSION };
 export type PrincipalRole = "model" | "host" | "reviewer" | "writer" | "operator";
 /** principal 只能由 transport 创建，不能由请求 body 自行声明权限。 */
-export type PrincipalCapability = "read" | "propose" | "review" | "admit" | "work" | "checkpoint" | "action" | "audit" | "operator" | "writer" | "content" | "content_read" | "history_read";
+export type PrincipalCapability = "read" | "propose" | "review" | "admit" | "work" | "checkpoint" | "action" | "audit" | "operator" | "writer" | "content" | "content_read" | "history_read" | "provider";
 export interface ReviewerAttestation {
     capability: "deterministic" | "model" | "human";
     model?: string;
@@ -1854,7 +1856,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             const access = authorize(principal, operation, requestedEngagement);
             if (!access.ok)
                 return access;
-            if (requestedEngagement && operationContract(operation)?.mutates_authority && operation !== "eb.engagement.archive") {
+            if (requestedEngagement && operationContract(operation)?.mutates_authority && operation !== "eb.engagement.archive" && operation !== "eb.provider.settle" && operation !== "eb.provider.unknown") {
                 const engagement = await store.get(requestedEngagement);
                 if (engagement?.status === "archived") return error("conflict", "归档项目只读，旧会话不能继续写入");
             }
@@ -1937,8 +1939,20 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.test-item.query") return { testItems: await queryTestItems(tx, actor.engagementId, request.planRevision as string | undefined) };
                         if (operation === "eb.scope.commit") return commitScope(tx, actor, request as unknown as Parameters<typeof commitScope>[2], artifactStore);
                         if (operation === "eb.scope.query") return { scope: await queryScope(tx, actor.engagementId, request.scopeRevision as string | undefined), projection: await queryScopeProjection(tx, actor.engagementId, request.scopeRevision as string | undefined) };
-                        if (operation === "eb.plan.commit") return commitPlan(tx, actor, request as unknown as Parameters<typeof commitPlan>[2]);
+                        if (operation === "eb.plan.commit") return commitPlan(tx, actor, request as unknown as Parameters<typeof commitPlan>[2], ezBuddy);
                         if (operation === "eb.plan.query") return { plan: await queryPlan(tx, actor.engagementId, request.planRevision as string | undefined) };
+                        if (operation === "eb.provider.begin") {
+                            const input = request as unknown as import("@taric/schemas").EbProviderBeginRequest;
+                            const plan = await queryPlan(tx, actor.engagementId, String((await tx.sql.get<{ currentPlanRevision: string }>("SELECT json_extract(body,'$.eb_workbench.currentPlanRevision') AS currentPlanRevision FROM records WHERE id=?", actor.engagementId))?.currentPlanRevision));
+                            return beginProvider(tx, actor, input, plan as unknown as Record<string, any>);
+                        }
+                        if (operation === "eb.provider.settle") return settleProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderSettleRequest);
+                        if (operation === "eb.provider.unknown") return unknownProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderUnknownRequest);
+                        if (operation === "eb.provider.query") return queryProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderQueryRequest);
+                        if (operation === "eb.authority.query") return queryAuthority(tx, actor);
+                        if (operation === "eb.manager.recovery.query") return queryRecovery(tx, actor, request as unknown as import("@taric/schemas").EbManagerRecoveryQueryRequest);
+                        if (operation === "eb.audit.query") return queryAudit(tx, actor, request as unknown as import("@taric/schemas").EbAuditQueryRequest);
+                        if (operation === "eb.manager.recovery.commit") return commitManagerRecovery(tx, actor, request as unknown as import("@taric/schemas").EbManagerRecoveryCommitRequest);
                         if (operation === "eb.coverage.project") return projectCoverage(tx, actor, request as unknown as Parameters<typeof projectCoverage>[2]);
                         if (operation === "eb.coverage.query") return queryCoverage(tx, actor.engagementId, String(request.scopeRevision), String(request.planRevision));
                         if (operation === "eb.effect.request") return requestEffect(tx, actor, request as unknown as EbEffectRequest, ezBuddy);

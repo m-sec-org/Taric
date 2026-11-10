@@ -589,6 +589,7 @@
           ],
           "additionalProperties": false
         },
+        "providerApproval": { "$ref": "#/$defs/ebProviderApproval" },
         "concurrencyLimit": {
           "type": "integer",
           "minimum": 1,
@@ -605,16 +606,20 @@
               "minimum": 1,
               "maximum": 9007199254740991
             },
+            "bytesLimit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
             "costLimitMicros": {
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
-            }
+            },
+            "currency": { "$ref": "#/$defs/nonEmptyString" }
           },
           "required": [
             "deadlineAt",
             "tokenLimit",
-            "costLimitMicros"
+            "bytesLimit",
+            "costLimitMicros",
+            "currency"
           ],
           "additionalProperties": false
         },
@@ -642,11 +647,27 @@
         "testItemIds",
         "priorities",
         "plannerPolicy",
+        "providerApproval",
         "concurrencyLimit",
         "budgets",
         "autoDispatch",
         "pausePolicy"
       ],
+      "additionalProperties": false
+    },
+    "ebProviderApproval": {
+      "type": "object",
+      "properties": {
+        "approvalRef": { "$ref": "#/$defs/nonEmptyString" },
+        "modelDigest": { "$ref": "#/$defs/sha256" },
+        "endpointDigest": { "$ref": "#/$defs/sha256" },
+        "rateVersion": { "$ref": "#/$defs/nonEmptyString" },
+        "currency": { "$ref": "#/$defs/nonEmptyString" },
+        "contextLimit": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "maxOutputTokens": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "thinking": { "enum": ["required", "optional"] }
+      },
+      "required": ["approvalRef", "modelDigest", "endpointDigest", "rateVersion", "currency", "contextLimit", "maxOutputTokens", "thinking"],
       "additionalProperties": false
     },
     "ebTestPlanRevision": {
@@ -701,6 +722,7 @@
           ],
           "additionalProperties": false
         },
+        "providerApproval": { "$ref": "#/$defs/ebProviderApproval" },
         "concurrencyLimit": {
           "type": "integer",
           "minimum": 1,
@@ -717,16 +739,20 @@
               "minimum": 1,
               "maximum": 9007199254740991
             },
+            "bytesLimit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
             "costLimitMicros": {
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
             }
+            ,"currency": { "$ref": "#/$defs/nonEmptyString" }
           },
           "required": [
             "deadlineAt",
             "tokenLimit",
+            "bytesLimit",
             "costLimitMicros"
+            ,"currency"
           ],
           "additionalProperties": false
         },
@@ -776,6 +802,7 @@
         "testItemIds",
         "priorities",
         "plannerPolicy",
+        "providerApproval",
         "concurrencyLimit",
         "budgets",
         "autoDispatch",
@@ -2893,6 +2920,42 @@
         "reviewCases"
       ],
       "additionalProperties": false
+    },
+    "ebAuthorityQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" } }, "required": ["engagementId"], "additionalProperties": false },
+    "ebManagerRecoveryQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "cursor": { "$ref": "#/$defs/nonEmptyString" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }, "required": ["engagementId"], "additionalProperties": false },
+    "ebAuditQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "afterSeq": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }, "required": ["engagementId"], "additionalProperties": false },
+    "ebManagerRecoveryCommitRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "expectedRevision": { "type": "integer", "minimum": 0 }, "recoveryIncarnation": { "$ref": "#/$defs/nonEmptyString" }, "disposition": { "enum": ["quarantine", "manual_review"] } }, "required": ["engagementId", "requestId", "expectedRevision", "recoveryIncarnation", "disposition"], "additionalProperties": false },
+    "ebProviderBudget": {
+      "type": "object",
+      "properties": {
+        "tokens": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "bytes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "costMicros": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+      },
+      "required": ["tokens", "bytes", "costMicros"],
+      "additionalProperties": false
+    },
+    "ebProviderBeginRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "providerAttemptId": { "$ref": "#/$defs/nonEmptyString" },
+        "jobId": { "$ref": "#/$defs/uuidV7" }, "runId": { "$ref": "#/$defs/uuidV7" }, "attemptId": { "$ref": "#/$defs/uuidV7" }, "generation": { "type": "integer", "minimum": 1 }, "managerEpoch": { "type": "integer", "minimum": 0 },
+        "requestDigest": { "$ref": "#/$defs/sha256" }, "modelDigest": { "$ref": "#/$defs/sha256" }, "approvalRef": { "$ref": "#/$defs/nonEmptyString" }, "rateVersion": { "$ref": "#/$defs/nonEmptyString" }, "currency": { "$ref": "#/$defs/nonEmptyString" }, "deadlineAt": { "$ref": "#/$defs/timestamp" }, "reserve": { "$ref": "#/$defs/ebProviderBudget" }
+      },
+      "required": ["engagementId", "requestId", "providerAttemptId", "jobId", "runId", "attemptId", "generation", "managerEpoch", "requestDigest", "modelDigest", "approvalRef", "rateVersion", "currency", "deadlineAt", "reserve"], "additionalProperties": false
+    },
+    "ebProviderSettleRequest": {
+      "type": "object", "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "providerAttemptId": { "$ref": "#/$defs/nonEmptyString" }, "expectedRevision": { "type": "integer", "minimum": 0 }, "usage": { "$ref": "#/$defs/ebProviderBudget" }, "outcome": { "enum": ["completed", "error"] }, "evidenceRef": { "$ref": "#/$defs/nonEmptyString" }
+      }, "required": ["engagementId", "requestId", "providerAttemptId", "expectedRevision", "usage", "outcome"], "additionalProperties": false
+    },
+    "ebProviderUnknownRequest": {
+      "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "providerAttemptId": { "$ref": "#/$defs/nonEmptyString" }, "expectedRevision": { "type": "integer", "minimum": 0 }, "reason": { "$ref": "#/$defs/nonEmptyString" } },
+      "required": ["engagementId", "requestId", "providerAttemptId", "expectedRevision", "reason"], "additionalProperties": false
+    },
+    "ebProviderQueryRequest": {
+      "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "providerAttemptId": { "$ref": "#/$defs/nonEmptyString" }, "cursor": { "$ref": "#/$defs/nonEmptyString" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } },
+      "required": ["engagementId"], "additionalProperties": false
     },
     "ebProcessingAuthorizeRequest": {
       "type": "object",
@@ -11060,6 +11123,8 @@
       ]
     },
     "ebEffectRequest": {
+      "type": "object",
+      "unevaluatedProperties": false,
       "oneOf": [
         {
           "type": "object",

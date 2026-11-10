@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:560d0b058fe97fd90134aa3fbc721a6b3536336bc6a6e44fbf6daf8efced72fd",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/3",
+      "implementation_digest": "sha256:0fa45d863347f28e3edb1f989bf57b485358e751793f18899bab99b619211122",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/4",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -40,6 +40,14 @@
         "eb.job.claim",
         "eb.job.commit",
         "eb.job.query",
+        "eb.provider.begin",
+        "eb.provider.settle",
+        "eb.provider.unknown",
+        "eb.provider.query",
+        "eb.authority.query",
+        "eb.manager.recovery.query",
+        "eb.audit.query",
+        "eb.manager.recovery.commit",
         "eb.authority.activate",
         "eb.authority.ready",
         "eb.history.append",
@@ -56,9 +64,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/3",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/3",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/3",
+      "version": "ez-buddy-workbench/4",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/4",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/4",
       "contracts": [
         "ebEngagementArchiveQueryRequest",
         "ebEngagementArchiveQueryResult",
@@ -134,7 +142,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/3",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/4",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -892,6 +900,176 @@
       "idempotent": false,
       "mutates_authority": false,
       "engagement_scoped": true
+    },
+    {
+      "operation": "eb.provider.begin",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebProviderBeginRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "provider_request"
+    },
+    {
+      "operation": "eb.provider.settle",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebProviderSettleRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "provider_settle"
+    },
+    {
+      "operation": "eb.provider.unknown",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebProviderUnknownRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "provider_settle"
+    },
+    {
+      "operation": "eb.provider.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebProviderQueryRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "provider_read"
+    },
+    {
+      "operation": "eb.authority.query",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebAuthorityQueryRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "read"
+    },
+    {
+      "operation": "eb.manager.recovery.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebManagerRecoveryQueryRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "read"
+    },
+    {
+      "operation": "eb.audit.query",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebAuditQueryRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "read"
+    },
+    {
+      "operation": "eb.manager.recovery.commit",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebManagerRecoveryCommitRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "work"
     },
     {
       "operation": "eb.authority.activate",

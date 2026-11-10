@@ -1,4 +1,5 @@
 import type { Asset, AssetInput, CommitScopeInput, CommitTestPlanInput, EbPrincipal, EngagementRecord, EbScopeRevision, TestItem, TestPlanRevision, JsonValue } from "@taric/schemas";
+import type { EzBuddyConfiguration } from "./types.js";
 import type { ArtifactContentStore } from "../artifact-content-store.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { normalizeScopePolicy } from "../scope-revision.js";
@@ -126,12 +127,15 @@ export async function queryPlan(tx: EbTransaction, engagementId: string, ref?: s
  if (!row) throw new DomainError("validation_error", "计划修订不存在");
  return JSON.parse(row.body) as TestPlanRevision;
 }
-export async function commitPlan(tx: EbTransaction, actor: EbPrincipal, input: CommitTestPlanInput) {
+export async function commitPlan(tx: EbTransaction, actor: EbPrincipal, input: CommitTestPlanInput, config?: EzBuddyConfiguration) {
  return productWrite(tx, actor, "eb.plan.commit", input, async (_record, metadata) => {
   const scope = await queryScope(tx, actor.engagementId);
   const items = await queryTestItems(tx, actor.engagementId);
   const deadline = Date.parse(input.revision.budgets.deadlineAt);
   if (deadline <= Date.parse(await tx.sql.now()) || deadline > Date.parse(scope.validUntil!)) throw new DomainError("validation_error", "计划期限超出范围有效期");
+  const approved = config?.approvedProviders?.find((provider) => provider.approvalRef === input.revision.providerApproval.approvalRef);
+  const approval = input.revision.providerApproval;
+  if (!approved || approved.modelDigest !== approval.modelDigest || approved.endpointDigest !== approval.endpointDigest || approved.rateVersion !== approval.rateVersion || approved.currency !== approval.currency || approved.contextLimit !== approval.contextLimit || approved.maxOutputTokens !== approval.maxOutputTokens || approved.thinking !== approval.thinking || input.revision.budgets.currency !== approved.currency || !Number.isSafeInteger(approved.rates.inputMicrosPerMillion) || !Number.isSafeInteger(approved.rates.outputMicrosPerMillion) || approved.rates.inputMicrosPerMillion < 0 || approved.rates.outputMicrosPerMillion < 0) throw new DomainError("authorization_error", "计划模型或费率不在可信部署批准清单中");
   if (input.revision.priorities.some(p => !input.revision.testItemIds.includes(p.testItemId))) throw new DomainError("validation_error", "优先级引用了计划外测试项");
   const assetVersions: Record<string, number> = {}, testItemVersions: Record<string, number> = {};
   for (const id of scope.assetIds) assetVersions[id] = Number((await transactionStore(tx).get(id))!.version);

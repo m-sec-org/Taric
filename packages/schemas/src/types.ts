@@ -57,6 +57,15 @@ export type EbReconciliationReceipt = { supervisorIncarnation: string; inventory
 export type EbAuthorityActivateRequest = { engagementId: string; requestId: string; expectedRevision: number; supervisorIncarnation: string; recoveryIncarnation: string; approvedBuildDigest: string };
 export type EbAuthorityReadyRequest = { engagementId: string; requestId: string; expectedRevision: number; managerEpoch: number; reconciliationReceipt: EbReconciliationReceipt };
 export type EbAuthorityResult = { managerEpoch: number; revision: number; executionGeneration: number };
+export type EbProviderBudget = { tokens: number; bytes: number; costMicros: number };
+export type EbProviderBeginRequest = { engagementId: string; requestId: string; providerAttemptId: string; jobId: string; runId: string; attemptId: string; generation: number; managerEpoch: number; requestDigest: string; modelDigest: string; approvalRef: string; rateVersion: string; currency: string; deadlineAt: string; reserve: EbProviderBudget };
+export type EbProviderSettleRequest = { engagementId: string; requestId: string; providerAttemptId: string; expectedRevision: number; usage: EbProviderBudget; outcome: "completed" | "error"; evidenceRef?: string };
+export type EbProviderUnknownRequest = { engagementId: string; requestId: string; providerAttemptId: string; expectedRevision: number; reason: string };
+export type EbProviderQueryRequest = { engagementId: string; providerAttemptId?: string; cursor?: string; limit?: number };
+export type EbAuthorityQueryRequest = { engagementId: string };
+export type EbManagerRecoveryQueryRequest = { engagementId: string; cursor?: string; limit?: number };
+export type EbAuditQueryRequest = { engagementId: string; afterSeq?: number; limit?: number };
+export type EbManagerRecoveryCommitRequest = { engagementId: string; requestId: string; expectedRevision: number; recoveryIncarnation: string; disposition: "quarantine" | "manual_review" };
 
 export type EbHistorySourceRef = {
   ref: string;
