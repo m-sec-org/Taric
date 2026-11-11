@@ -17,7 +17,7 @@ import { authorizeProcessing } from "./ez-buddy/processing-authorization.js";
 import { enqueueJob, claimJob, commitJob, queryJob, createAssignment, authorizeProcessingRead } from "./ez-buddy/jobs.js";
 import type { EbProcessingAuthorizeRequest, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbProcessingReadRequest, EbJobExecution } from "@taric/schemas";
 import { activateAuthority, readyAuthority, trustedEzBuddyConfiguration } from "./ez-buddy/activation.js";
-import { beginProvider, queryProvider, settleProvider, unknownProvider } from "./ez-buddy/provider.js";
+import { beginProvider, queryProvider, settleProvider, unknownProvider, prepareProviderSettlement, verifyProviderUsage } from "./ez-buddy/provider.js";
 import { commitRecovery as commitManagerRecovery, queryAudit, queryAuthority, queryRecovery } from "./ez-buddy/manager.js";
 import type { EzBuddyConfiguration } from "./ez-buddy/types.js";
 import type { EbPrincipal, EbAuthorityActivateRequest, EbAuthorityReadyRequest } from "@taric/schemas";
@@ -1897,6 +1897,12 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     }
                 };
                 return safe(async () => {
+                    if (operation === "eb.provider.settle") {
+                        const input = request as unknown as import("@taric/schemas").EbProviderSettleRequest;
+                        const prepared = await store.withEzBuddyTransaction(actor, "eb.provider.query", async tx => { await checkLifecycleSession(tx); return prepareProviderSettlement(tx, actor, input); });
+                        const verified = await verifyProviderUsage(prepared, (source, chunk_cursor) => artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, chunk_cursor, max_response_bytes: 16 * 1024, principal_id: actor.id }));
+                        return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async tx => { await checkLifecycleSession(tx); return settleProvider(tx, actor, input, verified); }) };
+                    }
                     if (operation === "eb.recovery.ingest") {
                         const input = request as unknown as EbRecoveryIngestRequest;
                         const prepared = await store.withEzBuddyTransaction(actor, operation, async (tx) => { await checkLifecycleSession(tx); return prepareRecoveryIngest(tx, actor, input, recoveryContentRoot, ezBuddy); });
@@ -1943,12 +1949,10 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.plan.query") return { plan: await queryPlan(tx, actor.engagementId, request.planRevision as string | undefined) };
                         if (operation === "eb.provider.begin") {
                             const input = request as unknown as import("@taric/schemas").EbProviderBeginRequest;
-                            const plan = await queryPlan(tx, actor.engagementId, String((await tx.sql.get<{ currentPlanRevision: string }>("SELECT json_extract(body,'$.eb_workbench.currentPlanRevision') AS currentPlanRevision FROM records WHERE id=?", actor.engagementId))?.currentPlanRevision));
-                            return beginProvider(tx, actor, input, plan as unknown as Record<string, any>);
+                            return beginProvider(tx, actor, input);
                         }
-                        if (operation === "eb.provider.settle") return settleProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderSettleRequest);
                         if (operation === "eb.provider.unknown") return unknownProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderUnknownRequest);
-                        if (operation === "eb.provider.query") return queryProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderQueryRequest);
+                        if (operation === "eb.provider.query") return queryProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderQueryRequest, ezBuddy!);
                         if (operation === "eb.authority.query") return queryAuthority(tx, actor);
                         if (operation === "eb.manager.recovery.query") return queryRecovery(tx, actor, request as unknown as import("@taric/schemas").EbManagerRecoveryQueryRequest);
                         if (operation === "eb.audit.query") return queryAudit(tx, actor, request as unknown as import("@taric/schemas").EbAuditQueryRequest);

@@ -144,7 +144,8 @@ export async function commitPlan(tx: EbTransaction, actor: EbPrincipal, input: C
     if (!item || item.applicableAssetIds.some(a => !scope.assetIds.includes(a)) || !scope.allowedActionCategories.includes(item.actionCategory) || scope.forbiddenActions.includes(item.actionCategory)) throw new DomainError("validation_error", "计划测试项不存在或不满足当前范围");
     testItemVersions[id] = (await tx.sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE test_item_id=?", id))!.version;
   }
-  const plan: TestPlanRevision = { ...input.revision, planRevision: uuidv7(), scopeRevision: scope.scopeRevision, assetVersions, testItemVersions };
+  if (Object.values(approved.rates).length !== 4 || Object.values(approved.rates).some(rate => !Number.isSafeInteger(rate) || rate < 0)) throw new DomainError("authorization_error", "批准价格必须包含四个非负整数分桶费率");
+  const plan = { ...input.revision, providerRates: { ...approved.rates }, planRevision: uuidv7(), scopeRevision: scope.scopeRevision, assetVersions, testItemVersions };
   await tx.sql.run("INSERT INTO eb_test_plans(plan_revision,engagement_id,body) VALUES(?,?,?)", plan.planRevision, actor.engagementId, JSON.stringify(plan));
   metadata.currentPlanRevision = plan.planRevision;
   return { plan };

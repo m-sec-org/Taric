@@ -2944,9 +2944,16 @@
       },
       "required": ["engagementId", "requestId", "providerAttemptId", "jobId", "runId", "attemptId", "generation", "managerEpoch", "requestDigest", "modelDigest", "approvalRef", "rateVersion", "currency", "deadlineAt", "reserve"], "additionalProperties": false
     },
+    "ebProviderUsage": {
+      "type": "object", "properties": {
+        "tokens": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "bytes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "costMicros": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "inputTokens": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "outputTokens": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "cacheReadTokens": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, "cacheWriteTokens": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "tokenSource": { "const": "provider" }, "byteSource": { "const": "transport" }, "costSource": { "const": "approved_rate" }, "rateVersion": { "$ref": "#/$defs/nonEmptyString" }, "currency": { "$ref": "#/$defs/nonEmptyString" }, "evidenceRef": { "$ref": "#/$defs/nonEmptyString" }
+      }, "required": ["tokens", "bytes", "costMicros", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "tokenSource", "byteSource", "costSource", "rateVersion", "currency", "evidenceRef"], "additionalProperties": false
+    },
     "ebProviderSettleRequest": {
       "type": "object", "properties": {
-        "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "providerAttemptId": { "$ref": "#/$defs/nonEmptyString" }, "expectedRevision": { "type": "integer", "minimum": 0 }, "usage": { "$ref": "#/$defs/ebProviderBudget" }, "outcome": { "enum": ["completed", "error"] }, "evidenceRef": { "$ref": "#/$defs/nonEmptyString" }
+        "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "providerAttemptId": { "$ref": "#/$defs/nonEmptyString" }, "expectedRevision": { "type": "integer", "minimum": 0 }, "usage": { "$ref": "#/$defs/ebProviderUsage" }, "outcome": { "enum": ["completed", "error"] }
       }, "required": ["engagementId", "requestId", "providerAttemptId", "expectedRevision", "usage", "outcome"], "additionalProperties": false
     },
     "ebProviderUnknownRequest": {
@@ -2960,6 +2967,7 @@
     "ebProcessingAuthorizeRequest": {
       "type": "object",
       "properties": {
+        "approvalRef": { "$ref": "#/$defs/nonEmptyString" },
         "engagementId": {
           "$ref": "#/$defs/uuidV7"
         },
@@ -2972,6 +2980,7 @@
           "uniqueItems": true,
           "items": {
             "enum": [
+              "solver",
               "reviewer",
               "planner",
               "board",
@@ -3210,6 +3219,7 @@
     "ebAssignmentCreateRequest": {
       "type": "object",
       "properties": {
+        "processingAuthorizationRef": { "$ref": "#/$defs/uuidV7" },
         "engagementId": {
           "$ref": "#/$defs/uuidV7"
         },

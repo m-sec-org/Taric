@@ -1,4 +1,5 @@
 import { assertWorkbenchActive } from "./engagement.js";
+import { budgetWithin } from "./provider-budget.js";
 import type { EbPrincipal, JsonObject, EbProcessingAuthorizeRequest } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -40,6 +41,7 @@ export async function authorizeProcessing(tx: EbTransaction, principal: EbPrinci
   if (prior) return prior;
   await assertActiveEngagement(tx.sql, principal.engagementId);
   if (Date.parse(request.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("validation_error", "行政处理期限已经过期");
+  if (request.roles.includes("solver") && !request.approvalRef) throw new DomainError("validation_error", "Solver 模型处理授权必须显式绑定批准模型");
   const hashes: JsonObject = {};
   for (const ref of request.sourceRefs) hashes[ref] = (await requireProcessingSource(tx.sql, principal.engagementId, ref)).content_hash;
   const ref = uuidv7();
@@ -63,7 +65,7 @@ export async function validateProcessingBinding(sql: AuthoritySqlDriver, job: Jo
   if (!binding || PROCESSING_ROLES[job.kind as keyof typeof PROCESSING_ROLES] !== binding.role) throw new DomainError("authorization_error", "任务缺少明确的行政处理绑定");
   const row = await sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE authorization_ref=? AND engagement_id=?", binding.authorization_ref, job.engagement_id);
   const authorization = row ? JSON.parse(row.body) as EbProcessingAuthorizeRequest : undefined;
-  if (!authorization || !authorization.roles.includes(binding.role as EbProcessingAuthorizeRequest["roles"][number]) || Date.parse(authorization.expiresAt) <= Date.parse(await sql.now()) || digest(authorization.budget) !== digest(JSON.parse(job.budget_body))) throw new DomainError("authorization_error", "行政授权不存在、已过期或角色预算不符");
+  if (!authorization || !authorization.roles.includes(binding.role as EbProcessingAuthorizeRequest["roles"][number]) || Date.parse(authorization.expiresAt) <= Date.parse(await sql.now()) || !budgetWithin(JSON.parse(job.budget_body), authorization.budget)) throw new DomainError("authorization_error", "行政授权不存在、已过期或角色预算不符");
   return binding;
 }
 /** 仅持久 typed binding 可以替代目标 ROE，普通任务仍走原来的目标门。 */

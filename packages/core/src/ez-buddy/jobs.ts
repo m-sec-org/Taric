@@ -1,4 +1,5 @@
 import { assertCurrentProductPlan } from "./engagement.js";
+import { bindProviderJob } from "./provider-budget.js";
 import type { EbPrincipal, EbFence, EbJobExecution, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbTaskManifest, JsonObject, JsonValue } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -38,6 +39,7 @@ export async function enqueueJob(tx: EbTransaction, principal: EbPrincipal, requ
   const job = await insertJob(tx, principal, request.kind, request.input, request.budget, { title: "行政处理任务", acceptance_criteria: ["按批准来源和策略完成处理"] });
   await tx.sql.run("INSERT INTO eb_processing_bindings(job_id,work_item_id,authorization_ref,role) VALUES(?,?,?,?)", job.job_id, job.work_item_id, request.processingAuthorizationRef, role);
   await validateJobProcessingBinding(tx, principal, job);
+  await bindProviderJob(tx, principal, job, request.processingAuthorizationRef);
   return rememberRequest(tx, principal, "eb.job.enqueue", request, { jobId: job.job_id, workItemId: job.work_item_id });
 }
 
@@ -84,6 +86,7 @@ export async function createAssignment(tx: EbTransaction, principal: EbPrincipal
   const revision = await validateAssignment(tx.sql, principal.engagementId, request.scopeRevision, request.taskManifest, request.deadlineAt);
   const input: JsonObject = { taskManifest: request.taskManifest, scopeRevision: request.scopeRevision, deadlineAt: request.deadlineAt };
   const job = await insertJob(tx, principal, "solver", input, request.budget, { title: request.taskManifest.title, goal: request.taskManifest.objective, acceptance_criteria: request.taskManifest.acceptanceCriteria, scope_ref: revision.scope_ref, scope_revision_ref: request.scopeRevision, policy_digest: revision.policy_digest });
+  await bindProviderJob(tx, principal, job, request.processingAuthorizationRef);
   const assignmentId = uuidv7();
   await tx.sql.run("INSERT INTO eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision,revision) VALUES(?,?,?,?,?,?,?,?)", assignmentId, job.job_id, principal.engagementId, request.scopeRevision, request.deadlineAt, JSON.stringify(request.taskManifest), control.revision + 1, control.revision + 1);
   const changed = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'", principal.engagementId, request.expectedRevision, control.manager_epoch);

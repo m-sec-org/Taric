@@ -11,7 +11,9 @@ async function runningWorkbench(f) {
  const activated = await f.dispatch("eb.authority.activate", p.host, { ...f.activation(), engagementId: p.engagementId });
  const context = { engagementId: p.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
  const ready = await f.dispatch("eb.authority.ready", p.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context, { observedAt: await f.driver.now() }) });
- const assignmentInput = { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: ready.revision, taskManifest: { title: "收尾测试", objective: "只读验证", acceptanceCriteria: ["完整收尾"], coverageManifestRef: projection.manifestRef, coverageCellRefs: projection.bindings.map(c => c.cellId), sourceRefs: [p.artifact.content_ref] }, scopeRevision: p.scope.scope.scopeRevision, deadlineAt: p.plan.plan.budgets.deadlineAt, budget: { tokens: 1000 } };
+ const budget = { tokens: 1000, bytes: 10000, costMicros: 10000, currency: "USD" };
+ const modelAuthorization = await f.dispatch("eb.processing.authorize", p.actor, { engagementId: p.engagementId, requestId: uuidv7(), roles: ["solver"], sourceRefs: [], expiresAt: p.plan.plan.budgets.deadlineAt, budget, policyDigest: ebDigest({ policy: "模型处理" }), approvalRef: "测试批准模型" });
+ const assignmentInput = { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: ready.revision, taskManifest: { title: "收尾测试", objective: "只读验证", acceptanceCriteria: ["完整收尾"], coverageManifestRef: projection.manifestRef, coverageCellRefs: projection.bindings.map(c => c.cellId), sourceRefs: [p.artifact.content_ref] }, scopeRevision: p.scope.scope.scopeRevision, deadlineAt: p.plan.plan.budgets.deadlineAt, budget, processingAuthorizationRef: modelAuthorization.processingAuthorizationRef };
  const assignment = await f.dispatch("eb.assignment.create", p.host, assignmentInput);
  const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: assignment.jobId });
  const fixture = { ...f, engagementId: p.engagementId, host: p.host };

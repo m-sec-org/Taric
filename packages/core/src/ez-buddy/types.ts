@@ -14,7 +14,7 @@ export type EzBuddyConfiguration = {
     contextLimit: number;
     maxOutputTokens: number;
     thinking: "required" | "optional";
-    rates: { inputMicrosPerMillion: number; outputMicrosPerMillion: number };
+    rates: { inputMicrosPerMillion: number; outputMicrosPerMillion: number; cacheReadMicrosPerMillion: number; cacheWriteMicrosPerMillion: number };
   }[];
 };
 export type EbControlRow = {
