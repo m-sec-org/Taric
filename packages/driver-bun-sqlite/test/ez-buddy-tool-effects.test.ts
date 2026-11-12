@@ -159,6 +159,49 @@ test("HTTP 证据必须属于原执行会话且实际长度不能冒充声明用
   });
 });
 
+test("未经脱敏的重定向凭据不能作为工具 Action 结果提交", async () => {
+  await withEbAuthority(async f => {
+    const base = await prepareToolExecution(f);
+    const anotherAction = p => {
+      const requestId = uuidv7();
+      return { ...p, begin: { ...p.begin, permit: { ...p.begin.permit, requestId, effectId: `${p.execution.fence.runId}:${requestId}`, admission: { ...p.begin.permit.admission, permitId: uuidv7() } } } };
+    };
+    for (const unsafe of ["http://user:pass@outside.invalid/login?token=redirect-secret#fragment", "https://outside.invalid/login?", "https://outside.invalid/login#"]) {
+      const p = unsafe === "http://user:pass@outside.invalid/login?token=redirect-secret#fragment" ? base : anotherAction(base);
+      await f.dispatch("eb.action.begin", p.host, p.begin);
+      const receipt = await toolReceipt(f, p, e => ({ ...e, response: { ...e.response, status: 302, location: unsafe } }));
+      const result = { ...receipt, result: { ...receipt.result, status: 302, location: unsafe } };
+      const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt: result }), p.host);
+      await expect(f.dispatch("eb.action.result", p.host, { engagementId: p.engagementId, requestId: result.requestId, effectId: result.effectId, requestDigest: result.requestDigest, resultRef: artifact.content_ref, resultDigest: digest(result.result) })).rejects.toMatchObject({ code: "authorization_error" });
+    }
+    expect((await f.dispatch("eb.provider.query", base.host, { engagementId: base.engagementId })).accounts.every(a => a.reserved_bytes === 300 && a.consumed_bytes === 0)).toBe(true);
+  });
+});
+
+test("已脱敏的重定向地址必须与原执行证据完全一致", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f); await f.dispatch("eb.action.begin", p.host, p.begin);
+    const anotherAction = () => {
+      const requestId = uuidv7();
+      return { ...p, begin: { ...p.begin, permit: { ...p.begin.permit, requestId, effectId: `${p.execution.fence.runId}:${requestId}`, admission: { ...p.begin.permit.admission, permitId: uuidv7() } } } };
+    };
+    const location = "https://outside.invalid/login";
+    const receipt = await toolReceipt(f, p, e => ({ ...e, response: { ...e.response, status: 302, location } }));
+    const accepted = { ...receipt, result: { ...receipt.result, status: 302, location } };
+    const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt: accepted }), p.host);
+    const input = { engagementId: p.engagementId, requestId: accepted.requestId, effectId: accepted.effectId, requestDigest: accepted.requestDigest, resultRef: artifact.content_ref, resultDigest: digest(accepted.result) };
+    expect(await f.dispatch("eb.action.result", p.host, input)).toMatchObject({ created: true, entry: { state: "result" } });
+    expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 0 && a.consumed_bytes === 7)).toBe(true);
+
+    const other = anotherAction(); await f.dispatch("eb.action.begin", other.host, other.begin);
+    const mismatched = await toolReceipt(f, other, e => ({ ...e, response: { ...e.response, status: 302, location } }));
+    const mismatchedResult = { ...mismatched, result: { ...mismatched.result, status: 302, location: "https://different.invalid/login" } };
+    const mismatchedArtifact = await uploadEbArtifact({ ...f, engagementId: other.engagementId }, other.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: other.engagementId, fence: other.execution.fence, receipt: mismatchedResult }), other.host);
+    await expect(f.dispatch("eb.action.result", other.host, { engagementId: other.engagementId, requestId: mismatchedResult.requestId, effectId: mismatchedResult.effectId, requestDigest: mismatchedResult.requestDigest, resultRef: mismatchedArtifact.content_ref, resultDigest: digest(mismatchedResult.result) })).rejects.toMatchObject({ code: "authorization_error" });
+    expect((await f.dispatch("eb.provider.query", other.host, { engagementId: other.engagementId })).accounts.every(a => a.reserved_bytes === 100 && a.consumed_bytes === 7)).toBe(true);
+  });
+});
+
 
 test("HTTP 证据正文的别 Attempt 请求或字节声明不能借原目录结算", async () => {
   await withEbAuthority(async f => {
