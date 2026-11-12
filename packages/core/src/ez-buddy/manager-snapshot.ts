@@ -6,7 +6,7 @@ import type { EbTransaction } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { canonicalJson } from "./digest.js";
 
-export type RecoverySnapshot = { snapshot_id: string; engagement_id: string; principal_id: string; manager_epoch: number; recovery_incarnation: string; read_seq: number; completed: number };
+export type RecoverySnapshot = { snapshot_id: string; engagement_id: string; principal_id: string; manager_epoch: number; recovery_incarnation: string; read_seq: number; control_revision: number; completed: number };
 export function encodeCursor(body: JsonObject, config: EzBuddyConfiguration): string {
   const signature = createHmac("sha256", config.reconciliationKey).update(canonicalJson(body)).digest("hex");
   return Buffer.from(JSON.stringify({ ...body, signature })).toString("base64url");
@@ -37,8 +37,8 @@ const domains = [
 
 export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow): Promise<RecoverySnapshot> {
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
-  const snapshot: RecoverySnapshot = { snapshot_id: uuidv7(), engagement_id: principal.engagementId, principal_id: principal.id, manager_epoch: control.manager_epoch, recovery_incarnation: control.recovery_incarnation, read_seq: readSeq, completed: 0 };
-  await tx.sql.run("INSERT INTO eb_manager_recovery_snapshots(snapshot_id,engagement_id,principal_id,manager_epoch,recovery_incarnation,read_seq,completed) VALUES(?,?,?,?,?,?,0)", snapshot.snapshot_id, snapshot.engagement_id, snapshot.principal_id, snapshot.manager_epoch, snapshot.recovery_incarnation, snapshot.read_seq);
+  const snapshot: RecoverySnapshot = { snapshot_id: uuidv7(), engagement_id: principal.engagementId, principal_id: principal.id, manager_epoch: control.manager_epoch, recovery_incarnation: control.recovery_incarnation, read_seq: readSeq, control_revision: control.revision, completed: 0 };
+  await tx.sql.run("INSERT INTO eb_manager_recovery_snapshots(snapshot_id,engagement_id,principal_id,manager_epoch,recovery_incarnation,read_seq,control_revision,completed) VALUES(?,?,?,?,?,?,?,0)", snapshot.snapshot_id, snapshot.engagement_id, snapshot.principal_id, snapshot.manager_epoch, snapshot.recovery_incarnation, snapshot.read_seq, snapshot.control_revision);
   for (const domain of domains) {
     const fields = domain.columns.map(column => `'${column}',${column}`);
     if ("body" in domain) for (const key of domain.body) fields.push(`'${key}',json_extract(body,'$.${key}')`);

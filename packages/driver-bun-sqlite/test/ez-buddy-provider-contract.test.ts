@@ -26,7 +26,7 @@ test("公开类型允许精确Provider权限和读取冻结费率且提交输入
   try {
     const filename = join(directory, "consumer.ts");
     await writeFile(filename, `import { createPrincipal, type PrincipalCapability } from "@taric/core";
-import type { CommitTestPlanInput, TestPlanRevision } from "@taric/schemas";
+import type { CommitTestPlanInput, TestPlanRevision, EbApplicationCommand } from "@taric/schemas";
 const grants: PrincipalCapability[] = ["provider_request", "provider_settle", "provider_read"];
 createPrincipal("host", "测试宿主", "测试项目", grants);
 const rates: TestPlanRevision["providerRates"] = { inputMicrosPerMillion: 1, outputMicrosPerMillion: 2, cacheReadMicrosPerMillion: 1, cacheWriteMicrosPerMillion: 1 };
@@ -34,6 +34,8 @@ type Assert<T extends true> = T;
 type 无调用方费率 = Assert<"providerRates" extends keyof CommitTestPlanInput["revision"] ? false : true>;
 type 无泛化权限 = Assert<"provider" extends PrincipalCapability ? false : true>;
 void rates;
+// @ts-expect-error 全局创建命令禁止携带项目身份
+const invalidCreate: EbApplicationCommand = { operation: "eb.engagement.create", engagementId: "伪造项目", requestId: "请求", expectedRevision: 0, body: {} };
 `);
     const program = ts.createProgram([filename], { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, target: ts.ScriptTarget.ES2022, strict: true, skipLibCheck: true, noEmit: true });
     const diagnostics = ts.getPreEmitDiagnostics(program).map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));

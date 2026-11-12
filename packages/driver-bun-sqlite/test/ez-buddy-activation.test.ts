@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createPrincipal, registerTransportPrincipal, uuidv7 } from "@taric/core";
-import { withEbAuthority, signedReceipt, approvedBuildDigest } from "../../core/test/helpers/ez-buddy.mjs";
+import { withEbAuthority, signedReceipt, approvedBuildDigest, completeEbRecovery } from "../../core/test/helpers/ez-buddy.mjs";
 
 import { ensureApprovedScope } from "../../core/test/scope-fixture.mjs";
 
@@ -58,6 +58,7 @@ test("只有当前主机的正式签名空盘点可以开门并持久保存", as
   await withEbAuthority(async (f: Fixture) => {
     await activate(f);
     expect((await f.driver.get("SELECT launch_gate FROM eb_engagement_control WHERE engagement_id=?", f.engagementId)).launch_gate).toBe("closed");
+    await completeEbRecovery(f);
     const input = readyInput(f);
     expect(await f.dispatch("eb.authority.ready", f.host, input)).toEqual({ managerEpoch: 1, revision: 2, executionGeneration: 0 });
     await f.closeAndReopen();
@@ -71,6 +72,7 @@ test("只有当前主机的正式签名空盘点可以开门并持久保存", as
 test("盘点拒绝错签名、篡改清单、旧epoch、旧修订和不明资源", async () => {
   await withEbAuthority(async (f: Fixture) => {
     await activate(f);
+    await completeEbRecovery(f);
     const input = readyInput(f);
     for (const receipt of [{ ...input.reconciliationReceipt, signature: "0".repeat(64) }, { ...input.reconciliationReceipt, inventoryDigest: approvedBuildDigest }]) await expect(f.dispatch("eb.authority.ready", f.host, { ...input, reconciliationReceipt: receipt })).rejects.toMatchObject({ code: "invalid_receipt" });
     for (const context of [{ managerEpoch: 0 }, { expectedRevision: 0 }]) await expect(f.dispatch("eb.authority.ready", f.host, readyInput(f, context))).rejects.toMatchObject({ code: "stale_version" });
@@ -95,6 +97,7 @@ test("审计写入失败回滚激活、请求号和epoch", async () => {
 test("盘点签名绑定项目、epoch、修订且旧证明不能再次开门", async () => {
   await withEbAuthority(async (f: Fixture) => {
     await activate(f);
+    await completeEbRecovery(f);
     const input = readyInput(f);
     for (const context of [{ engagementId: "019a0000-0000-7000-8000-000000000001" }, { managerEpoch: 2 }, { expectedRevision: 2 }]) {
       const receipt = signedReceipt({ ...input, ...context });
@@ -148,6 +151,7 @@ test("内部栅栏复用真实WorkRun并拒绝旧epoch、错Attempt和过期租�
 test("盘点审计失败同时回滚证明使用记录和启动门", async () => {
   await withEbAuthority(async (f: Fixture) => {
     await activate(f);
+    await completeEbRecovery(f);
     const input = readyInput(f);
     await f.driver.exec("CREATE TRIGGER eb_ready_failure BEFORE INSERT ON events WHEN NEW.event_type='eb.authority.ready' BEGIN SELECT RAISE(ABORT,'盘点审计故障'); END");
     await expect(f.dispatch("eb.authority.ready", f.host, input)).rejects.toMatchObject({ code: "internal_error" });

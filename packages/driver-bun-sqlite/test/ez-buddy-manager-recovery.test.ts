@@ -143,3 +143,19 @@ test("恢复补建停止意图沿用Authority已绑定启动身份而无需调�
     expect(stop.physicalIdentity).toEqual(identity);
   });
 });
+
+for (const mode of ["没有快照", "只读取第一页", "耗尽后发生新写入"]) test(`合法ready签名在${mode}时仍拒绝开门`, async () => {
+  await withEbAuthority(async f => {
+    const { signedReceipt } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const activated = await f.dispatch("eb.authority.activate", f.host, f.activation());
+    for (let index = 0; index < 2; index++) await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: `盘点${index}`, root: `${f.contentRoot}/盘点${index}`, mode: "host-session" });
+    if (mode !== "没有快照") {
+      const snapshot = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: mode === "只读取第一页" ? 1 : 100 });
+      expect(snapshot.completeness).toBe(mode === "只读取第一页" ? "partial" : "complete");
+    }
+    if (mode === "耗尽后发生新写入") await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: "后到会话", root: `${f.contentRoot}/后到会话`, mode: "host-session" });
+    const context = { engagementId: f.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
+    await expect(f.dispatch("eb.authority.ready", f.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context) })).rejects.toMatchObject({ code: "invalid_receipt" });
+    expect(await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId })).toMatchObject({ launchGate: "closed" });
+  });
+});

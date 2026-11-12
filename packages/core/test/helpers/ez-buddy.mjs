@@ -50,10 +50,17 @@ export async function withEbAuthority(callback, configOverrides = {}) {
   finally { for (const service of services.reverse()) await service.close(); await rm(directory, { recursive: true, force: true }); }
 }
 
+export async function completeEbRecovery(f, engagementId = f.engagementId, host = f.host) {
+  let page = await f.dispatch("eb.manager.recovery.query", host, { engagementId, limit: 100 });
+  while (page.cursor) page = await f.dispatch("eb.manager.recovery.query", host, { engagementId, limit: 100, cursor: page.cursor });
+  if (page.completeness !== "complete") throw new Error("测试恢复快照没有耗尽");
+  return page;
+}
 export async function readyEbAuthority(f) {
   const current = await f.driver.get("SELECT * FROM eb_engagement_control WHERE engagement_id=?", f.engagementId);
   if (current?.launch_gate === "open") return { revision: current.revision, managerEpoch: current.manager_epoch };
   const activated = await f.dispatch("eb.authority.activate", f.host, f.activation());
+  await completeEbRecovery(f);
   const context = { engagementId: f.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
   return f.dispatch("eb.authority.ready", f.host, { ...context, requestId: "盘点一", reconciliationReceipt: signedReceipt(context) });
 }

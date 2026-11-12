@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { createPrincipal, describeOperationAccess, uuidv7 } from "../../core/dist/index.js";
-import { withEbAuthority, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
+import { withEbAuthority, completeEbRecovery, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
 import { join } from "node:path";
 import { prepareWorkbench } from "./ez-buddy-engagement-coverage.test.ts";
 
@@ -12,6 +12,7 @@ async function liveSolver(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0
   f.setClock(new Date(Date.parse(p.plan.plan.budgets.deadlineAt) - 1000).toISOString());
   const activated = await f.dispatch("eb.authority.activate", p.host, { ...f.activation(), engagementId: p.engagementId });
   const context = { engagementId: p.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
+  await completeEbRecovery(f, p.engagementId, p.host);
   const ready = await f.dispatch("eb.authority.ready", p.host, { ...context, requestId: uuidv7(), reconciliationReceipt: { supervisorIncarnation: "主机一:启动一:监管一", inventoryDigest: `sha256:${"d".repeat(64)}`, observedAt: await f.driver.now(), unresolvedIds: [], signature: "0".repeat(64) } }).catch(async () => {
     const { signedReceipt } = await import("../../core/test/helpers/ez-buddy.mjs");
     return f.dispatch("eb.authority.ready", p.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context, { observedAt: await f.driver.now() }) });

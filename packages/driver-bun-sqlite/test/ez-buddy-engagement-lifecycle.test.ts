@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { uuidv7, createPrincipal } from "../../core/dist/index.js";
 import { prepareWorkbench } from "./ez-buddy-engagement-coverage.test.ts";
-import { withEbAuthority, signedReceipt, ebDigest, physicalProof, signEbPhysical, currentEbManager } from "../../core/test/helpers/ez-buddy.mjs";
+import { withEbAuthority, completeEbRecovery, signedReceipt, ebDigest, physicalProof, signEbPhysical, currentEbManager } from "../../core/test/helpers/ez-buddy.mjs";
 
 async function runningWorkbench(f) {
  const p = await prepareWorkbench(f);
@@ -10,7 +10,8 @@ async function runningWorkbench(f) {
  f.setClock(new Date(Date.parse(p.plan.plan.budgets.deadlineAt)-1000).toISOString());
  const activated = await f.dispatch("eb.authority.activate", p.host, { ...f.activation(), engagementId: p.engagementId });
  const context = { engagementId: p.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
- const ready = await f.dispatch("eb.authority.ready", p.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context, { observedAt: await f.driver.now() }) });
+ await completeEbRecovery(f, p.engagementId, p.host);
+  const ready = await f.dispatch("eb.authority.ready", p.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context, { observedAt: await f.driver.now() }) });
  const budget = { tokens: 1000, bytes: 10000, costMicros: 10000, currency: "USD" };
  const modelAuthorization = await f.dispatch("eb.processing.authorize", p.actor, { engagementId: p.engagementId, requestId: uuidv7(), roles: ["solver"], sourceRefs: [], expiresAt: p.plan.plan.budgets.deadlineAt, budget, policyDigest: ebDigest({ policy: "模型处理" }), approvalRef: "测试批准模型" });
  const assignmentInput = { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: ready.revision, taskManifest: { title: "收尾测试", objective: "只读验证", acceptanceCriteria: ["完整收尾"], coverageManifestRef: projection.manifestRef, coverageCellRefs: projection.bindings.map(c => c.cellId), sourceRefs: [p.artifact.content_ref] }, scopeRevision: p.scope.scope.scopeRevision, deadlineAt: p.plan.plan.budgets.deadlineAt, budget, processingAuthorizationRef: modelAuthorization.processingAuthorizationRef };

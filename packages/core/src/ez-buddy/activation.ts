@@ -71,6 +71,9 @@ export async function readyAuthority(tx: EbTransaction, principal: EbPrincipal, 
   const recoveryBlockers = await currentRecoveryBlockers(tx, request.engagementId);
   const physicalQuarantine = await tx.sql.get("SELECT request_id FROM eb_manager_recoveries WHERE engagement_id=? AND physical_ids<>'[]' LIMIT 1", request.engagementId);
   if (unresolved || actions || effects || recoveryBlockers.length || physicalQuarantine) throw new DomainError("invalid_receipt", "权威记录仍有未清理执行、请求、交付或物理隔离");
+  const snapshot = await tx.sql.get<{ completed: number; control_revision: number; read_seq: number }>("SELECT completed,control_revision,read_seq FROM eb_manager_recovery_snapshots WHERE engagement_id=? AND principal_id=? AND manager_epoch=? AND recovery_incarnation=? ORDER BY snapshot_id DESC LIMIT 1", request.engagementId, principal.id, request.managerEpoch, row.recovery_incarnation);
+  const currentSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
+  if (!snapshot || snapshot.completed !== 1 || snapshot.control_revision !== row.revision || snapshot.read_seq !== currentSeq) throw new DomainError("invalid_receipt", "当前控制域尚无耗尽且未过期的完整恢复快照");
   await tx.sql.run("INSERT INTO eb_reconciliation_receipts(signature,engagement_id,manager_epoch,revision,receipt,used_at) VALUES(?,?,?,?,?,?)", signature, request.engagementId, request.managerEpoch, request.expectedRevision, JSON.stringify(request.reconciliationReceipt), await tx.sql.now());
   const changed = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1, launch_gate='open', reconciliation_receipt=? WHERE engagement_id=? AND revision=? AND manager_epoch=? AND owner_host=? AND launch_gate='closed'", JSON.stringify(request.reconciliationReceipt), request.engagementId, request.expectedRevision, request.managerEpoch, principal.id);
   if (changed.changes !== 1) throw new DomainError("stale_version", "盘点修订已过期或启动门已打开");

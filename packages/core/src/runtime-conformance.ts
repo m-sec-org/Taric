@@ -497,6 +497,9 @@ export async function verifyEzBuddyActivationConformance(store: AuthorityStore, 
   assert.deepEqual(activated, { managerEpoch: 1, revision: 1, executionGeneration: 0 });
   assert.deepEqual(successful(await service.dispatch("eb.authority.activate", host, request)), activated);
   failed(await service.dispatch("eb.authority.activate", host, { ...request, requestId: "认证旧修订" }), "stale_version");
+  let recovery = successful(await service.dispatch("eb.manager.recovery.query", host, { engagementId, limit: 100 }));
+  while (typeof recovery.cursor === "string") recovery = successful(await service.dispatch("eb.manager.recovery.query", host, { engagementId, limit: 100, cursor: recovery.cursor }));
+  assert.equal(recovery.completeness, "complete", "首次开门前必须耗尽真实恢复快照");
   const receipt = { supervisorIncarnation: request.supervisorIncarnation, inventoryDigest: sha256("[]"), observedAt: new Date().toISOString(), unresolvedIds: [] };
   const context = { protocol: "ez-buddy-lifecycle/1", operation: "eb.authority.ready", engagementId, managerEpoch: 1, expectedRevision: 1, receipt };
   const signature = createHmac("sha256", configuration.reconciliationKey).update(canonicalJson(context)).digest("hex");
