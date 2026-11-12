@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createPrincipal, uuidv7, digest } from "../../core/dist/index.js";
 import { withEbAuthority, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
-import { prepareToolExecution } from "./helpers/tool-effects.ts";
+import { prepareToolExecution, toolReceipt } from "./helpers/tool-effects.ts";
 
 test("原生推荐不能绑定工具请求号且原生授权没有本次创建资格", async () => {
   await withEbAuthority(async f => {
@@ -51,7 +51,7 @@ test("结果Artifact提交后ACK重放只查同一回执且预算只结算一次
   await withEbAuthority(async f => {
     const p = await prepareToolExecution(f);
     await f.dispatch("eb.action.begin", p.host, p.begin);
-    const receipt = { effectId: p.begin.permit.effectId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, usage: { byteSource: "transport", requestBytes: 3, responseBytes: 4 }, result: { status: 200, body: { text: "已脱敏结果" } } };
+    const receipt = await toolReceipt(f, p);
     const bytes = JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt });
     const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, bytes, p.host);
     const request = { engagementId: p.engagementId, requestId: receipt.requestId, requestDigest: receipt.requestDigest, effectId: receipt.effectId, resultRef: artifact.content_ref, resultDigest: digest(receipt.result) };
@@ -81,7 +81,7 @@ test("范围过期后仍可把已签发动作持久标记未知且不能重开�
     await f.dispatch("eb.action.begin", p.host, p.begin);
     f.setClock(new Date(Date.parse(p.scope.scope.validUntil) + 1).toISOString());
     const identity = { engagementId: p.engagementId, requestId: p.begin.permit.requestId, effectId: p.begin.permit.effectId, requestDigest: p.input.requestDigest };
-    await expect(f.dispatch("eb.action.unknown", p.host, { ...identity, reason: "截止时响应仍未知" })).resolves.toMatchObject({ entry: { state: "unknown" } });
+    expect(await f.dispatch("eb.action.unknown", p.host, { ...identity, reason: "截止时响应仍未知" })).toMatchObject({ entry: { state: "unknown" } });
     expect(await f.dispatch("eb.action.begin", p.host, p.begin)).toMatchObject({ created: false, entry: { state: "unknown" } });
     expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 100)).toBe(true);
   });
@@ -91,11 +91,11 @@ test("范围到期后真实Artifact仍可结算既有动作且不恢复发送资
   await withEbAuthority(async f => {
     const p = await prepareToolExecution(f);
     await f.dispatch("eb.action.begin", p.host, p.begin);
-    const receipt = { effectId: p.begin.permit.effectId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, usage: { byteSource: "transport", requestBytes: 3, responseBytes: 4 }, result: { status: 200 } };
+    const receipt = await toolReceipt(f, p);
     const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt }), p.host);
     f.setClock(new Date(Date.parse(p.scope.scope.validUntil) + 1).toISOString());
     const input = { engagementId: p.engagementId, requestId: receipt.requestId, requestDigest: receipt.requestDigest, effectId: receipt.effectId, resultRef: artifact.content_ref, resultDigest: digest(receipt.result) };
-    await expect(f.dispatch("eb.action.result", p.host, input)).resolves.toMatchObject({ created: true, entry: { state: "result" } });
+    expect(await f.dispatch("eb.action.result", p.host, input)).toMatchObject({ created: true, entry: { state: "result" } });
     expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 0 && a.consumed_bytes === 7)).toBe(true);
   });
 });
@@ -136,10 +136,48 @@ test("实际用量缺失伪造溢出或超预留均不能结算原有三个账�
   await withEbAuthority(async f => {
     const p = await prepareToolExecution(f); await f.dispatch("eb.action.begin", p.host, p.begin);
     for (const usage of [undefined, { byteSource: "model", requestBytes: 1, responseBytes: 2 }, { byteSource: "transport", requestBytes: -1, responseBytes: 2 }, { byteSource: "transport", requestBytes: 0.5, responseBytes: 2 }, { byteSource: "transport", requestBytes: Number.MAX_SAFE_INTEGER, responseBytes: 1 }, { byteSource: "transport", requestBytes: 1, responseBytes: 100 }, { byteSource: "transport", requestBytes: 1, responseBytes: 2, forged: true }]) {
-      const receipt = { effectId: p.begin.permit.effectId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, ...(usage ? { usage } : {}), result: { status: 200 } };
+      const valid = await toolReceipt(f, p);
+      const receipt = { ...valid, effectId: p.begin.permit.effectId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, usage, result: valid.result };
       const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt }), p.host);
       await expect(f.dispatch("eb.action.result", p.host, { engagementId: p.engagementId, requestId: receipt.requestId, effectId: receipt.effectId, requestDigest: receipt.requestDigest, resultRef: artifact.content_ref, resultDigest: digest(receipt.result) })).rejects.toMatchObject({ code: "authorization_error" });
       expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 100 && a.consumed_bytes === 0)).toBe(true);
     }
+  });
+});
+
+
+test("HTTP 证据必须属于原执行会话且实际长度不能冒充声明用量", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f); await f.dispatch("eb.action.begin", p.host, p.begin);
+    const valid = await toolReceipt(f, p), unrelated = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, "body", p.host);
+    for (const body of [{ ...valid.result.body, artifactRef: unrelated.content_ref }, { ...valid.result.body, byteLength: 3 }]) {
+      const receipt = { ...valid, result: { ...valid.result, body } };
+      const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt }), p.host);
+      await expect(f.dispatch("eb.action.result", p.host, { engagementId: p.engagementId, requestId: receipt.requestId, effectId: receipt.effectId, requestDigest: receipt.requestDigest, resultRef: artifact.content_ref, resultDigest: digest(receipt.result) })).rejects.toMatchObject({ code: "authorization_error" });
+    }
+    expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 100 && a.consumed_bytes === 0)).toBe(true);
+  });
+});
+
+
+test("HTTP 证据正文的别 Attempt 请求或字节声明不能借原目录结算", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f); await f.dispatch("eb.action.begin", p.host, p.begin);
+    const edits = [e => ({ ...e, fence: { ...e.fence, attemptId: uuidv7() } }), e => ({ ...e, requestDigest: digest({ forged: true }) }), e => ({ ...e, response: { ...e.response, byteLength: 99 } }), e => ({ ...e, request: { ...e.request, byteLength: 2 } }), e => ({ ...e, response: { ...e.response, bodyHash: "伪造" } })];
+    for (const edit of edits) {
+      const receipt = await toolReceipt(f, p, edit);
+      const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt }), p.host);
+      await expect(f.dispatch("eb.action.result", p.host, { engagementId: p.engagementId, requestId: receipt.requestId, effectId: receipt.effectId, requestDigest: receipt.requestDigest, resultRef: artifact.content_ref, resultDigest: digest(receipt.result) })).rejects.toMatchObject({ code: "authorization_error" });
+    }
+    expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 100 && a.consumed_bytes === 0)).toBe(true);
+  });
+});
+
+test("已绑定真实执行会话的过期动作仍能持久标记未知且不释放预留", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f); await f.dispatch("eb.action.begin", p.host, p.begin); await toolReceipt(f, p);
+    f.setClock(new Date(Date.parse(p.scope.scope.validUntil) + 1).toISOString());
+    expect(await f.dispatch("eb.action.unknown", p.host, { engagementId: p.engagementId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, effectId: p.begin.permit.effectId, reason: "原执行已经过期但请求结果未确认" })).toMatchObject({ entry: { state: "unknown" } });
+    expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 100 && a.consumed_bytes === 0)).toBe(true);
   });
 });

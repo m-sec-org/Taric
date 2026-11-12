@@ -30,8 +30,18 @@ export async function prepareToolExecution(f, options: { credential?: boolean } 
   const authorized = await call("eb.processing.authorize", { requestId: uuidv7(), roles: ["solver"], sourceRefs: [source.content_ref], expiresAt: deadlineAt, budget, policyDigest: digest({ purpose: "solver" }), approvalRef: "测试批准模型" });
   const assignment = await f.dispatch("eb.assignment.create", host, { engagementId, requestId: uuidv7(), expectedRevision: ready.revision, taskManifest: { title: "工具范围分派", objective: "仅访问本资产", acceptanceCriteria: ["持久一次请求"], coverageManifestRef: projection.manifestRef, coverageCellRefs: [projection.bindings[0].cellId], sourceRefs: [source.content_ref] }, scopeRevision: scope.scope.scopeRevision, deadlineAt, budget, processingAuthorizationRef: authorized.processingAuthorizationRef });
   const execution = await f.dispatch("eb.job.claim", host, { engagementId, jobId: assignment.jobId });
+  const runSessionId = `工具执行:${execution.fence.attemptId}`;
+
   const input = { engagementId, scopeRevision: scope.scope.scopeRevision, assetId: projection.bindings[0].assetId, actionKind: "读取", target: assets.assets.find(a => a.assetId === projection.bindings[0].assetId).canonicalTarget, port: 80, credentialRef: null, sourceRefs: [source.content_ref], fence: execution.fence, processingAuthorizationRef: authorized.processingAuthorizationRef, method: "GET", requestDigest: digest({ request: "固定完整请求" }) };
   const requestId = uuidv7(), expiresAt = new Date(Date.now() + 30000).toISOString();
   const begin = { engagementId, permit: { effectId: `${execution.fence.runId}:${requestId}`, requestId, requestDigest: input.requestDigest, runId: execution.fence.runId, fence: execution.fence, scopeRevision: input.scopeRevision, scopeInput: input, admission: { policyDigest: scope.scope.digest, scopeRevision: input.scopeRevision, permitId: uuidv7(), requestDigest: input.requestDigest, fence: execution.fence, expiresAt }, reservation: { tokens: 1, bytes: 100, costMicros: 0, deadlineAt: expiresAt } } };
-  return { engagement, engagementId, actor, host, call, assets, scope, plan, source, credential, sessionId, assignment, execution, input, begin };
+  return { engagement, engagementId, actor, host, call, assets, scope, plan, source, credential, sessionId, runSessionId, assignment, execution, input, begin };
+}
+
+export async function toolReceipt(f, p, edit = (value) => value) {
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: p.runSessionId, root: join(f.contentRoot, `执行-${p.execution.fence.attemptId}`), mode: "run-bound", work_run_id: p.execution.fence.runId, attempt_id: p.execution.fence.attemptId, generation: p.execution.fence.generation, owner_host: p.execution.fence.owner });
+  const usage = { byteSource: "transport", requestBytes: 3, responseBytes: 4 };
+  const envelope = { version: "eb.http.evidence/1", engagementId: p.engagementId, jobId: p.assignment.jobId, fence: p.execution.fence, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, request: { method: p.input.method, url: p.input.target, byteLength: 3, bodyHash: digest("req") }, response: { status: 200, byteLength: 4, bodyHash: digest("body"), mediaType: "text/plain", charset: "utf-8", text: "body" }, usage, network: { address: "127.0.0.1", family: 4, port: p.input.port, resolvedAt: new Date().toISOString(), connectedAt: new Date().toISOString() } };
+  const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.runSessionId, JSON.stringify(edit(envelope)), p.host);
+  return { effectId: p.begin.permit.effectId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, usage, result: { status: 200, finalUrl: p.input.target, body: { kind: "text", mediaType: "text/plain", charset: "utf-8", text: "body", byteLength: 4, artifactRef: artifact.content_ref } } };
 }

@@ -1,5 +1,5 @@
 import { validateScope } from "./ez-buddy/scope-admission.js";
-import { beginToolAction, unknownToolAction, queryToolAction, prepareToolResult, verifyToolResult, commitToolResult } from "./ez-buddy/tool-effects.js";
+import { beginToolAction, unknownToolAction, queryToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
 import { archiveEngagement, queryArchiveReceipt } from "./ez-buddy/engagement-archive.js";
 import { putAssets, queryAssets, putTestItems, queryTestItems, commitScope, queryScope, commitPlan, queryPlan, queryScopeProjection } from "./ez-buddy/engagement-scope.js";
 import { projectCoverage, queryCoverage } from "./ez-buddy/engagement-coverage.js";
@@ -1903,7 +1903,9 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         const input = request as unknown as import("@taric/schemas").EbActionResultRequest;
                         const prepared = await store.withEzBuddyTransaction(actor, "eb.action.query", async tx => { await checkLifecycleSession(tx); return prepareToolResult(tx, actor, input); });
                         const verified = await verifyToolResult(prepared, source => artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, max_response_bytes: 65536, principal_id: actor.id }));
-                        return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async tx => { await checkLifecycleSession(tx); return commitToolResult(tx, actor, input, verified); }) };
+                        const attributed = await store.withEzBuddyTransaction(actor, "eb.action.query", async tx => { await checkLifecycleSession(tx); return prepareToolEvidence(tx, actor, verified); });
+                        const evidenced = await verifyToolEvidence(attributed, (source, chunk_cursor) => artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, ...(chunk_cursor ? { chunk_cursor } : {}), max_response_bytes: 16384, principal_id: actor.id }));
+                        return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async tx => { await checkLifecycleSession(tx); return commitToolResult(tx, actor, input, evidenced); }) };
                     }
                     if (operation === "eb.provider.settle") {
                         const input = request as unknown as import("@taric/schemas").EbProviderSettleRequest;

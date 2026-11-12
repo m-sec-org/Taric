@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { createHash } from "node:crypto";
 import type { EbActionBeginRequest, EbActionIdentity, EbActionQueryRequest, EbActionResultRequest, EbActionUnknownRequest, EbActionEntry, EbPrincipal, EbToolEffectPermit, EbToolEffectReceipt, JsonObject } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -77,7 +78,7 @@ export async function unknownToolAction(tx: EbTransaction, actor: EbPrincipal, i
   if (action.binding.receipt || action.row.status === "unknown") { tx.auditSuppressed = true; return { created: false, ...output(action) }; }
   return { created: true, ...output(await transition(tx, actor, action, "unknown", { ...action.binding, error: "工具结果未确认，禁止重放" })) };
 }
-export type ToolResultPreparation = { action: ReadAction; source: CatalogSource; requestHash: string; bindingHash: string; receipt?: EbToolEffectReceipt };
+export type ToolResultPreparation = { action: ReadAction; source: CatalogSource; requestHash: string; bindingHash: string; receipt?: EbToolEffectReceipt; evidence?: CatalogSource };
 export async function prepareToolResult(tx: EbTransaction, actor: EbPrincipal, input: EbActionResultRequest): Promise<ToolResultPreparation> {
   const action = await read(tx, actor, input.requestId);
   if (!action) throw new DomainError("conflict", "工具结果缺少持久 Action");
@@ -98,10 +99,46 @@ export async function verifyToolResult(prepared: ToolResultPreparation, readByte
   if (!usage || typeof usage !== "object" || Array.isArray(usage) || Object.keys(usage).sort().join(",") !== "byteSource,requestBytes,responseBytes" || usage.byteSource !== "transport" || !Number.isSafeInteger(usage.requestBytes) || usage.requestBytes < 0 || !Number.isSafeInteger(usage.responseBytes) || usage.responseBytes < 0 || !Number.isSafeInteger(usage.requestBytes + usage.responseBytes) || usage.requestBytes + usage.responseBytes > permit.reservation.bytes) throw new DomainError("authorization_error", "工具结果实际传输用量无效或超出原预留");
   return { ...prepared, receipt };
 }
+export async function prepareToolEvidence(tx: EbTransaction, actor: EbPrincipal, prepared: ToolResultPreparation): Promise<ToolResultPreparation> {
+  const receipt = prepared.receipt!, permit = prepared.action.binding.permit, result = receipt.result, body = result.body as JsonObject;
+  if (Object.keys(result).sort().join(",") !== "body,finalUrl,status" || !Number.isSafeInteger(result.status) || Number(result.status) < 100 || Number(result.status) > 599 || result.finalUrl !== permit.scopeInput.target || !body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).sort().join(",") !== "artifactRef,byteLength,charset,kind,mediaType,text" || body.kind !== "text" || typeof body.text !== "string" || Buffer.byteLength(body.text) > 8192 || typeof body.mediaType !== "string" || !body.mediaType || typeof body.charset !== "string" || !body.charset || body.byteLength !== receipt.usage.responseBytes || typeof body.artifactRef !== "string") throw new DomainError("authorization_error", "HTTP 结果结构或实际响应实体长度不符合严格合同");
+  const source = await catalogSource(tx, actor, body.artifactRef);
+  if (!source || source.row.work_run_id !== permit.fence.runId || source.row.attempt_id !== permit.fence.attemptId || source.row.generation !== permit.fence.generation) throw new DomainError("authorization_error", "HTTP 完整证据必须属于原执行且字节长度必须相符");
+  const session = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", actor.engagementId, source.sessionId);
+  const historical = await historicalExecution(tx.sql, actor.engagementId, permit.fence);
+  if (!session || session.mode !== "run-bound" || session.work_run_id !== permit.fence.runId || session.attempt_id !== permit.fence.attemptId || session.generation !== permit.fence.generation || session.owner_host !== permit.fence.owner || historical.attemptBody.task_session_ref !== source.sessionId) throw new DomainError("authorization_error", "HTTP 完整证据没有原始执行会话归属");
+  return { ...prepared, evidence: source };
+}
+export async function verifyToolEvidence(prepared: ToolResultPreparation, readBytes: (source: CatalogSource, cursor?: string) => Promise<Record<string, unknown>>): Promise<ToolResultPreparation> {
+  const source = prepared.evidence!;
+  if (Number(source.row.byte_length) > 8 * 1048576) throw new DomainError("authorization_error", "HTTP 完整证据超过宿主响应上限");
+  const parts: Buffer[] = [];
+  const hash = createHash("sha256"); let cursor: string | undefined, length = 0;
+  do {
+    const page = await readBytes(source, cursor), bytes = Buffer.from(String(page.data), "base64");
+    if (page.content_ref !== source.ref || page.content_hash !== source.row.content_hash || page.chunk_verified !== true || page.byte_offset !== length || page.byte_length !== bytes.length || bytes.length === 0 && Number(source.row.byte_length) !== 0) throw new DomainError("conflict", "HTTP 完整证据分页或正文校验失败");
+    length += bytes.length; if (length > Number(source.row.byte_length)) throw new DomainError("conflict", "HTTP 完整证据超出已保存实体长度");
+    parts.push(bytes); hash.update(bytes); cursor = typeof page.next_cursor === "string" ? page.next_cursor : undefined;
+  } while (cursor);
+  if (length !== source.row.byte_length || `sha256:${hash.digest("hex")}` !== source.row.content_hash) throw new DomainError("conflict", "HTTP 完整证据实体长度或摘要不符");
+  let envelope: JsonObject;
+  try { envelope = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts))); } catch { throw new DomainError("authorization_error", "HTTP 完整证据必须是严格 UTF-8 JSON"); }
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) throw new DomainError("authorization_error", "HTTP 完整证据必须是对象");
+  const permit = prepared.action.binding.permit, receipt = prepared.receipt!, body = receipt.result.body as JsonObject;
+  const request = envelope.request as JsonObject, response = envelope.response as JsonObject, network = envelope.network as JsonObject;
+  const object = (value: unknown): value is JsonObject => Boolean(value && typeof value === "object" && !Array.isArray(value));
+  if (!object(envelope) || Object.keys(envelope).sort().join(",") !== "engagementId,fence,jobId,network,request,requestDigest,requestId,response,usage,version" || envelope.version !== "eb.http.evidence/1" || envelope.engagementId !== permit.scopeInput.engagementId || envelope.jobId !== prepared.action.binding.jobId || digest(envelope.fence as JsonObject) !== digest(permit.fence) || envelope.requestId !== permit.requestId || envelope.requestDigest !== permit.requestDigest || digest(envelope.usage as JsonObject) !== digest(receipt.usage)) throw new DomainError("authorization_error", "HTTP 证据正文没有绑定原始 Job、请求、用量和完整执行栅栏");
+  if (!object(request) || Object.keys(request).sort().join(",") !== "bodyHash,byteLength,method,url" || request.method !== permit.scopeInput.method || request.url !== permit.scopeInput.target || request.byteLength !== receipt.usage.requestBytes || typeof request.bodyHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(request.bodyHash) || !object(response) || Object.keys(response).sort().join(",") !== "bodyHash,byteLength,charset,mediaType,status,text" || response.status !== receipt.result.status || response.byteLength !== receipt.usage.responseBytes || response.byteLength !== body.byteLength || response.mediaType !== body.mediaType || response.charset !== body.charset || typeof response.text !== "string" || !response.text.startsWith(String(body.text)) || typeof response.bodyHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(response.bodyHash)) throw new DomainError("authorization_error", "HTTP 实体计数、原始摘要或脱敏预览与持久证据不符");
+  if (!object(network) || Object.keys(network).sort().join(",") !== "address,connectedAt,family,port,resolvedAt" || typeof network.address !== "string" || isIP(network.address) !== network.family || network.port !== permit.scopeInput.port || typeof network.resolvedAt !== "string" || !network.resolvedAt.endsWith("Z") || !Number.isFinite(Date.parse(network.resolvedAt)) || typeof network.connectedAt !== "string" || !network.connectedAt.endsWith("Z") || !Number.isFinite(Date.parse(network.connectedAt))) throw new DomainError("authorization_error", "HTTP 真实对端或连接时间出处无效");
+  return prepared;
+}
 export async function commitToolResult(tx: EbTransaction, actor: EbPrincipal, input: EbActionResultRequest, prepared: ToolResultPreparation): Promise<JsonObject> {
   const action = await read(tx, actor, input.requestId), source = await catalogSource(tx, actor, input.resultRef);
   if (!action || !source || source.catalogDigest !== prepared.source.catalogDigest || prepared.requestHash !== digest(input) || !prepared.receipt) throw new DomainError("stale_version", "工具结果在验证后变化");
   assertIdentity(action, input);
+  const evidence = prepared.evidence && await catalogSource(tx, actor, prepared.evidence.ref);
+  if (!evidence || evidence.catalogDigest !== prepared.evidence!.catalogDigest) throw new DomainError("stale_version", "HTTP 完整证据目录在结算前变化");
+  await prepareToolEvidence(tx, actor, prepared);
   if (input.resultDigest !== digest(prepared.receipt.result)) throw new DomainError("idempotency_conflict", "工具结果摘要与真实正文不符");
   if (action.binding.receipt) { tx.auditSuppressed = true; return { created: false, ...output(action) }; }
   if (digest(action.binding as unknown as JsonObject) !== prepared.bindingHash) throw new DomainError("stale_version", "工具状态在读取结果期间改变");

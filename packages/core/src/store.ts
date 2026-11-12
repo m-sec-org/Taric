@@ -948,6 +948,7 @@ export class AuthorityStore {
         kind: "checkpoint" | "action" | "result" | "error";
         reference_id: string;
         metadata: Record<string, unknown>;
+        historicalTool?: boolean;
     }): Promise<Awaited<Record<string, unknown>>> {
         if (!input.session_id)
             return { execution_id: input.reference_id, sidecar_status: "unbound" };
@@ -956,7 +957,7 @@ export class AuthorityStore {
         } | undefined;
         if (!binding?.root)
             throw new ContractValidationError("authorization_error", "execution sidecar requires a registered task session");
-        if (input.work_run_id && input.generation !== undefined && input.metadata.quarantine !== true) {
+        if (input.work_run_id && input.generation !== undefined && input.metadata.quarantine !== true && !input.historicalTool) {
             const runRow = (await this.sql.get("SELECT engagement_id,generation,status,lease_expires_at,body FROM work_runs WHERE run_id=?", input.work_run_id)) as {
                 engagement_id?: string;
                 generation?: number;
@@ -4796,7 +4797,7 @@ export class AuthorityStore {
                 body?: string;
             } | undefined;
             const sidecarRunBody = runRow?.body ? JSON.parse(runRow.body) as Record<string, unknown> : {};
-            (await this.writeExecutionSidecar({ engagement_id: String(run.engagement_id), session_id: historicalTool ? historicalSession : typeof sidecarRunBody.task_session_ref === "string" ? sidecarRunBody.task_session_ref : undefined, work_run_id: input.run_id, attempt_id: attempt.attempt_id, generation: input.generation, kind: input.status === "recommended" || input.status === "authorized" || input.status === "denied" ? "action" : "result", reference_id: actionId, metadata: { action_id: actionId, status: input.status, mode: input.mode, host_decision_ref: input.host_decision_ref, result_ref: input.result_ref, artifact_refs: [] } }));
+            (await this.writeExecutionSidecar({ engagement_id: String(run.engagement_id), historicalTool, session_id: historicalTool ? historicalSession : typeof sidecarRunBody.task_session_ref === "string" ? sidecarRunBody.task_session_ref : undefined, work_run_id: input.run_id, attempt_id: attempt.attempt_id, generation: input.generation, kind: input.status === "recommended" || input.status === "authorized" || input.status === "denied" ? "action" : "result", reference_id: actionId, metadata: { action_id: actionId, status: input.status, mode: input.mode, host_decision_ref: input.host_decision_ref, result_ref: input.result_ref, artifact_refs: [] } }));
             const snapshot = actionAuditSnapshot(body);
             (await this.nextEvent(`action_intent.${input.status}`, {
                 action_id: actionId,
