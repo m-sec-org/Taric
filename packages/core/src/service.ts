@@ -42,7 +42,7 @@ import type { EbContextInstallRequest, EbContextQueryRequest, EbHistoryAppendReq
 export { API_CONTRACT_VERSION };
 export type PrincipalRole = "model" | "host" | "reviewer" | "writer" | "operator";
 /** principal 只能由 transport 创建，不能由请求 body 自行声明权限。 */
-export type PrincipalCapability = "read" | "propose" | "review" | "admit" | "work" | "checkpoint" | "action" | "audit" | "operator" | "writer" | "content" | "content_read" | "history_read" | "provider";
+export type PrincipalCapability = "read" | "propose" | "review" | "admit" | "work" | "checkpoint" | "action" | "audit" | "operator" | "writer" | "content" | "content_read" | "history_read" | "provider_request" | "provider_settle" | "provider_read";
 export interface ReviewerAttestation {
     capability: "deterministic" | "model" | "human";
     model?: string;

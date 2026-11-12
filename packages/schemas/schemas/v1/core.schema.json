@@ -723,6 +723,17 @@
           "additionalProperties": false
         },
         "providerApproval": { "$ref": "#/$defs/ebProviderApproval" },
+        "providerRates": {
+          "type": "object",
+          "properties": {
+            "inputMicrosPerMillion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "outputMicrosPerMillion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          },
+          "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"],
+          "additionalProperties": false
+        },
         "concurrencyLimit": {
           "type": "integer",
           "minimum": 1,
@@ -803,6 +814,7 @@
         "priorities",
         "plannerPolicy",
         "providerApproval",
+        "providerRates",
         "concurrencyLimit",
         "budgets",
         "autoDispatch",
