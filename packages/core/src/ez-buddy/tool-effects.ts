@@ -93,7 +93,9 @@ export async function verifyToolResult(prepared: ToolResultPreparation, readByte
   let content: JsonObject;
   try { content = JSON.parse(bytes.toString("utf8")); } catch { throw new DomainError("validation_error", "工具结果 Artifact 必须是 JSON"); }
   const permit = prepared.action.binding.permit, receipt = content.receipt as EbToolEffectReceipt;
-  if (!receipt || typeof receipt.result !== "object" || receipt.result === null || Array.isArray(receipt.result) || digest(content) !== digest({ version: "eb.action.result/1", engagementId: permit.scopeInput.engagementId, fence: permit.fence, receipt }) || receipt.requestId !== permit.requestId || receipt.requestDigest !== permit.requestDigest || receipt.effectId !== permit.effectId || Object.keys(receipt).sort().join(",") !== "effectId,requestDigest,requestId,result") throw new DomainError("authorization_error", "工具结果 Artifact 没有绑定原始请求与完整执行栅栏");
+  if (!receipt || typeof receipt.result !== "object" || receipt.result === null || Array.isArray(receipt.result) || digest(content) !== digest({ version: "eb.action.result/1", engagementId: permit.scopeInput.engagementId, fence: permit.fence, receipt }) || receipt.requestId !== permit.requestId || receipt.requestDigest !== permit.requestDigest || receipt.effectId !== permit.effectId || Object.keys(receipt).sort().join(",") !== "effectId,requestDigest,requestId,result,usage") throw new DomainError("authorization_error", "工具结果 Artifact 没有绑定原始请求与完整执行栅栏");
+  const usage = receipt.usage;
+  if (!usage || typeof usage !== "object" || Array.isArray(usage) || Object.keys(usage).sort().join(",") !== "byteSource,requestBytes,responseBytes" || usage.byteSource !== "transport" || !Number.isSafeInteger(usage.requestBytes) || usage.requestBytes < 0 || !Number.isSafeInteger(usage.responseBytes) || usage.responseBytes < 0 || !Number.isSafeInteger(usage.requestBytes + usage.responseBytes) || usage.requestBytes + usage.responseBytes > permit.reservation.bytes) throw new DomainError("authorization_error", "工具结果实际传输用量无效或超出原预留");
   return { ...prepared, receipt };
 }
 export async function commitToolResult(tx: EbTransaction, actor: EbPrincipal, input: EbActionResultRequest, prepared: ToolResultPreparation): Promise<JsonObject> {
@@ -106,7 +108,7 @@ export async function commitToolResult(tx: EbTransaction, actor: EbPrincipal, in
   const amount = action.binding.permit.reservation;
   for (const account of await providerAccounts(tx, actor.engagementId, action.binding.jobId)) {
     if (account.reserved_tokens < amount.tokens || account.reserved_bytes < amount.bytes || account.reserved_cost_micros < amount.costMicros) throw new DomainError("conflict", "工具结果缺少原始持久预留");
-    const result = await tx.sql.run("UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens-?,reserved_bytes=reserved_bytes-?,reserved_cost_micros=reserved_cost_micros-?,consumed_tokens=consumed_tokens+?,consumed_bytes=consumed_bytes+?,consumed_cost_micros=consumed_cost_micros+?,revision=revision+1 WHERE account_id=? AND revision=?", amount.tokens, amount.bytes, amount.costMicros, amount.tokens, amount.bytes, amount.costMicros, account.account_id, account.revision);
+    const result = await tx.sql.run("UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens-?,reserved_bytes=reserved_bytes-?,reserved_cost_micros=reserved_cost_micros-?,consumed_tokens=consumed_tokens+?,consumed_bytes=consumed_bytes+?,consumed_cost_micros=consumed_cost_micros+?,revision=revision+1 WHERE account_id=? AND revision=?", amount.tokens, amount.bytes, amount.costMicros, 0, prepared.receipt.usage.requestBytes + prepared.receipt.usage.responseBytes, 0, account.account_id, account.revision);
     if (result.changes !== 1) throw new DomainError("stale_version", "工具结算账户并发变化");
   }
   const updated = await transition(tx, actor, action, "executed", { ...action.binding, receipt: prepared.receipt, resultRef: input.resultRef, resultDigest: input.resultDigest });

@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:f1f62696be5224d71b3200dcf952a92e4de5671b06e3959f0a67169f43543bbb",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/5",
+      "implementation_digest": "sha256:5934dd9405aa60d7da5452471609da297ccb526450908642b24c3661192ae8c6",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/6",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -69,9 +69,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/5",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/5",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/5",
+      "version": "ez-buddy-workbench/6",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/6",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/6",
       "contracts": [
         "ebScopePermitInput",
         "ebScopeAdmission",
@@ -167,7 +167,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/5",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/6",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",

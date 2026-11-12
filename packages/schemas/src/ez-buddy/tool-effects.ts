@@ -13,7 +13,7 @@ export type EbToolEffectPermit = {
   scopeInput: EbScopePermitInput; admission: EbScopeAdmission;
   reservation: { tokens: number; bytes: number; costMicros: number; deadlineAt: string };
 };
-export type EbToolEffectReceipt = { effectId: string; requestId: string; requestDigest: string; result: JsonObject };
+export type EbToolEffectReceipt = { effectId: string; requestId: string; requestDigest: string; usage: { byteSource: "transport"; requestBytes: number; responseBytes: number }; result: JsonObject };
 export type EbActionEntry = { state: "permit"; permit: EbToolEffectPermit } | { state: "unknown"; permit: EbToolEffectPermit; error: string } | { state: "result"; receipt: EbToolEffectReceipt };
 export type EbActionBeginRequest = { engagementId: string; permit: EbToolEffectPermit };
 export type EbActionIdentity = { engagementId: string; requestId: string; requestDigest: string; effectId: string };

@@ -256,7 +256,8 @@
         "effectId",
         "requestId",
         "requestDigest",
-        "result"
+        "result",
+        "usage"
       ],
       "properties": {
         "effectId": {
@@ -273,6 +274,30 @@
         },
         "result": {
           "$ref": "#/$defs/ebJsonObject"
+        },
+        "usage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "byteSource",
+            "requestBytes",
+            "responseBytes"
+          ],
+          "properties": {
+            "byteSource": {
+              "const": "transport"
+            },
+            "requestBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "responseBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
         }
       }
     },
