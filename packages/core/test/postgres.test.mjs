@@ -69,6 +69,7 @@ test("shared SQL migrations declare every runtime persistence domain", () => {
     assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\b`));
   }
   assert.doesNotMatch(sql, /AUTOINCREMENT|jsonb/);
+  assert.match(sql, /eb_manager_recovery_snapshots \(snapshot_seq BIGSERIAL PRIMARY KEY, snapshot_id TEXT NOT NULL UNIQUE/);
   assert.match(sql, /display_id.*UNIQUE|UNIQUE INDEX.*records_display_id_unique/);
   assert.match(sql, /search_vector tsvector GENERATED ALWAYS/);
   assert.match(sql, /artifact_history_index_fts ON artifact_history_index USING GIN/);

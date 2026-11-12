@@ -159,3 +159,23 @@ for (const mode of ["没有快照", "只读取第一页", "耗尽后发生新写
     expect(await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId })).toMatchObject({ launchGate: "closed" });
   });
 });
+
+test("系统时钟回拨不能让旧完整快照覆盖最新未耗尽快照", async () => {
+  await withEbAuthority(async f => {
+    const { signedReceipt } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const activated = await f.dispatch("eb.authority.activate", f.host, f.activation());
+    for (let index = 0; index < 2; index++) await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: `回拨盘点${index}`, root: `${f.contentRoot}/回拨盘点${index}`, mode: "host-session" });
+    const now = Date.now, fixed = now();
+    try {
+      Date.now = () => fixed;
+      expect((await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 })).completeness).toBe("complete");
+      Date.now = () => fixed - 1;
+      expect((await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 1 })).completeness).toBe("partial");
+    } finally { Date.now = now; }
+    const snapshots = await f.driver.all("SELECT snapshot_seq,completed FROM eb_manager_recovery_snapshots ORDER BY snapshot_seq");
+    expect(snapshots.map(snapshot => snapshot.completed)).toEqual([1, 0]);
+    expect(snapshots[1].snapshot_seq).toBeGreaterThan(snapshots[0].snapshot_seq);
+    const context = { engagementId: f.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
+    await expect(f.dispatch("eb.authority.ready", f.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context) })).rejects.toMatchObject({ code: "invalid_receipt" });
+  });
+});
