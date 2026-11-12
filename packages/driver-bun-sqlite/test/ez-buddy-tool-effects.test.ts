@@ -1,0 +1,133 @@
+import { expect, test } from "bun:test";
+import { createPrincipal, uuidv7, digest } from "../../core/dist/index.js";
+import { withEbAuthority, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
+import { prepareToolExecution } from "./helpers/tool-effects.ts";
+
+test("原生推荐不能绑定工具请求号且原生授权没有本次创建资格", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    const native = { engagement_id: p.engagementId, work_run_id: p.execution.fence.runId, generation: p.execution.fence.generation, target: p.input.target, method: "GET", rationale: "受控范围验证" };
+    await expect(f.dispatch("action.recommend", p.host, { ...native, requestId: p.begin.permit.requestId })).rejects.toMatchObject({ code: "validation_error" });
+    const first = await f.dispatch("action.recommend", p.host, native), second = await f.dispatch("action.recommend", p.host, native);
+    expect(first.recommendation_id).not.toBe(second.recommendation_id);
+    const decision = await f.dispatch("action.host-decision", p.host, { engagement_id: p.engagementId, work_run_id: p.execution.fence.runId, generation: p.execution.fence.generation, action_id: first.recommendation_id, mode: "authorized_autonomous", status: "authorized", host_decision_ref: "批准工具动作" });
+    expect(decision.created).toBeUndefined();
+  });
+});
+
+test("两个真实连接竞争同一工具请求只有一个取得原生Action发送资格", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f), second = await f.secondConnection();
+    const replies = await Promise.all([f.dispatch("eb.action.begin", p.host, p.begin), second.dispatch("eb.action.begin", p.host, p.begin)]);
+    expect(replies.map(r => r.created).sort()).toEqual([false, true]);
+    expect(replies[0].entry.state).toBe("permit");
+    expect(replies[0].actionId).toBe(replies[1].actionId);
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM action_intents WHERE run_id=?", p.execution.fence.runId)).toEqual({ count: 1 });
+    const actions = await f.dispatch("action.audit.query", p.host, { engagement_id: p.engagementId, action_id: replies[0].actionId });
+    expect(actions.events.map(e => e.status)).toEqual(["recommended", "authorized"]);
+    await expect(f.dispatch("eb.action.begin", p.host, { ...p.begin, permit: { ...p.begin.permit, requestDigest: digest({ other: true }) } })).rejects.toMatchObject({ code: "idempotency_conflict" });
+  });
+});
+
+test("未知动作冷重开仍保留三层额度并在同一恢复集合中出现", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    const first = await f.dispatch("eb.action.begin", p.host, p.begin);
+    const identity = { engagementId: p.engagementId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, effectId: p.begin.permit.effectId };
+    await f.dispatch("eb.action.unknown", p.host, { ...identity, reason: "响应未知" });
+    await f.closeAndReopen();
+    expect(await f.dispatch("eb.action.begin", p.host, p.begin)).toMatchObject({ created: false, entry: { state: "unknown" } });
+    const query = await f.dispatch("eb.action.query", p.host, { engagementId: p.engagementId, requestId: identity.requestId });
+    expect(query).toMatchObject({ found: true, actionId: first.actionId, entry: { state: "unknown" } });
+    const accounts = (await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts;
+    expect(accounts).toHaveLength(3);
+    expect(accounts.every(a => a.reserved_bytes === 100 && a.consumed_bytes === 0)).toBe(true);
+    const recovery = await f.dispatch("eb.manager.recovery.query", p.host, { engagementId: p.engagementId, limit: 100 });
+    expect(recovery.items.some(item => item.domain === "action" && item.record.action_id === first.actionId && item.record.status === "unknown")).toBe(true);
+  });
+});
+
+test("结果Artifact提交后ACK重放只查同一回执且预算只结算一次", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    await f.dispatch("eb.action.begin", p.host, p.begin);
+    const receipt = { effectId: p.begin.permit.effectId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, result: { status: 200, body: { text: "已脱敏结果" } } };
+    const bytes = JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt });
+    const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, bytes, p.host);
+    const request = { engagementId: p.engagementId, requestId: receipt.requestId, requestDigest: receipt.requestDigest, effectId: receipt.effectId, resultRef: artifact.content_ref, resultDigest: digest(receipt.result) };
+    expect(await f.dispatch("eb.action.result", p.host, request)).toMatchObject({ created: true, entry: { state: "result", receipt } });
+    await f.closeAndReopen();
+    expect(await f.dispatch("eb.action.result", p.host, request)).toMatchObject({ created: false, entry: { state: "result", receipt } });
+    expect(await f.dispatch("eb.action.begin", p.host, p.begin)).toMatchObject({ created: false, entry: { state: "result", receipt } });
+    const accounts = (await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts;
+    expect(accounts.every(a => a.reserved_bytes === 0 && a.consumed_bytes === 100)).toBe(true);
+    const audit = await f.dispatch("action.audit.query", p.host, { engagement_id: p.engagementId });
+    expect(JSON.stringify(audit)).not.toContain("已脱敏结果");
+    await expect(f.dispatch("eb.action.result", p.host, { ...request, resultDigest: digest({ forged: true }) })).rejects.toMatchObject({ code: "idempotency_conflict" });
+  });
+});
+
+test("工具Action不能借原生host-result旁路持久结果和预算结算", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f), begun = await f.dispatch("eb.action.begin", p.host, p.begin);
+    await expect(f.dispatch("action.host-result", p.host, { engagement_id: p.engagementId, work_run_id: p.execution.fence.runId, generation: p.execution.fence.generation, action_id: begun.actionId, mode: "authorized_autonomous", status: "executed", result_ref: "任意回执" })).rejects.toMatchObject({ code: "authorization_error" });
+    expect(await f.dispatch("eb.action.query", p.host, { engagementId: p.engagementId, requestId: p.begin.permit.requestId })).toMatchObject({ entry: { state: "permit" } });
+  });
+});
+
+test("范围过期后仍可把已签发动作持久标记未知且不能重开发送", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    await f.dispatch("eb.action.begin", p.host, p.begin);
+    f.setClock(new Date(Date.parse(p.scope.scope.validUntil) + 1).toISOString());
+    const identity = { engagementId: p.engagementId, requestId: p.begin.permit.requestId, effectId: p.begin.permit.effectId, requestDigest: p.input.requestDigest };
+    await expect(f.dispatch("eb.action.unknown", p.host, { ...identity, reason: "截止时响应仍未知" })).resolves.toMatchObject({ entry: { state: "unknown" } });
+    expect(await f.dispatch("eb.action.begin", p.host, p.begin)).toMatchObject({ created: false, entry: { state: "unknown" } });
+    expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 100)).toBe(true);
+  });
+});
+
+test("范围到期后真实Artifact仍可结算既有动作且不恢复发送资格", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    await f.dispatch("eb.action.begin", p.host, p.begin);
+    const receipt = { effectId: p.begin.permit.effectId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, result: { status: 200 } };
+    const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt }), p.host);
+    f.setClock(new Date(Date.parse(p.scope.scope.validUntil) + 1).toISOString());
+    const input = { engagementId: p.engagementId, requestId: receipt.requestId, requestDigest: receipt.requestDigest, effectId: receipt.effectId, resultRef: artifact.content_ref, resultDigest: digest(receipt.result) };
+    await expect(f.dispatch("eb.action.result", p.host, input)).resolves.toMatchObject({ created: true, entry: { state: "result" } });
+    expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 0 && a.consumed_bytes === 100)).toBe(true);
+  });
+});
+
+test("冻结Job预算约束两个不同工具请求且失败不留下半条Action", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f), first = { ...p.begin, permit: { ...p.begin.permit, reservation: { ...p.begin.permit.reservation, bytes: 6000 } } };
+    await f.dispatch("eb.action.begin", p.host, first);
+    const second = { ...first, permit: { ...first.permit, requestId: uuidv7(), effectId: uuidv7() } };
+    await expect(f.dispatch("eb.action.begin", p.host, second)).rejects.toMatchObject({ code: "conflict" });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM action_intents WHERE run_id=?", p.execution.fence.runId)).toEqual({ count: 1 });
+  });
+});
+
+test("Action审计失败原子回滚原生状态幂等和预算占用", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f), run = f.driver.run.bind(f.driver);
+    f.driver.run = async (sql, ...args) => { if (sql.startsWith("INSERT INTO events") && args.includes("eb.action.begin")) throw new Error("工具审计中断"); return run(sql, ...args); };
+    await expect(f.dispatch("eb.action.begin", p.host, p.begin)).rejects.toBeDefined();
+    f.driver.run = run;
+    expect(await f.dispatch("eb.action.query", p.host, { engagementId: p.engagementId, requestId: p.begin.permit.requestId })).toEqual({ found: false });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM action_intents WHERE run_id=?", p.execution.fence.runId)).toEqual({ count: 0 });
+    expect((await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts.every(a => a.reserved_bytes === 0)).toBe(true);
+    expect(await f.dispatch("eb.action.begin", p.host, p.begin)).toMatchObject({ created: true });
+  });
+});
+
+test("模型身份和没有真实结果正文不能建立工具成功回执", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    await expect(f.dispatch("eb.action.begin", createPrincipal("model", "模型", p.engagementId), p.begin)).rejects.toMatchObject({ code: "authorization_error" });
+    await f.dispatch("eb.action.begin", p.host, p.begin);
+    await expect(f.dispatch("eb.action.result", p.host, { engagementId: p.engagementId, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, effectId: p.begin.permit.effectId, resultRef: `${uuidv7()}@v1`, resultDigest: digest({ status: 200 }) })).rejects.toMatchObject({ code: "authorization_error" });
+  });
+});

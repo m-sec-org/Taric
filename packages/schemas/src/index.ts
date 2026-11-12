@@ -6,10 +6,12 @@ export { SCHEMA_VERSION, EZ_BUDDY_LIFECYCLE_VERSION, EZ_BUDDY_WORKBENCH_VERSION 
 export * from "./registry.js";
 export * from "./types.js";
 export * from "./ez-buddy/engagement.js";
+export * from "./ez-buddy/tool-effects.js";
 
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
 export const contractNames = [
+  "ebScopePermitInput", "ebScopeAdmission", "ebScopeValidation", "ebToolEffectPermit", "ebToolEffectReceipt", "ebActionEntry", "ebActionBeginRequest", "ebActionResultRequest", "ebActionUnknownRequest", "ebActionQueryRequest", "ebActionWriteResult", "ebActionQueryResult",
   "ebEngagementArchiveQueryRequest", "ebEngagementArchiveQueryResult",
   "ebScopePolicyProjection",
   "ebArchiveReceipt", "ebEngagementArchiveRequest",

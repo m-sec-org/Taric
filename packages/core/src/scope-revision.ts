@@ -114,6 +114,11 @@ function targetContains(parent: ParsedTarget, child: ParsedTarget): boolean {
   return mask(child.bytes, parent.prefix).every((byte, index) => byte === parent.bytes![index]);
 }
 
+/** 范围成员检查沿用规范化目标的域名和 CIDR 语义。 */
+export function scopeTargetContains(parent: string, child: string): boolean {
+  return targetContains(parseTarget(parent), parseTarget(child));
+}
+
 function normalizeTargets(value: unknown, name: string, minimum: number): { values: string[]; parsed: ParsedTarget[] } {
   if (!Array.isArray(value) || value.length < minimum) fail(`${name} must contain at least ${minimum} target(s)`);
   const parsed = value.map(parseTarget).sort((left, right) => left.canonical < right.canonical ? -1 : left.canonical > right.canonical ? 1 : 0);

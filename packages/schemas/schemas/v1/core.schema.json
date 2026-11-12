@@ -4,6 +4,518 @@
   "title": "Taric Core Contracts v1",
   "description": "Phase 1 单机首发领域合同。所有合同都是严格的：缺失字段、额外字段、格式错误和非法枚举一律拒绝。",
   "$defs": {
+    "ebScopePermitInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementId",
+        "scopeRevision",
+        "assetId",
+        "actionKind",
+        "target",
+        "port",
+        "credentialRef",
+        "sourceRefs",
+        "fence",
+        "processingAuthorizationRef",
+        "method",
+        "requestDigest"
+      ],
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actionKind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "credentialRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "processingAuthorizationRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[A-Z]+$"
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "ebScopeAdmission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policyDigest",
+        "scopeRevision",
+        "permitId",
+        "expiresAt",
+        "requestDigest",
+        "fence"
+      ],
+      "properties": {
+        "policyDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "permitId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        }
+      }
+    },
+    "ebScopeValidation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policyDigest",
+        "scopeRevision",
+        "requestDigest",
+        "fence",
+        "expiresAt",
+        "jobId",
+        "asset",
+        "projection",
+        "sourceHashes"
+      ],
+      "properties": {
+        "policyDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asset": {
+          "$ref": "#/$defs/ebAsset"
+        },
+        "projection": {
+          "$ref": "#/$defs/ebScopePolicyProjection"
+        },
+        "sourceHashes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "ebToolEffectPermit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effectId",
+        "requestId",
+        "requestDigest",
+        "runId",
+        "fence",
+        "scopeRevision",
+        "scopeInput",
+        "admission",
+        "reservation"
+      ],
+      "properties": {
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scopeInput": {
+          "$ref": "#/$defs/ebScopePermitInput"
+        },
+        "admission": {
+          "$ref": "#/$defs/ebScopeAdmission"
+        },
+        "reservation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tokens",
+            "bytes",
+            "costMicros",
+            "deadlineAt"
+          ],
+          "properties": {
+            "tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "costMicros": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "deadlineAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            }
+          }
+        }
+      }
+    },
+    "ebToolEffectReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effectId",
+        "requestId",
+        "requestDigest",
+        "result"
+      ],
+      "properties": {
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "result": {
+          "$ref": "#/$defs/ebJsonObject"
+        }
+      }
+    },
+    "ebActionEntry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "permit"
+          ],
+          "properties": {
+            "state": {
+              "const": "permit"
+            },
+            "permit": {
+              "$ref": "#/$defs/ebToolEffectPermit"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "permit",
+            "error"
+          ],
+          "properties": {
+            "state": {
+              "const": "unknown"
+            },
+            "permit": {
+              "$ref": "#/$defs/ebToolEffectPermit"
+            },
+            "error": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "receipt"
+          ],
+          "properties": {
+            "state": {
+              "const": "result"
+            },
+            "receipt": {
+              "$ref": "#/$defs/ebToolEffectReceipt"
+            }
+          }
+        }
+      ]
+    },
+    "ebActionBeginRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementId",
+        "permit"
+      ],
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "permit": {
+          "$ref": "#/$defs/ebToolEffectPermit"
+        }
+      }
+    },
+    "ebActionResultRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementId",
+        "requestId",
+        "requestDigest",
+        "effectId",
+        "resultRef",
+        "resultDigest"
+      ],
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resultRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resultDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "ebActionUnknownRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementId",
+        "requestId",
+        "requestDigest",
+        "effectId",
+        "reason"
+      ],
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    "ebActionQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementId",
+        "requestId"
+      ],
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "ebActionWriteResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "actionId",
+        "jobId",
+        "entry",
+        "created",
+        "fence"
+      ],
+      "properties": {
+        "actionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entry": {
+          "$ref": "#/$defs/ebActionEntry"
+        },
+        "created": {
+          "type": "boolean"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        }
+      }
+    },
+    "ebActionQueryResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "found"
+          ],
+          "properties": {
+            "found": {
+              "const": false
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "found",
+            "actionId",
+            "jobId",
+            "entry",
+            "fence"
+          ],
+          "properties": {
+            "found": {
+              "const": true
+            },
+            "actionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "jobId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "entry": {
+              "$ref": "#/$defs/ebActionEntry"
+            },
+            "fence": {
+              "$ref": "#/$defs/ebFence"
+            }
+          }
+        }
+      ]
+    },
     "ebEngagementArchiveQueryRequest": {
       "type": "object",
       "properties": {
@@ -9431,7 +9943,8 @@
                 "minimum_budget_required",
                 "invalid_input",
                 "unapproved_build",
-                "invalid_receipt"
+                "invalid_receipt",
+                "scope_violation"
               ]
             },
             "message": {

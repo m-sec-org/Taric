@@ -1,0 +1,114 @@
+import { createHash } from "node:crypto";
+import type { EbActionBeginRequest, EbActionIdentity, EbActionQueryRequest, EbActionResultRequest, EbActionUnknownRequest, EbActionEntry, EbPrincipal, EbToolEffectPermit, EbToolEffectReceipt, JsonObject } from "@taric/schemas";
+import { ContractValidationError as DomainError } from "../validation.js";
+import { uuidv7 } from "../identity.js";
+import type { EbTransaction } from "./transaction.js";
+import { transactionStore } from "./transaction.js";
+import { digest } from "./digest.js";
+import { validateScope } from "./scope-admission.js";
+import { providerAccounts } from "./provider-budget.js";
+import { catalogSource } from "./reports.js";
+import type { CatalogSource } from "./reports.js";
+import { historicalExecution } from "./effects.js";
+
+type ToolBinding = { permit: EbToolEffectPermit; jobId: string; error?: string; receipt?: EbToolEffectReceipt; resultRef?: string; resultDigest?: string };
+type ActionRow = { action_id: string; status: string; body: string };
+type ReadAction = { row: ActionRow; binding: ToolBinding };
+function output(action: ReadAction): JsonObject {
+  const { row, binding } = action;
+  const entry: EbActionEntry = binding.receipt ? { state: "result", receipt: binding.receipt } : row.status === "unknown" ? { state: "unknown", permit: binding.permit, error: binding.error ?? "工具结果未知" } : { state: "permit", permit: binding.permit };
+  return { actionId: row.action_id, jobId: binding.jobId, fence: binding.permit.fence, entry: entry as unknown as JsonObject };
+}
+async function read(tx: EbTransaction, actor: EbPrincipal, requestId: string): Promise<ReadAction | undefined> {
+  const request = await tx.sql.get<{ operation: string; result: string }>("SELECT operation,result FROM eb_authority_requests WHERE engagement_id=? AND request_id=?", actor.engagementId, requestId);
+  if (!request) return undefined;
+  if (request.operation !== "eb.action.begin") throw new DomainError("idempotency_conflict", "请求号已经绑定其他权威操作");
+  const actionId = String(JSON.parse(request.result).actionId);
+  const row = await tx.sql.get<ActionRow>("SELECT action_id,status,body FROM action_intents WHERE action_id=?", actionId);
+  const binding = row ? JSON.parse(row.body).tool_binding as ToolBinding | undefined : undefined;
+  if (!row || !binding || binding.permit.scopeInput.engagementId !== actor.engagementId || binding.permit.requestId !== requestId) throw new DomainError("conflict", "工具请求缺少原生 Action 绑定");
+  const control = await tx.sql.get<{ owner_host: string }>("SELECT owner_host FROM eb_engagement_control WHERE engagement_id=?", actor.engagementId);
+  if (actor.role !== "host" || actor.id !== binding.permit.fence.owner && actor.id !== control?.owner_host) throw new DomainError("authorization_error", "工具回执仅对原宿主或当前恢复宿主可见");
+  await historicalExecution(tx.sql, actor.engagementId, binding.permit.fence);
+  return { row, binding };
+}
+function assertIdentity(action: ReadAction, input: EbActionIdentity): void {
+  const permit = action.binding.permit;
+  if (input.requestId !== permit.requestId || input.requestDigest !== permit.requestDigest || input.effectId !== permit.effectId) throw new DomainError("idempotency_conflict", "同一工具请求号已经绑定其他摘要或副作用");
+}
+export async function queryToolAction(tx: EbTransaction, actor: EbPrincipal, input: EbActionQueryRequest): Promise<JsonObject> {
+  const action = await read(tx, actor, input.requestId);
+  return action ? { found: true, ...output(action) } : { found: false };
+}
+export async function beginToolAction(tx: EbTransaction, actor: EbPrincipal, input: EbActionBeginRequest): Promise<JsonObject> {
+  const permit = input.permit, existing = await read(tx, actor, permit.requestId);
+  if (existing) {
+    assertIdentity(existing, { engagementId: input.engagementId, ...permit });
+    if (digest(existing.binding.permit.scopeInput) !== digest(permit.scopeInput)) throw new DomainError("idempotency_conflict", "工具请求号不能改绑范围输入");
+    tx.auditSuppressed = true;
+    return { created: false, ...output(existing) };
+  }
+  const checked = await validateScope(tx, actor, permit.scopeInput);
+  if (input.engagementId !== permit.scopeInput.engagementId || permit.runId !== permit.fence.runId || digest(permit.fence) !== digest(permit.scopeInput.fence) || digest(permit.fence) !== digest(permit.admission.fence) || permit.requestDigest !== permit.scopeInput.requestDigest || permit.requestDigest !== permit.admission.requestDigest || permit.scopeRevision !== checked.scopeRevision || permit.admission.scopeRevision !== checked.scopeRevision || permit.admission.policyDigest !== checked.policyDigest) throw new DomainError("authorization_error", "工具许可的完整请求、栅栏或范围绑定不符");
+  const now = Date.parse(await tx.sql.now()), expires = Date.parse(permit.admission.expiresAt), deadline = Date.parse(permit.reservation.deadlineAt);
+  if (expires <= now || expires > Date.parse(checked.expiresAt) || deadline <= now || deadline > expires) throw new DomainError("stale_version", "工具许可或预算期限失效");
+  for (const account of await providerAccounts(tx, actor.engagementId, checked.jobId)) {
+    const amount = permit.reservation;
+    if (account.overdrawn || account.reserved_tokens + account.consumed_tokens + amount.tokens > account.token_limit || account.reserved_bytes + account.consumed_bytes + amount.bytes > account.byte_limit || account.reserved_cost_micros + account.consumed_cost_micros + amount.costMicros > account.cost_limit_micros) throw new DomainError("conflict", "工具请求超过冻结 Job 或祖先预算余额");
+    const result = await tx.sql.run("UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens+?,reserved_bytes=reserved_bytes+?,reserved_cost_micros=reserved_cost_micros+?,revision=revision+1 WHERE account_id=? AND revision=?", amount.tokens, amount.bytes, amount.costMicros, account.account_id, account.revision);
+    if (result.changes !== 1) throw new DomainError("stale_version", "工具预算账户并发变化");
+  }
+  const actionId = uuidv7(), binding: ToolBinding = { permit, jobId: checked.jobId };
+  const native = { action_id: actionId, run_id: permit.runId, generation: permit.fence.generation, mode: "authorized_autonomous" as const, target: permit.scopeInput.target, method: permit.scopeInput.method, host_id: actor.id, scope_revision_ref: checked.scopeRevision, policy_digest: checked.policyDigest, tool_binding: binding as unknown as JsonObject };
+  await transactionStore(tx).recordActionIntent({ ...native, status: "recommended", rationale: "当前分派与范围的受限工具请求" });
+  await transactionStore(tx).recordActionIntent({ ...native, status: "authorized", host_decision_ref: permit.admission.permitId });
+  await tx.sql.run("INSERT INTO eb_authority_requests(engagement_id,request_id,operation,principal,request_hash,result) VALUES(?,?,?,?,?,?)", actor.engagementId, permit.requestId, "eb.action.begin", `${actor.role}:${actor.id}`, digest({ requestId: permit.requestId, requestDigest: permit.requestDigest, scopeInput: permit.scopeInput }), JSON.stringify({ actionId }));
+  return { created: true, ...output((await read(tx, actor, permit.requestId))!) };
+}
+async function transition(tx: EbTransaction, actor: EbPrincipal, action: ReadAction, status: "unknown" | "executed", binding: ToolBinding): Promise<ReadAction> {
+  const prior = JSON.parse(action.row.body), permit = binding.permit;
+  await transactionStore(tx).recordActionIntent({ action_id: action.row.action_id, run_id: permit.runId, generation: permit.fence.generation, mode: "authorized_autonomous", status, host_id: actor.id, host_decision_ref: prior.host_decision_ref, ...(binding.resultRef ? { result_ref: binding.resultRef } : {}), tool_binding: binding as unknown as JsonObject }, status === "executed" && action.row.status === "unknown");
+  return (await read(tx, actor, permit.requestId))!;
+}
+export async function unknownToolAction(tx: EbTransaction, actor: EbPrincipal, input: EbActionUnknownRequest): Promise<JsonObject> {
+  const action = await read(tx, actor, input.requestId);
+  if (!action) throw new DomainError("conflict", "工具未知回执缺少已持久许可");
+  assertIdentity(action, input);
+  if (action.binding.receipt || action.row.status === "unknown") { tx.auditSuppressed = true; return { created: false, ...output(action) }; }
+  return { created: true, ...output(await transition(tx, actor, action, "unknown", { ...action.binding, error: "工具结果未确认，禁止重放" })) };
+}
+export type ToolResultPreparation = { action: ReadAction; source: CatalogSource; requestHash: string; bindingHash: string; receipt?: EbToolEffectReceipt };
+export async function prepareToolResult(tx: EbTransaction, actor: EbPrincipal, input: EbActionResultRequest): Promise<ToolResultPreparation> {
+  const action = await read(tx, actor, input.requestId);
+  if (!action) throw new DomainError("conflict", "工具结果缺少持久 Action");
+  assertIdentity(action, input);
+  if (action.binding.receipt && (action.binding.resultRef !== input.resultRef || action.binding.resultDigest !== input.resultDigest)) throw new DomainError("idempotency_conflict", "工具终态回执不能改写");
+  const source = await catalogSource(tx, actor, input.resultRef);
+  if (!source || Number(source.row.byte_length) > 65536) throw new DomainError("authorization_error", "工具结果必须指向同项目真实有界 Artifact");
+  return { action, source, requestHash: digest(input), bindingHash: digest(action.binding as unknown as JsonObject) };
+}
+export async function verifyToolResult(prepared: ToolResultPreparation, readBytes: (source: CatalogSource) => Promise<Record<string, unknown>>): Promise<ToolResultPreparation> {
+  const page = await readBytes(prepared.source), bytes = Buffer.from(String(page.data), "base64");
+  if (page.content_ref !== prepared.source.ref || page.chunk_verified !== true || page.byte_offset !== 0 || bytes.length !== prepared.source.row.byte_length || page.next_cursor || `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== prepared.source.row.content_hash) throw new DomainError("conflict", "工具结果 Artifact 不完整或摘要失效");
+  let content: JsonObject;
+  try { content = JSON.parse(bytes.toString("utf8")); } catch { throw new DomainError("validation_error", "工具结果 Artifact 必须是 JSON"); }
+  const permit = prepared.action.binding.permit, receipt = content.receipt as EbToolEffectReceipt;
+  if (!receipt || typeof receipt.result !== "object" || receipt.result === null || Array.isArray(receipt.result) || digest(content) !== digest({ version: "eb.action.result/1", engagementId: permit.scopeInput.engagementId, fence: permit.fence, receipt }) || receipt.requestId !== permit.requestId || receipt.requestDigest !== permit.requestDigest || receipt.effectId !== permit.effectId || Object.keys(receipt).sort().join(",") !== "effectId,requestDigest,requestId,result") throw new DomainError("authorization_error", "工具结果 Artifact 没有绑定原始请求与完整执行栅栏");
+  return { ...prepared, receipt };
+}
+export async function commitToolResult(tx: EbTransaction, actor: EbPrincipal, input: EbActionResultRequest, prepared: ToolResultPreparation): Promise<JsonObject> {
+  const action = await read(tx, actor, input.requestId), source = await catalogSource(tx, actor, input.resultRef);
+  if (!action || !source || source.catalogDigest !== prepared.source.catalogDigest || prepared.requestHash !== digest(input) || !prepared.receipt) throw new DomainError("stale_version", "工具结果在验证后变化");
+  assertIdentity(action, input);
+  if (input.resultDigest !== digest(prepared.receipt.result)) throw new DomainError("idempotency_conflict", "工具结果摘要与真实正文不符");
+  if (action.binding.receipt) { tx.auditSuppressed = true; return { created: false, ...output(action) }; }
+  if (digest(action.binding as unknown as JsonObject) !== prepared.bindingHash) throw new DomainError("stale_version", "工具状态在读取结果期间改变");
+  const amount = action.binding.permit.reservation;
+  for (const account of await providerAccounts(tx, actor.engagementId, action.binding.jobId)) {
+    if (account.reserved_tokens < amount.tokens || account.reserved_bytes < amount.bytes || account.reserved_cost_micros < amount.costMicros) throw new DomainError("conflict", "工具结果缺少原始持久预留");
+    const result = await tx.sql.run("UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens-?,reserved_bytes=reserved_bytes-?,reserved_cost_micros=reserved_cost_micros-?,consumed_tokens=consumed_tokens+?,consumed_bytes=consumed_bytes+?,consumed_cost_micros=consumed_cost_micros+?,revision=revision+1 WHERE account_id=? AND revision=?", amount.tokens, amount.bytes, amount.costMicros, amount.tokens, amount.bytes, amount.costMicros, account.account_id, account.revision);
+    if (result.changes !== 1) throw new DomainError("stale_version", "工具结算账户并发变化");
+  }
+  const updated = await transition(tx, actor, action, "executed", { ...action.binding, receipt: prepared.receipt, resultRef: input.resultRef, resultDigest: input.resultDigest });
+  return { created: true, ...output(updated) };
+}

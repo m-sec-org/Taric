@@ -1,3 +1,5 @@
+import { validateScope } from "./ez-buddy/scope-admission.js";
+import { beginToolAction, unknownToolAction, queryToolAction, prepareToolResult, verifyToolResult, commitToolResult } from "./ez-buddy/tool-effects.js";
 import { archiveEngagement, queryArchiveReceipt } from "./ez-buddy/engagement-archive.js";
 import { putAssets, queryAssets, putTestItems, queryTestItems, commitScope, queryScope, commitPlan, queryPlan, queryScopeProjection } from "./ez-buddy/engagement-scope.js";
 import { projectCoverage, queryCoverage } from "./ez-buddy/engagement-coverage.js";
@@ -1897,6 +1899,12 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     }
                 };
                 return safe(async () => {
+                    if (operation === "eb.action.result") {
+                        const input = request as unknown as import("@taric/schemas").EbActionResultRequest;
+                        const prepared = await store.withEzBuddyTransaction(actor, "eb.action.query", async tx => { await checkLifecycleSession(tx); return prepareToolResult(tx, actor, input); });
+                        const verified = await verifyToolResult(prepared, source => artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, max_response_bytes: 65536, principal_id: actor.id }));
+                        return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async tx => { await checkLifecycleSession(tx); return commitToolResult(tx, actor, input, verified); }) };
+                    }
                     if (operation === "eb.provider.settle") {
                         const input = request as unknown as import("@taric/schemas").EbProviderSettleRequest;
                         const prepared = await store.withEzBuddyTransaction(actor, "eb.provider.query", async tx => { await checkLifecycleSession(tx); return prepareProviderSettlement(tx, actor, input); });
@@ -1944,6 +1952,10 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.test-item.put") return putTestItems(tx, actor, request as unknown as Parameters<typeof putTestItems>[2]);
                         if (operation === "eb.test-item.query") return { testItems: await queryTestItems(tx, actor.engagementId, request.planRevision as string | undefined) };
                         if (operation === "eb.scope.commit") return commitScope(tx, actor, request as unknown as Parameters<typeof commitScope>[2], artifactStore);
+                        if (operation === "eb.scope.validate") return await validateScope(tx, actor, request as unknown as import("@taric/schemas").EbScopePermitInput) as unknown as JsonObject;
+                        if (operation === "eb.action.begin") return beginToolAction(tx, actor, request as unknown as import("@taric/schemas").EbActionBeginRequest);
+                        if (operation === "eb.action.unknown") return unknownToolAction(tx, actor, request as unknown as import("@taric/schemas").EbActionUnknownRequest);
+                        if (operation === "eb.action.query") return queryToolAction(tx, actor, request as unknown as import("@taric/schemas").EbActionQueryRequest);
                         if (operation === "eb.scope.query") return { scope: await queryScope(tx, actor.engagementId, request.scopeRevision as string | undefined), projection: await queryScopeProjection(tx, actor.engagementId, request.scopeRevision as string | undefined) };
                         if (operation === "eb.plan.commit") return commitPlan(tx, actor, request as unknown as Parameters<typeof commitPlan>[2], ezBuddy);
                         if (operation === "eb.plan.query") return { plan: await queryPlan(tx, actor.engagementId, request.planRevision as string | undefined) };

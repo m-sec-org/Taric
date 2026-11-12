@@ -4,7 +4,7 @@ import { processingRunBinding } from "./ez-buddy/processing-authorization.js";
 import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
 import { createEbTransaction } from "./ez-buddy/transaction.js";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
-import type { EbPrincipal } from "@taric/schemas";
+import type { EbPrincipal, JsonObject } from "@taric/schemas";
 import { SqliteAuthorityDriver, type AuthoritySqlDriver } from "./sql-driver.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
@@ -299,8 +299,13 @@ function validateActionNetworkProvenance(value: ActionNetworkProvenance | undefi
     }
 }
 function actionAuditSnapshot(body: Record<string, unknown>): Record<string, unknown> {
-    const fields = ["action_id", "engagement_id", "run_id", "attempt_ref", "generation", "owner", "host_id", "mode", "target", "method", "rationale", "uncertainty", "scope", "scope_revision_ref", "policy_digest", "constraints", "limitations", "memory_refs", "evidence_refs", "status", "host_decision_ref", "authorization_ref", "result_ref", "network_provenance", "idempotency_key", "recorded_at"];
-    return Object.fromEntries(fields.filter((field) => body[field] !== undefined).map((field) => [field, body[field]]));
+    const fields = ["action_id", "engagement_id", "run_id", "attempt_ref", "generation", "owner", "host_id", "mode", "target", "method", "rationale", "uncertainty", "scope", "scope_revision_ref", "policy_digest", "constraints", "limitations", "memory_refs", "evidence_refs", "status", "host_decision_ref", "authorization_ref", "result_ref", "network_provenance", "idempotency_key", "recorded_at", "tool_binding"];
+    const snapshot = Object.fromEntries(fields.filter((field) => body[field] !== undefined && field !== "tool_binding").map((field) => [field, body[field]]));
+    if (body.tool_binding) {
+        const tool = body.tool_binding as { permit: import("@taric/schemas").EbToolEffectPermit; jobId: string; resultRef?: string; resultDigest?: string };
+        snapshot.tool_binding = { requestId: tool.permit.requestId, requestDigest: tool.permit.requestDigest, effectId: tool.permit.effectId, fence: tool.permit.fence, jobId: tool.jobId, reservation: tool.permit.reservation, ...(tool.resultRef ? { resultRef: tool.resultRef, resultDigest: tool.resultDigest } : {}) };
+    }
+    return snapshot;
 }
 function encodeListCursor(state: Record<string, unknown>, secret: Buffer): string {
     const body = Buffer.from(JSON.stringify(state), "utf8").toString("base64url");
@@ -4620,6 +4625,7 @@ export class AuthorityStore {
         });
     }
     async recordActionIntent(input: {
+        tool_binding?: JsonObject;
         action_id?: string;
         run_id: string;
         generation: number;
@@ -4644,6 +4650,20 @@ export class AuthorityStore {
     }, reconciliation = false): Promise<Awaited<Record<string, unknown>>> {
         const actionId = input.action_id ?? uuidv7();
         return (await this.transaction(async () => {
+            const prior = await this.sql.get<{ status: string; generation: number; run_id: string; body: string }>("SELECT status,generation,run_id,body FROM action_intents WHERE action_id=?", actionId);
+            const priorBody = prior?.body ? JSON.parse(prior.body) as Record<string, unknown> : {};
+            if (priorBody.tool_binding && !input.tool_binding) throw new ContractValidationError("authorization_error", "持久工具 Action 只能通过绑定的事务协议变更");
+            const historicalTool = Boolean(priorBody.tool_binding && input.tool_binding && ["executed", "unknown"].includes(input.status));
+            let historicalSession: string | undefined;
+            if (historicalTool) {
+                const bound = priorBody.tool_binding as { permit: import("@taric/schemas").EbToolEffectPermit; jobId: string };
+                if (json(bound.permit) !== json(input.tool_binding!.permit) || bound.jobId !== input.tool_binding!.jobId) throw new ContractValidationError("idempotency_conflict", "工具结果不能改写原始持久许可");
+                const { historicalExecution } = await import("./ez-buddy/effects.js");
+                const historical = await historicalExecution(this.sql, String(priorBody.engagement_id), bound.permit.fence);
+                const control = await this.sql.get<{ owner_host: string }>("SELECT owner_host FROM eb_engagement_control WHERE engagement_id=?", priorBody.engagement_id);
+                if (input.host_id !== bound.permit.fence.owner && input.host_id !== control?.owner_host) throw new ContractValidationError("authorization_error", "工具结果仅可由原宿主或当前恢复宿主登记");
+                historicalSession = typeof historical.attemptBody.task_session_ref === "string" ? historical.attemptBody.task_session_ref : undefined;
+            }
             const run = (await this.sql.get("SELECT generation,status,owner_host,owner_agent,engagement_id,lease_expires_at,body FROM work_runs WHERE run_id=?", input.run_id)) as {
                 generation?: number;
                 status?: string;
@@ -4653,22 +4673,15 @@ export class AuthorityStore {
                 lease_expires_at?: string;
                 body?: string;
             } | undefined;
-            if (!run || Number(run.generation) !== input.generation)
+            if (!run || !historicalTool && Number(run.generation) !== input.generation)
                 throw new ContractValidationError("stale_version", "stale action intent generation");
             const actorMatches = run.owner_host === input.host_id || (input.status === "recommended" && input.actor_role === "model" && run.owner_agent === input.host_id);
-            if (!actorMatches)
+            if (!historicalTool && !actorMatches)
                 throw new ContractValidationError("authorization_error", "action actor is not the current owner");
-            if (!run.lease_expires_at || run.lease_expires_at <= (await this.sql.now()))
+            if (!historicalTool && (!run.lease_expires_at || run.lease_expires_at <= (await this.sql.now())))
                 throw new ContractValidationError("stale_version", "action intent lease is expired");
-            if (["completed", "failed", "cancelled", "lost"].includes(String(run.status)))
+            if (!historicalTool && ["completed", "failed", "cancelled", "lost"].includes(String(run.status)))
                 throw new ContractValidationError("conflict", "action intent is not writable for a terminal work run");
-            const prior = (await this.sql.get("SELECT status,generation,run_id,body FROM action_intents WHERE action_id=?", actionId)) as {
-                status?: string;
-                generation?: number;
-                run_id?: string;
-                body?: string;
-            } | undefined;
-            const priorBody = prior?.body ? JSON.parse(prior.body) as Record<string, unknown> : {};
             const attempt = (await this.sql.get("SELECT * FROM attempts WHERE run_id=? AND generation=?", input.run_id, input.generation)) as {
                 attempt_id?: string;
                 status?: string;
@@ -4676,9 +4689,10 @@ export class AuthorityStore {
                 owner_agent?: string;
                 lease_expires_at?: string;
             } | undefined;
-            if (!attempt?.attempt_id || attempt.owner_host !== run.owner_host || attempt.owner_agent !== run.owner_agent || attempt.lease_expires_at !== run.lease_expires_at || ["completed", "failed", "cancelled", "lost"].includes(String(attempt.status)))
+            if (!attempt?.attempt_id || !historicalTool && (attempt.owner_host !== run.owner_host || attempt.owner_agent !== run.owner_agent || attempt.lease_expires_at !== run.lease_expires_at || ["completed", "failed", "cancelled", "lost"].includes(String(attempt.status))))
                 throw new ContractValidationError("conflict", "ActionIntent requires the active Attempt");
-            const runBody = run.body ? JSON.parse(run.body) as Record<string, unknown> : {};
+            const runBody = historicalTool ? priorBody : run.body ? JSON.parse(run.body) as Record<string, unknown> : {};
+            if (!historicalTool) {
             if (await this.ezBuddyProcessingRun(runBody, String(run.owner_host))) throw new ContractValidationError("authorization_error", "行政处理授权不允许目标动作");
             if ((input.scope_revision_ref !== undefined && input.scope_revision_ref !== runBody.scope_revision_ref) || (input.policy_digest !== undefined && input.policy_digest !== runBody.policy_digest))
                 throw new ContractValidationError("stale_version", "Action binding differs from the active WorkRun ScopeRevision");
@@ -4690,6 +4704,7 @@ export class AuthorityStore {
             } else {
                 throw new ContractValidationError("stale_version", "Action WorkRun has no binding to the current ScopeRevision");
             }
+            }
             const body: Record<string, unknown> = {
                 ...priorBody,
                 action_id: actionId,
@@ -4697,7 +4712,7 @@ export class AuthorityStore {
                 run_id: input.run_id,
                 attempt_ref: attempt.attempt_id,
                 generation: input.generation,
-                owner: { host_id: run.owner_host, agent_id: run.owner_agent },
+                owner: { host_id: attempt.owner_host, agent_id: attempt.owner_agent },
                 host_id: input.host_id,
                 actor_role: input.actor_role ?? "host",
                 mode: input.mode,
@@ -4707,7 +4722,7 @@ export class AuthorityStore {
                 scope_revision_ref: runBody.scope_revision_ref,
                 policy_digest: runBody.policy_digest,
             };
-            for (const field of ["target", "method", "rationale", "uncertainty", "scope", "constraints", "limitations", "memory_refs", "evidence_refs", "host_decision_ref", "result_ref", "network_provenance"] as const) {
+            for (const field of ["target", "method", "rationale", "uncertainty", "scope", "constraints", "limitations", "memory_refs", "evidence_refs", "host_decision_ref", "result_ref", "network_provenance", "tool_binding"] as const) {
                 if (input[field] !== undefined) body[field] = input[field];
             }
             if (prior) {
@@ -4749,7 +4764,7 @@ export class AuthorityStore {
                 schema_version: SCHEMA_VERSION,
                 engagement_id: run.engagement_id,
                 created_at: body.recorded_at,
-                provenance: { host_id: input.host_id, producer_id: String(run.owner_agent), source_kind: "host" },
+                provenance: { host_id: input.host_id, producer_id: String(attempt.owner_agent), source_kind: "host" },
                 kind: "action_intent",
                 target: body.target,
                 method: body.method,
@@ -4765,7 +4780,7 @@ export class AuthorityStore {
                 work_run_ref: input.run_id,
                 attempt_ref: attempt.attempt_id,
                 generation: input.generation,
-                owner: { host_id: run.owner_host, agent_id: run.owner_agent },
+                owner: { host_id: attempt.owner_host, agent_id: attempt.owner_agent },
                 host_decision_ref: input.host_decision_ref,
                 result_ref: input.result_ref,
                 scope_revision_ref: body.scope_revision_ref,
@@ -4781,16 +4796,16 @@ export class AuthorityStore {
                 body?: string;
             } | undefined;
             const sidecarRunBody = runRow?.body ? JSON.parse(runRow.body) as Record<string, unknown> : {};
-            (await this.writeExecutionSidecar({ engagement_id: String(run.engagement_id), session_id: typeof sidecarRunBody.task_session_ref === "string" ? sidecarRunBody.task_session_ref : undefined, work_run_id: input.run_id, attempt_id: attempt.attempt_id, generation: input.generation, kind: input.status === "recommended" || input.status === "authorized" || input.status === "denied" ? "action" : "result", reference_id: actionId, metadata: { action_id: actionId, status: input.status, mode: input.mode, host_decision_ref: input.host_decision_ref, result_ref: input.result_ref, artifact_refs: [] } }));
+            (await this.writeExecutionSidecar({ engagement_id: String(run.engagement_id), session_id: historicalTool ? historicalSession : typeof sidecarRunBody.task_session_ref === "string" ? sidecarRunBody.task_session_ref : undefined, work_run_id: input.run_id, attempt_id: attempt.attempt_id, generation: input.generation, kind: input.status === "recommended" || input.status === "authorized" || input.status === "denied" ? "action" : "result", reference_id: actionId, metadata: { action_id: actionId, status: input.status, mode: input.mode, host_decision_ref: input.host_decision_ref, result_ref: input.result_ref, artifact_refs: [] } }));
             const snapshot = actionAuditSnapshot(body);
             (await this.nextEvent(`action_intent.${input.status}`, {
                 action_id: actionId,
                 engagement_id: String(run.engagement_id),
                 actor_id: input.host_id,
                 actor_role: input.actor_role ?? "host",
-                host_id: run.owner_host,
-                agent_id: run.owner_agent,
-                owner: { host_id: run.owner_host, agent_id: run.owner_agent },
+                host_id: attempt.owner_host,
+                agent_id: attempt.owner_agent,
+                owner: { host_id: attempt.owner_host, agent_id: attempt.owner_agent },
                 work_run_id: input.run_id,
                 attempt_id: attempt.attempt_id,
                 generation: input.generation,

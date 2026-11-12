@@ -41,6 +41,7 @@ export const apiErrorCodes = [
   "idempotency_conflict",
   "invalid_cursor",
   "minimum_budget_required",
+  "scope_violation",
 ] as const;
 export type ApiErrorCode = (typeof apiErrorCodes)[number];
 
@@ -91,6 +92,11 @@ const builtinOperationContracts: OperationContract[] = [
   { operation: "eb.test-item.put", roles: ["operator"], request: "ebTestItemPutRequest", response: "ebTestItemPutResult", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "operator" },
   { operation: "eb.test-item.query", roles: ["operator", "host"], request: "ebTestItemQueryRequest", response: "ebTestItemQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true, capability: "read" },
   { operation: "eb.scope.commit", roles: ["operator"], request: "ebScopeCommitRequest", response: "ebScopeCommitResult", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "operator" },
+  { operation: "eb.scope.validate", roles: ["host"], request: "ebScopePermitInput", response: "ebScopeValidation", errors: [...COMMON_READ_ERRORS, "stale_version", "scope_violation", "conflict"], idempotent: false, mutates_authority: false, engagement_scoped: true, capability: "work" },
+  { operation: "eb.action.begin", roles: ["host"], request: "ebActionBeginRequest", response: "ebActionWriteResult", errors: [...COMMON_WRITE_ERRORS, "scope_violation"], idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "work" },
+  { operation: "eb.action.result", roles: ["host"], request: "ebActionResultRequest", response: "ebActionWriteResult", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "work" },
+  { operation: "eb.action.unknown", roles: ["host"], request: "ebActionUnknownRequest", response: "ebActionWriteResult", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "work" },
+  { operation: "eb.action.query", roles: ["host"], request: "ebActionQueryRequest", response: "ebActionQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true, capability: "work" },
   { operation: "eb.scope.query", roles: ["operator", "host"], request: "ebScopeQueryRequest", response: "ebScopeQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true, capability: "read" },
   { operation: "eb.plan.commit", roles: ["operator"], request: "ebPlanCommitRequest", response: "ebPlanCommitResult", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "operator" },
   { operation: "eb.plan.query", roles: ["operator", "host"], request: "ebPlanQueryRequest", response: "ebPlanQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true, capability: "read" },
