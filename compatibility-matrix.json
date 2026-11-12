@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:dfda13b0a4df218026586212b53840176e2a3a9c161f82fc8e4f60aba70678ce",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/4",
+      "implementation_digest": "sha256:fb4734d615848928337ebf8898bfc11e6d3bc895b3f92929aa52574781b89ed7",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/7+ez-buddy-workbench/4",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -66,7 +66,7 @@
     {
       "version": "ez-buddy-workbench/4",
       "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/4",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/6+ez-buddy-workbench/4",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/7+ez-buddy-workbench/4",
       "contracts": [
         "ebEngagementArchiveQueryRequest",
         "ebEngagementArchiveQueryResult",

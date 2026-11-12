@@ -104,7 +104,7 @@ export async function requestEffect(tx: EbTransaction, principal: EbPrincipal, r
   }
   let row = await syncStopIdentity(tx, await readEffect(tx, principal, request));
   if (request.mode === "ensure") {
-    if (digest(request.physicalIdentity) !== row.identity_hash) throw new DomainError("conflict", "副作用身份不能由 ensure 改写");
+    if (existing && digest(request.physicalIdentity) !== row.identity_hash) throw new DomainError("conflict", "副作用身份不能由 ensure 改写");
   } else {
     assertClaim(row, principal, request, await tx.sql.now());
     await verifyPhysical(tx, control, op, request, request.bindingProof, config);

@@ -157,3 +157,23 @@ test("真实Artifact中的伪造价格被拒绝且settle审计失败不泄漏半
     expect(await f.dispatch("eb.provider.settle", p.host, settlement)).toMatchObject({ created: true });
   });
 });
+
+test("恢复查询返回冻结请求与完整执行授权关联且分页间状态变化不漏项", async () => {
+  await withEbAuthority(async f => {
+    const p = await liveSolver(f);
+    const job = await f.dispatch("eb.job.query", p.host, { engagementId: p.engagementId, jobId: p.assignment.jobId });
+    expect(job.fence).toEqual(p.execution.fence);
+    expect(job.providerBinding).toMatchObject({ planRevision: p.plan.plan.planRevision, approval: p.plan.plan.providerApproval, rates: p.plan.plan.providerRates, deadlineAt: p.plan.plan.budgets.deadlineAt });
+    const requests = [providerBegin(p), providerBegin(p)];
+    for (const request of requests) await f.dispatch("eb.provider.begin", p.host, request);
+    const first = await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId, limit: 1 });
+    expect(first.items[0]).toMatchObject({ engagementId: p.engagementId, fence: p.execution.fence, planRevision: p.plan.plan.planRevision, approvalRef: "测试批准模型", requestDigest: requests[0].requestDigest, modelDigest: requests[0].modelDigest, rateVersion: requests[0].rateVersion, currency: "USD" });
+    expect(typeof first.items[0].processingAuthorizationRef).toBe("string");
+    await f.dispatch("eb.provider.unknown", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: requests[1].providerAttemptId, expectedRevision: 0, reason: "恢复窗口中断" });
+    await f.dispatch("eb.provider.begin", p.host, providerBegin(p));
+    const second = await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId, limit: 1, cursor: first.cursor });
+    expect(second.hasMore).toBe(false);
+    expect(second.items[0]).toMatchObject({ providerAttemptId: requests[1].providerAttemptId, status: "unknown" });
+    expect(second.beginSeqUpper).toBe(first.beginSeqUpper);
+  });
+});

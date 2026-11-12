@@ -1,3 +1,4 @@
+import { currentRecoveryBlockers } from "./manager-snapshot.js";
 import { assertWorkbenchActive } from "./engagement.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { EZ_BUDDY_LIFECYCLE_VERSION } from "@taric/schemas";
@@ -67,7 +68,9 @@ export async function readyAuthority(tx: EbTransaction, principal: EbPrincipal, 
   const unresolved = await tx.sql.get("SELECT run_id FROM work_runs WHERE engagement_id=? AND status NOT IN ('completed','failed','cancelled','lost') LIMIT 1", request.engagementId);
   const actions = await tx.sql.get("SELECT a.action_id FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status IN ('unknown','authorized') LIMIT 1", request.engagementId);
   const effects = await tx.sql.get("SELECT effect_id FROM eb_runtime_effects WHERE engagement_id=? AND ((kind='stop' AND status<>'applied') OR (kind='launch' AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects stop WHERE stop.run_id=eb_runtime_effects.run_id AND stop.attempt_id=eb_runtime_effects.attempt_id AND stop.kind='stop' AND stop.status='applied'))) LIMIT 1", request.engagementId);
-  if (unresolved || actions || effects) throw new DomainError("invalid_receipt", "权威记录仍有未清理执行或副作用");
+  const recoveryBlockers = await currentRecoveryBlockers(tx, request.engagementId);
+  const physicalQuarantine = await tx.sql.get("SELECT request_id FROM eb_manager_recoveries WHERE engagement_id=? AND physical_ids<>'[]' LIMIT 1", request.engagementId);
+  if (unresolved || actions || effects || recoveryBlockers.length || physicalQuarantine) throw new DomainError("invalid_receipt", "权威记录仍有未清理执行、请求、交付或物理隔离");
   await tx.sql.run("INSERT INTO eb_reconciliation_receipts(signature,engagement_id,manager_epoch,revision,receipt,used_at) VALUES(?,?,?,?,?,?)", signature, request.engagementId, request.managerEpoch, request.expectedRevision, JSON.stringify(request.reconciliationReceipt), await tx.sql.now());
   const changed = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1, launch_gate='open', reconciliation_receipt=? WHERE engagement_id=? AND revision=? AND manager_epoch=? AND owner_host=? AND launch_gate='closed'", JSON.stringify(request.reconciliationReceipt), request.engagementId, request.expectedRevision, request.managerEpoch, principal.id);
   if (changed.changes !== 1) throw new DomainError("stale_version", "盘点修订已过期或启动门已打开");

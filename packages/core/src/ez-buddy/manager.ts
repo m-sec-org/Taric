@@ -1,49 +1,68 @@
-import type { EbPrincipal, JsonObject } from "@taric/schemas";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { EbPrincipal, EbManagerRecoveryQueryRequest, EbAuditQueryRequest, EbManagerRecoveryCommitRequest, JsonObject } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
+import type { EzBuddyConfiguration } from "./types.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
-import { digest } from "./digest.js";
+import { canonicalJson } from "./digest.js";
+import { createRecoverySnapshot, currentRecoveryBlockers, decodeCursor, encodeCursor, type RecoverySnapshot } from "./manager-snapshot.js";
 
 export async function queryAuthority(tx: EbTransaction, principal: EbPrincipal): Promise<JsonObject> {
   const control = await tx.sql.get<Record<string, unknown>>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
-  if (!control) throw new DomainError("validation_error", "Authority 控制记录不存在");
-  return { source: "authority", engagementId: principal.engagementId, revision: Number(control.revision), controlRevision: Number(control.revision), managerEpoch: Number(control.manager_epoch), launchGate: String(control.launch_gate), executionGeneration: Number(control.execution_generation), supervisorIncarnation: String(control.supervisor_incarnation), recoveryIncarnation: String(control.recovery_incarnation), ownerHost: String(control.owner_host) };
+  if (!control) return { source: "authority", found: false, engagementId: principal.engagementId, revision: 0, controlRevision: 0, managerEpoch: 0 };
+  return { source: "authority", found: true, engagementId: principal.engagementId, revision: Number(control.revision), controlRevision: Number(control.revision), managerEpoch: Number(control.manager_epoch), launchGate: String(control.launch_gate), executionGeneration: Number(control.execution_generation), supervisorIncarnation: String(control.supervisor_incarnation), recoveryIncarnation: String(control.recovery_incarnation), ownerHost: String(control.owner_host) };
 }
-export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, input: { engagementId: string; limit?: number; cursor?: string }): Promise<JsonObject> {
-  if (principal.role !== "host" || input.engagementId !== principal.engagementId) throw new DomainError("authorization_error", "恢复查询只允许当前 host");
-  const limit = input.limit ?? 50;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new DomainError("validation_error", "恢复查询 limit 超出范围");
-  let after = "";
-  if (input.cursor) {
-    try {
-      const cursor = JSON.parse(Buffer.from(input.cursor, "base64url").toString("utf8")) as { engagementId: string; principalId: string; after: string; signature: string };
-      if (cursor.engagementId !== principal.engagementId || cursor.principalId !== principal.id || cursor.signature !== digest({ engagementId: principal.engagementId, principalId: principal.id, after: cursor.after })) throw new Error();
-      after = cursor.after;
-    } catch { throw new DomainError("invalid_cursor", "恢复查询 cursor 身份或完整性无效"); }
-  }
-  const rows = await tx.sql.all<{ job_id: string; work_item_id: string; status: string; active_run_ref: string | null }>("SELECT job_id,work_item_id,status,active_run_ref FROM eb_jobs WHERE engagement_id=? AND job_id>? ORDER BY job_id LIMIT ?", principal.engagementId, after, limit + 1);
-  const items = rows.slice(0, limit).map((row) => ({ jobId: row.job_id, workItemId: row.work_item_id, status: row.status, activeRunRef: row.active_run_ref }));
-  const hasMore = rows.length > limit;
-  const last = hasMore ? items[items.length - 1]!.jobId : null;
-  const cursor = last ? Buffer.from(JSON.stringify({ engagementId: principal.engagementId, principalId: principal.id, after: last, signature: digest({ engagementId: principal.engagementId, principalId: principal.id, after: last }) })).toString("base64url") : null;
-  return { source: "authority", engagementId: principal.engagementId, items, hasMore, cursor, completeness: hasMore ? "partial" : "complete" };
-}
-export async function queryAudit(tx: EbTransaction, principal: EbPrincipal, input: { engagementId: string; limit?: number; afterSeq?: number }): Promise<JsonObject> {
-  if (!(["host", "operator"] as string[]).includes(principal.role) || input.engagementId !== principal.engagementId) throw new DomainError("authorization_error", "审计查询身份或项目不符");
-  const limit = input.limit ?? 50;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new DomainError("validation_error", "审计查询 limit 超出范围");
-  const after = input.afterSeq ?? 0;
-  if (!Number.isSafeInteger(after) || after < 0) throw new DomainError("validation_error", "审计水位无效");
-  const rows = await tx.sql.all<{ commit_seq: number; event_id: string; event_type: string; subject_id: string | null; created_at: string }>("SELECT commit_seq,event_id,event_type,subject_id,created_at FROM events WHERE commit_seq>? ORDER BY commit_seq LIMIT ?", after, limit + 1);
-  const items = rows.slice(0, limit).map((row) => ({ seq: Number(row.commit_seq), eventId: row.event_id, eventType: row.event_type, subjectId: row.subject_id, createdAt: row.created_at }));
-  return { source: "authority", engagementId: principal.engagementId, items, hasMore: rows.length > limit, nextSeq: items.length ? items[items.length - 1]!.seq : after };
-}
-export async function commitRecovery(tx: EbTransaction, principal: EbPrincipal, input: { engagementId: string; requestId: string; expectedRevision: number; recoveryIncarnation: string; disposition: "quarantine" | "manual_review" }): Promise<JsonObject> {
-  if (principal.role !== "host" || input.engagementId !== principal.engagementId) throw new DomainError("authorization_error", "恢复提交身份或项目不符");
-  const prior = await priorRequest(tx, principal, "eb.manager.recovery.commit", input as unknown as JsonObject);
-  if (prior) return prior;
+export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, input: EbManagerRecoveryQueryRequest, config: EzBuddyConfiguration): Promise<JsonObject> {
   const control = await requireControl(tx.sql, principal.engagementId, principal.id);
-  if (control.revision !== input.expectedRevision || control.recovery_incarnation !== input.recoveryIncarnation) throw new DomainError("stale_version", "恢复控制修订或 incarnation 已过期");
-  const result = { accepted: true, disposition: input.disposition, revision: control.revision };
-  return rememberRequest(tx, principal, "eb.manager.recovery.commit", input as unknown as JsonObject, result);
+  const limit = input.limit ?? 50;
+  let snapshot: RecoverySnapshot, domain = "", after = "";
+  if (input.cursor) {
+    const cursor = decodeCursor(input.cursor, "eb.manager.recovery.query", principal, config);
+    const saved = await tx.sql.get<RecoverySnapshot>("SELECT * FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", String(cursor.snapshotId));
+    if (!saved || saved.engagement_id !== principal.engagementId || saved.principal_id !== principal.id || saved.manager_epoch !== control.manager_epoch || saved.recovery_incarnation !== control.recovery_incarnation || saved.read_seq !== cursor.readSeq || typeof cursor.domain !== "string" || typeof cursor.after !== "string") throw new DomainError("invalid_cursor", "恢复快照不属于当前控制器");
+    snapshot = saved; domain = cursor.domain; after = cursor.after;
+  } else snapshot = await createRecoverySnapshot(tx, principal, control);
+  const rows = await tx.sql.all<{ domain: string; item_id: string; body: string }>("SELECT domain,item_id,body FROM eb_manager_recovery_items WHERE snapshot_id=? AND (domain>? OR (domain=? AND item_id>?)) ORDER BY domain,item_id LIMIT ?", snapshot.snapshot_id, domain, domain, after, limit + 1);
+  const selected = rows.slice(0, limit), hasMore = rows.length > limit, last = selected.at(-1);
+  if (!hasMore) await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET completed=1 WHERE snapshot_id=?", snapshot.snapshot_id);
+  const cursor = hasMore && last ? encodeCursor({ operation: "eb.manager.recovery.query", engagementId: principal.engagementId, principalId: principal.id, principalRole: principal.role, snapshotId: snapshot.snapshot_id, readSeq: snapshot.read_seq, domain: last.domain, after: last.item_id }, config) : null;
+  return { source: "authority", engagementId: principal.engagementId, snapshotId: snapshot.snapshot_id, readSeq: snapshot.read_seq, managerEpoch: snapshot.manager_epoch, stateConsistency: "snapshot", items: selected.map(row => ({ domain: row.domain, record: JSON.parse(row.body) as JsonObject })), hasMore, cursor, completeness: hasMore ? "partial" : "complete" };
+}
+export async function queryAudit(tx: EbTransaction, principal: EbPrincipal, input: EbAuditQueryRequest, config: EzBuddyConfiguration): Promise<JsonObject> {
+  let after = input.afterSeq ?? 0, readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
+  if (input.cursor) {
+    if (input.afterSeq !== undefined) throw new DomainError("invalid_cursor", "审计游标不能同时替换起始水位");
+    const cursor = decodeCursor(input.cursor, "eb.audit.query", principal, config);
+    if (!Number.isSafeInteger(cursor.after) || Number(cursor.after) < 0 || Number(cursor.after) > Number(cursor.readSeq)) throw new DomainError("invalid_cursor", "审计游标末位无效");
+    after = Number(cursor.after); readSeq = Number(cursor.readSeq);
+  }
+  const limit = input.limit ?? 50;
+  const rows = await tx.sql.all<{ commit_seq: number; event_id: string; event_type: string; subject_id: string | null; created_at: string }>("SELECT e.commit_seq,e.event_id,e.event_type,e.subject_id,e.created_at FROM events e WHERE e.commit_seq>? AND e.commit_seq<=? AND (json_extract(e.payload,'$.engagement_id')=? OR e.subject_id=? OR EXISTS (SELECT 1 FROM object_refs o WHERE o.id=e.subject_id AND o.engagement_id=?) OR EXISTS (SELECT 1 FROM work_runs w WHERE w.run_id=e.subject_id AND w.engagement_id=?)) ORDER BY e.commit_seq LIMIT ?", after, readSeq, principal.engagementId, principal.engagementId, principal.engagementId, principal.engagementId, limit + 1);
+  const items = rows.slice(0, limit).map(row => ({ seq: Number(row.commit_seq), eventId: row.event_id, eventType: row.event_type, subjectId: row.subject_id, createdAt: row.created_at }));
+  const hasMore = rows.length > limit, nextSeq = items.at(-1)?.seq ?? after;
+  return { source: "authority", engagementId: principal.engagementId, items, hasMore, nextSeq, readSeq, completeness: hasMore ? "partial" : "complete", cursor: hasMore ? encodeCursor({ operation: "eb.audit.query", engagementId: principal.engagementId, principalId: principal.id, principalRole: principal.role, readSeq, after: nextSeq }, config) : null };
+}
+export async function commitRecovery(tx: EbTransaction, principal: EbPrincipal, input: EbManagerRecoveryCommitRequest, config: EzBuddyConfiguration): Promise<JsonObject> {
+  const prior = await priorRequest(tx, principal, "eb.manager.recovery.commit", input as unknown as JsonObject);
+  if (prior) { tx.auditSuppressed = true; return prior; }
+  const control = await requireControl(tx.sql, principal.engagementId, principal.id);
+  if (control.revision !== input.expectedRevision || control.manager_epoch !== input.managerEpoch || control.recovery_incarnation !== input.recoveryIncarnation) throw new DomainError("stale_version", "恢复控制修订、epoch 或 incarnation 已过期");
+  const snapshot = await tx.sql.get<RecoverySnapshot>("SELECT * FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", input.snapshotId);
+  if (!snapshot || snapshot.engagement_id !== principal.engagementId || snapshot.principal_id !== principal.id || snapshot.manager_epoch !== control.manager_epoch || snapshot.recovery_incarnation !== control.recovery_incarnation) throw new DomainError("invalid_cursor", "恢复快照归属不符");
+  if (snapshot.completed !== 1) throw new DomainError("conflict", "恢复快照尚未耗尽所有页");
+  const physicalIds: string[] = [];
+  if (input.physicalReceipt) {
+    const { signature, ...receipt } = input.physicalReceipt;
+    const expected = createHmac("sha256", config.reconciliationKey).update(canonicalJson({ protocol: "ez-buddy-lifecycle/1", operation: "eb.manager.recovery.commit", engagementId: input.engagementId, managerEpoch: input.managerEpoch, expectedRevision: input.expectedRevision, receipt })).digest();
+    const supplied = Buffer.from(signature, "hex"), now = Date.parse(await tx.sql.now()), observed = Date.parse(receipt.observedAt);
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected) || receipt.supervisorIncarnation !== control.supervisor_incarnation || !Number.isFinite(observed) || observed > now || now - observed > 30000) throw new DomainError("invalid_receipt", "恢复物理盘点签名或时效无效");
+    physicalIds.push(...receipt.unresolvedIds);
+  }
+  const unresolvedIds = [...new Set([...(await currentRecoveryBlockers(tx, principal.engagementId)), ...physicalIds.map(id => `physical:${id}`)])].sort();
+  if (!unresolvedIds.length) throw new DomainError("conflict", "没有真实未决记录或签名物理缺口可供隔离");
+  const changed = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1,launch_gate='closed',reconciliation_receipt=NULL WHERE engagement_id=? AND revision=? AND manager_epoch=? AND owner_host=?", principal.engagementId, input.expectedRevision, input.managerEpoch, principal.id);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "恢复提交并发冲突");
+  await tx.sql.run("INSERT INTO eb_manager_recoveries(engagement_id,request_id,snapshot_id,manager_epoch,disposition,unresolved_ids,physical_ids) VALUES(?,?,?,?,?,?,?)", principal.engagementId, input.requestId, input.snapshotId, input.managerEpoch, input.disposition, JSON.stringify(unresolvedIds), JSON.stringify(physicalIds));
+  tx.auditMetadata = { snapshot_id: input.snapshotId, manager_epoch: input.managerEpoch, disposition: input.disposition, unresolved_ids: unresolvedIds };
+  return rememberRequest(tx, principal, "eb.manager.recovery.commit", input as unknown as JsonObject, { accepted: true, disposition: input.disposition, revision: control.revision + 1, unresolvedIds });
 }

@@ -10,6 +10,7 @@ import type { EbControlRow } from "./types.js";
 export type EbTransaction = {
   sql: AuthoritySqlDriver;
   auditMetadata?: JsonObject;
+  auditSuppressed?: boolean;
   assertFence(principal: EbPrincipal, fence: EbFence, inputDigest?: string): Promise<void>;
   engagementRevision(engagementId: string): Promise<number>;
 };

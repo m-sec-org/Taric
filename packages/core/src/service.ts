@@ -1954,9 +1954,9 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.provider.unknown") return unknownProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderUnknownRequest);
                         if (operation === "eb.provider.query") return queryProvider(tx, actor, request as unknown as import("@taric/schemas").EbProviderQueryRequest, ezBuddy!);
                         if (operation === "eb.authority.query") return queryAuthority(tx, actor);
-                        if (operation === "eb.manager.recovery.query") return queryRecovery(tx, actor, request as unknown as import("@taric/schemas").EbManagerRecoveryQueryRequest);
-                        if (operation === "eb.audit.query") return queryAudit(tx, actor, request as unknown as import("@taric/schemas").EbAuditQueryRequest);
-                        if (operation === "eb.manager.recovery.commit") return commitManagerRecovery(tx, actor, request as unknown as import("@taric/schemas").EbManagerRecoveryCommitRequest);
+                        if (operation === "eb.manager.recovery.query") return queryRecovery(tx, actor, request as unknown as import("@taric/schemas").EbManagerRecoveryQueryRequest, ezBuddy!);
+                        if (operation === "eb.audit.query") return queryAudit(tx, actor, request as unknown as import("@taric/schemas").EbAuditQueryRequest, ezBuddy!);
+                        if (operation === "eb.manager.recovery.commit") return commitManagerRecovery(tx, actor, request as unknown as import("@taric/schemas").EbManagerRecoveryCommitRequest, ezBuddy!);
                         if (operation === "eb.coverage.project") return projectCoverage(tx, actor, request as unknown as Parameters<typeof projectCoverage>[2]);
                         if (operation === "eb.coverage.query") return queryCoverage(tx, actor.engagementId, String(request.scopeRevision), String(request.planRevision));
                         if (operation === "eb.effect.request") return requestEffect(tx, actor, request as unknown as EbEffectRequest, ezBuddy);

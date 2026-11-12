@@ -1896,9 +1896,13 @@
         "operation",
         "requestId",
         "expectedRevision",
-        "engagementId",
         "body"
       ],
+      "allOf": [{
+        "if": { "properties": { "operation": { "const": "eb.engagement.create" } }, "required": ["operation"] },
+        "then": { "properties": { "engagementId": false } },
+        "else": { "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" } }, "required": ["engagementId"] }
+      }],
       "additionalProperties": false
     },
     "ebSystemJobInput": {
@@ -2935,8 +2939,8 @@
     },
     "ebAuthorityQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" } }, "required": ["engagementId"], "additionalProperties": false },
     "ebManagerRecoveryQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "cursor": { "$ref": "#/$defs/nonEmptyString" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }, "required": ["engagementId"], "additionalProperties": false },
-    "ebAuditQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "afterSeq": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }, "required": ["engagementId"], "additionalProperties": false },
-    "ebManagerRecoveryCommitRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "expectedRevision": { "type": "integer", "minimum": 0 }, "recoveryIncarnation": { "$ref": "#/$defs/nonEmptyString" }, "disposition": { "enum": ["quarantine", "manual_review"] } }, "required": ["engagementId", "requestId", "expectedRevision", "recoveryIncarnation", "disposition"], "additionalProperties": false },
+    "ebAuditQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "cursor": { "$ref": "#/$defs/nonEmptyString" }, "afterSeq": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }, "required": ["engagementId"], "additionalProperties": false },
+    "ebManagerRecoveryCommitRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "expectedRevision": { "type": "integer", "minimum": 0 }, "managerEpoch": { "type": "integer", "minimum": 1 }, "snapshotId": { "$ref": "#/$defs/uuidV7" }, "physicalReceipt": { "$ref": "#/$defs/ebReconciliationReceipt" }, "recoveryIncarnation": { "$ref": "#/$defs/nonEmptyString" }, "disposition": { "enum": ["quarantine", "manual_review"] } }, "required": ["engagementId", "requestId", "expectedRevision", "managerEpoch", "snapshotId", "recoveryIncarnation", "disposition"], "additionalProperties": false },
     "ebProviderBudget": {
       "type": "object",
       "properties": {
@@ -3152,6 +3156,19 @@
     "ebJobQueryResult": {
       "type": "object",
       "properties": {
+        "fence": { "$ref": "#/$defs/ebFence" },
+        "providerBinding": {
+          "type": "object",
+          "properties": {
+            "planRevision": { "$ref": "#/$defs/uuidV7" },
+            "processingAuthorizationRef": { "$ref": "#/$defs/uuidV7" },
+            "approval": { "$ref": "#/$defs/ebProviderApproval" },
+            "rates": { "$ref": "#/$defs/ebTestPlanRevision/properties/providerRates" },
+            "deadlineAt": { "$ref": "#/$defs/timestamp" }
+          },
+          "required": ["planRevision", "processingAuthorizationRef", "approval", "rates", "deadlineAt"],
+          "additionalProperties": false
+        },
         "jobId": {
           "$ref": "#/$defs/uuidV7"
         },

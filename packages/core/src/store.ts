@@ -441,7 +441,7 @@ export class AuthorityStore {
             const before = await tx.engagementRevision(principal.engagementId);
             const output = await body(tx);
             const after = await tx.engagementRevision(principal.engagementId);
-            if (after !== before || !operation.startsWith("eb.authority.") && operationContract(operation)?.mutates_authority) await this.nextEvent(operation, { engagement_id: principal.engagementId, actor_id: principal.id, actor_role: principal.role, host_id: principal.id, previous_revision: before, revision: after, ...tx.auditMetadata }, principal.engagementId);
+            if (!tx.auditSuppressed && (after !== before || !operation.startsWith("eb.authority.") && operationContract(operation)?.mutates_authority)) await this.nextEvent(operation, { engagement_id: principal.engagementId, actor_id: principal.id, actor_role: principal.role, host_id: principal.id, previous_revision: before, revision: after, ...tx.auditMetadata }, principal.engagementId);
             return output;
         });
     }

@@ -167,7 +167,12 @@ export async function queryJob(tx: EbTransaction, principal: EbPrincipal, jobId:
   const job = await readCurrentJob(tx.sql, jobId);
   if (job.engagement_id !== principal.engagementId) throw new DomainError("authorization_error", "任务不属于当前项目");
   const result = job.result_ref ? await tx.sql.get<{ result_body: string; result_digest: string }>("SELECT result_body,result_digest FROM eb_job_results WHERE result_ref=? AND job_id=?", job.result_ref, jobId) : undefined;
-  return { jobId, workItemId: job.work_item_id, status: job.status, ...(result ? { resultRef: job.result_ref!, resultDigest: result.result_digest, result: JSON.parse(result.result_body) as JsonValue } : {}) };
+  const binding = await tx.sql.get<{ plan_revision: string; authorization_ref: string; approval_body: string; rates_body: string; deadline_at: string }>("SELECT * FROM eb_provider_job_bindings WHERE job_id=? AND engagement_id=?", jobId, principal.engagementId);
+  const run = job.active_run_ref ? await tx.sql.get<{ run_id: string; owner_host: string; generation: number; body: string }>("SELECT run_id,owner_host,generation,body FROM work_runs WHERE run_id=? AND engagement_id=?", job.active_run_ref, principal.engagementId) : undefined;
+  const runBody = run ? JSON.parse(run.body) : undefined;
+  const providerBinding = binding ? { planRevision: binding.plan_revision, processingAuthorizationRef: binding.authorization_ref, approval: JSON.parse(binding.approval_body) as JsonObject, rates: JSON.parse(binding.rates_body) as JsonObject, deadlineAt: binding.deadline_at } : undefined;
+  const fence = run ? { workItemId: job.work_item_id, runId: String(run.run_id), attemptId: String(runBody.attempt_ref), generation: Number(run.generation), owner: run.owner_host, managerEpoch: Number(runBody.eb_manager_epoch) } : undefined;
+  return { jobId, workItemId: job.work_item_id, status: job.status, ...(providerBinding ? { providerBinding } : {}), ...(fence ? { fence } : {}), ...(result ? { resultRef: job.result_ref!, resultDigest: result.result_digest, result: JSON.parse(result.result_body) as JsonValue } : {}) };
 }
 /** 所有领取入口都经过此处，包括既有 work.claim/reclaim。 */
 export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: string, hostId: string, runId: string): Promise<{ job: JobRow; managerEpoch: number; recoveryIncarnation: string; supervisorIncarnation: string } | undefined> {
