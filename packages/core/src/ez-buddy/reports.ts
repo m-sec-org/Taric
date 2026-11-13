@@ -20,7 +20,7 @@ async function executionForReport(tx: EbTransaction, principal: EbPrincipal, req
   const assignment = await readAssignment(tx, principal, request.assignmentId);
   if (assignment.phase !== "executing" || assignment.revision !== request.expectedRevision) throw new DomainError("stale_version", "分派阶段或修订已过期");
   const job = await readCurrentJob(tx.sql, assignment.job_id);
-  const execution = { jobId: job.job_id, workItemId: job.work_item_id, fence: request.fence, input: JSON.parse(job.input_body) as JsonObject };
+  const execution = { jobId: job.job_id, workItemId: job.work_item_id, kind: job.kind as EbJobExecution["kind"], fence: request.fence, input: JSON.parse(job.input_body) as JsonObject };
   await validateExecution(tx, principal, execution);
   const run = await tx.sql.get<{ body: string }>("SELECT body FROM work_runs WHERE run_id=? AND engagement_id=?", request.fence.runId, principal.engagementId);
   const sessionId = run ? (JSON.parse(run.body) as JsonObject).task_session_ref : undefined;
@@ -157,6 +157,6 @@ export async function acceptRecoveredReport(tx: EbTransaction, principal: EbPrin
   }
   const { reportBytesBase64, ...fields } = content;
   const request: EbReportAcceptRequest = { ...fields, payloadHash, reportArtifactRef };
-  const execution = { jobId: job.job_id, workItemId: job.work_item_id, fence: content.fence, input: JSON.parse(job.input_body) as JsonObject };
+  const execution = { jobId: job.job_id, workItemId: job.work_item_id, kind: job.kind as EbJobExecution["kind"], fence: content.fence, input: JSON.parse(job.input_body) as JsonObject };
   return acceptReport(tx, principal, request, { execution, sources: [], pendingRefs: content.evidenceRefs.map((e) => e.ref), reportBytesBase64 }, undefined, execution);
 }

@@ -15,6 +15,8 @@ export async function queryAuthority(tx: EbTransaction, principal: EbPrincipal):
 export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, input: EbManagerRecoveryQueryRequest, config: EzBuddyConfiguration): Promise<JsonObject> {
   const control = await requireControl(tx.sql, principal.engagementId, principal.id);
   const limit = input.limit ?? 50;
+  const narrow = [input.runId, input.attemptId, input.sessionId];
+  if (narrow.some(value => value !== undefined) && (input.cursor || narrow.some(value => value === undefined))) throw new DomainError("invalid_cursor", "窄恢复查询必须同时提供当前 Run、Attempt 和 Session 且不能携带游标");
   let snapshot: RecoverySnapshot, domain = "", after = "";
   if (input.cursor) {
     const cursor = decodeCursor(input.cursor, "eb.manager.recovery.query", principal, config);
@@ -22,7 +24,17 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
     if (!saved || saved.engagement_id !== principal.engagementId || saved.principal_id !== principal.id || saved.manager_epoch !== control.manager_epoch || saved.recovery_incarnation !== control.recovery_incarnation || saved.read_seq !== cursor.readSeq || typeof cursor.domain !== "string" || typeof cursor.after !== "string") throw new DomainError("invalid_cursor", "恢复快照不属于当前控制器");
     snapshot = saved; domain = cursor.domain; after = cursor.after;
   } else snapshot = await createRecoverySnapshot(tx, principal, control);
-  const rows = await tx.sql.all<{ domain: string; item_id: string; body: string }>("SELECT domain,item_id,body FROM eb_manager_recovery_items WHERE snapshot_id=? AND (domain>? OR (domain=? AND item_id>?)) ORDER BY domain,item_id LIMIT ?", snapshot.snapshot_id, domain, domain, after, limit + 1);
+  const clauses = ["snapshot_id=?", "(domain>? OR (domain=? AND item_id>?))"], parameters: unknown[] = [snapshot.snapshot_id, domain, domain, after];
+  if (input.runId !== undefined && input.attemptId !== undefined && input.sessionId !== undefined) {
+    clauses.push(`((domain='job' AND json_extract(body,'$.active_run_ref')=?)
+      OR (domain='work_run' AND json_extract(body,'$.run_id')=?)
+      OR (domain='attempt' AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.attempt_id')=?)
+      OR (domain='effect' AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.attempt_id')=?)
+      OR (domain='action' AND json_extract(body,'$.run_id')=?)
+      OR (domain IN ('session','history','context') AND json_extract(body,'$.session_id')=?))`);
+    parameters.push(input.runId, input.runId, input.runId, input.attemptId, input.runId, input.attemptId, input.runId, input.sessionId);
+  }
+  const rows = await tx.sql.all<{ domain: string; item_id: string; body: string }>(`SELECT domain,item_id,body FROM eb_manager_recovery_items WHERE ${clauses.join(" AND ")} ORDER BY domain,item_id LIMIT ?`, ...parameters, limit + 1);
   const selected = rows.slice(0, limit), hasMore = rows.length > limit, last = selected.at(-1);
   if (!hasMore) await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET completed=1 WHERE snapshot_id=?", snapshot.snapshot_id);
   const cursor = hasMore && last ? encodeCursor({ operation: "eb.manager.recovery.query", engagementId: principal.engagementId, principalId: principal.id, principalRole: principal.role, snapshotId: snapshot.snapshot_id, readSeq: snapshot.read_seq, domain: last.domain, after: last.item_id }, config) : null;

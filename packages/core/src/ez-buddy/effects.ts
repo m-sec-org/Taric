@@ -4,7 +4,7 @@ import type { AuthoritySqlDriver } from "../sql-driver.js";
 import type { EbTransaction } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { transactionStore } from "./transaction.js";
-import { requireControl, priorRequest, rememberRequest } from "./processing-authorization.js";
+import { requireControl, priorRequest, rememberRequest, validateJobProcessingBinding } from "./processing-authorization.js";
 import { canonicalJson, digest } from "./digest.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 
@@ -35,14 +35,14 @@ async function readEffect(tx: EbTransaction, principal: EbPrincipal, target: EbE
 }
 async function launchFence(tx: EbTransaction, principal: EbPrincipal, fence: EbFence): Promise<void> {
   if (await tx.sql.get("SELECT effect_id FROM eb_runtime_effects WHERE run_id=? AND attempt_id=? AND kind='stop'", fence.runId, fence.attemptId)) throw new DomainError("stale_version", "执行已经请求停止，禁止继续启动");
-  const job = await tx.sql.get<{ input_digest: string }>("SELECT input_digest FROM eb_jobs WHERE work_item_id=? AND engagement_id=? AND kind='solver'", fence.workItemId, principal.engagementId);
-  if (!job) throw new DomainError("authorization_error", "只有正式 Solver 启动意图可以启动");
+  const job = await tx.sql.get<import("./processing-authorization.js").JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=? AND engagement_id=?", fence.workItemId, principal.engagementId);
+  if (!job) throw new DomainError("authorization_error", "只有正式执行 Job 启动意图可以启动");
   await tx.assertFence(principal, fence, job.input_digest);
   const store = transactionStore(tx);
   const run = await store.getWorkRun(fence.runId);
   const { validateSolverJob } = await import("./jobs.js");
-  const fullJob = await tx.sql.get<import("./processing-authorization.js").JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", fence.workItemId);
-  await validateSolverJob(tx.sql, fullJob!);
+  if (job.kind === "solver") await validateSolverJob(tx.sql, job);
+  else await validateJobProcessingBinding(tx, principal, job);
   if (!run) throw new DomainError("stale_version", "启动执行不存在");
 }
 function assertClaim(row: EffectRow, principal: EbPrincipal, request: EbCurrentManager & { claimRef: string }, now: string): void {

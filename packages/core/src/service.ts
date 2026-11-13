@@ -472,11 +472,11 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
         if (binding?.mode !== "run-bound") return read();
         const actor: EbPrincipal = { role: "host", id: principal.id, engagementId };
         return store.withEzBuddyTransaction(actor, "eb.processing.read", async (tx) => {
-            const job = await tx.sql.get<{ job_id: string; work_item_id: string; input_body: string }>("SELECT j.job_id,j.work_item_id,j.input_body FROM eb_jobs j JOIN eb_processing_bindings b ON b.job_id=j.job_id JOIN work_runs w ON w.work_item_id=j.work_item_id WHERE w.run_id=?", binding.work_run_id);
+            const job = await tx.sql.get<{ job_id: string; work_item_id: string; kind: EbJobExecution["kind"]; input_body: string }>("SELECT j.job_id,j.work_item_id,j.kind,j.input_body FROM eb_jobs j JOIN eb_processing_bindings b ON b.job_id=j.job_id JOIN work_runs w ON w.work_item_id=j.work_item_id WHERE w.run_id=?", binding.work_run_id);
             if (job) {
                 if (!sourceRef) throw new ContractValidationError("authorization_error", "行政处理必须逐个读取明确批准的来源");
                 const run = await store.getWorkRun(String(binding.work_run_id));
-                const execution: EbJobExecution = { jobId: job.job_id, workItemId: job.work_item_id, input: JSON.parse(job.input_body), fence: { workItemId: job.work_item_id, runId: String(binding.work_run_id), attemptId: String(binding.attempt_id), generation: Number(binding.generation), owner: principal.id, managerEpoch: Number(run?.eb_manager_epoch) } };
+                const execution: EbJobExecution = { jobId: job.job_id, workItemId: job.work_item_id, kind: job.kind, input: JSON.parse(job.input_body), fence: { workItemId: job.work_item_id, runId: String(binding.work_run_id), attemptId: String(binding.attempt_id), generation: Number(binding.generation), owner: principal.id, managerEpoch: Number(run?.eb_manager_epoch) } };
                 await authorizeProcessingRead(tx, actor, execution, sourceRef);
             }
             return read();

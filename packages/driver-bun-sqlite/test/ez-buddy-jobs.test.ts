@@ -49,6 +49,19 @@ test("Solver 分派与启动意图同事务且没有虚构物理身份", async (
   });
 });
 
+test("行政 Job claim 返回 canonical 类别并同事务创建共用启动意图", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const job = await enqueueEbJob(f, "review", { reportId: "审核来源" });
+    const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId });
+    expect(execution.kind).toBe("review");
+    const effects = await f.driver.all("SELECT * FROM eb_runtime_effects WHERE run_id=?", execution.fence.runId);
+    expect(effects).toHaveLength(1);
+    expect(effects[0].assignment_id).toBeNull();
+    expect(effects[0].kind).toBe("launch");
+    expect(JSON.parse(effects[0].identity_body)).toEqual({ state: "unbound" });
+  });
+});
+
 import { createPrincipal, uuidv7 } from "@taric/core";
 import { digest } from "../../core/dist/ez-buddy/digest.js";
 import { readyEbAuthority, createEbScope, uploadEbArtifact, ebDigest, createEbAssignment } from "../../core/test/helpers/ez-buddy.mjs";

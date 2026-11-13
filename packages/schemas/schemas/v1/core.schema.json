@@ -3475,7 +3475,7 @@
       "additionalProperties": false
     },
     "ebAuthorityQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" } }, "required": ["engagementId"], "additionalProperties": false },
-    "ebManagerRecoveryQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "cursor": { "$ref": "#/$defs/nonEmptyString" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }, "required": ["engagementId"], "additionalProperties": false },
+    "ebManagerRecoveryQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "cursor": { "$ref": "#/$defs/nonEmptyString" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 }, "runId": { "$ref": "#/$defs/nonEmptyString" }, "attemptId": { "$ref": "#/$defs/nonEmptyString" }, "sessionId": { "$ref": "#/$defs/nonEmptyString" } }, "required": ["engagementId"], "additionalProperties": false },
     "ebAuditQueryRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "cursor": { "$ref": "#/$defs/nonEmptyString" }, "afterSeq": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }, "required": ["engagementId"], "additionalProperties": false },
     "ebManagerRecoveryCommitRequest": { "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "requestId": { "$ref": "#/$defs/nonEmptyString" }, "expectedRevision": { "type": "integer", "minimum": 0 }, "managerEpoch": { "type": "integer", "minimum": 1 }, "snapshotId": { "$ref": "#/$defs/uuidV7" }, "physicalReceipt": { "$ref": "#/$defs/ebReconciliationReceipt" }, "recoveryIncarnation": { "$ref": "#/$defs/nonEmptyString" }, "disposition": { "enum": ["quarantine", "manual_review"] } }, "required": ["engagementId", "requestId", "expectedRevision", "managerEpoch", "snapshotId", "recoveryIncarnation", "disposition"], "additionalProperties": false },
     "ebProviderBudget": {
@@ -11367,6 +11367,9 @@
           "format": "uuid",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         },
+        "kind": {
+          "enum": ["solver", "planner", "board", "review", "writer", "qa"]
+        },
         "fence": {
           "$ref": "#/$defs/ebFence"
         },
@@ -11378,6 +11381,7 @@
       "required": [
         "jobId",
         "workItemId",
+        "kind",
         "fence",
         "input"
       ],

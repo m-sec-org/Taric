@@ -146,7 +146,7 @@ test("最终报告逻辑完成后的停止仍可确认且保留原报告与完�
   });
 });
 
-test("行政任务无启动意图仍必须有真实完整盘点才允许清理和接管", async () => {
+test("行政任务共用启动意图仍必须有真实完整盘点才允许清理和接管", async () => {
   await withEbAuthority(async (f: any) => {
     const job = await enqueueEbJob(f, "review", { source: "固定来源" });
     const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId });
@@ -156,7 +156,9 @@ test("行政任务无启动意图仍必须有真实完整盘点才允许清理�
     const stop = await claimEbStop(f, a);
     const row = await f.driver.get("SELECT assignment_id FROM eb_runtime_effects WHERE effect_id=?", stop.target.effectId);
     expect(row.assignment_id).toBeNull();
-    expect(await f.driver.all("SELECT * FROM eb_runtime_effects WHERE run_id=? AND kind='launch'", execution.fence.runId)).toHaveLength(0);
+    const launches = await f.driver.all("SELECT * FROM eb_runtime_effects WHERE run_id=? AND kind='launch'", execution.fence.runId);
+    expect(launches).toHaveLength(1);
+    expect(JSON.parse(launches[0].identity_body)).toEqual({ state: "unbound" });
     const badProof = await physicalProof(f); badProof.observation.inventoryDigest = null;
     const bad = signEbPhysical("eb.effect.ack", { ...stop.target, requestId: uuidv7(), claimRef: stop.claim.claimRef, physicalIdentity: { state: "unbound" }, status: "applied", proof: badProof });
     await expect(f.dispatch("eb.effect.ack", f.host, bad)).rejects.toMatchObject({ code: "invalid_receipt" });

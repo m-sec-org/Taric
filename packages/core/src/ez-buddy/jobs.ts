@@ -119,7 +119,7 @@ export async function claimJobWorkRun(tx: EbTransaction, principal: EbPrincipal,
 export async function claimJob(tx: EbTransaction, principal: EbPrincipal, jobId: string): Promise<EbJobExecution> {
   const job = await readCurrentJob(tx.sql, jobId);
   const run = await claimJobWorkRun(tx, principal, job);
-  return { jobId, workItemId: job.work_item_id, fence: run.fence, input: JSON.parse(job.input_body) as JsonObject };
+  return { jobId, workItemId: job.work_item_id, kind: job.kind as EbJobExecution["kind"], fence: run.fence, input: JSON.parse(job.input_body) as JsonObject };
 }
 export async function validateExecution(tx: EbTransaction, principal: EbPrincipal, execution: EbJobExecution): Promise<JobRow> {
   const job = await readCurrentJob(tx.sql, execution.jobId);
@@ -192,13 +192,13 @@ export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: strin
 }
 export async function finishJobClaim(sql: AuthoritySqlDriver, job: JobRow, runId: string): Promise<void> {
   await bindJobRun(sql, job.job_id, runId);
-  if (job.kind === "solver") {
-    const assignment = await validateSolverJob(sql, job);
-    const control = await requireControl(sql, job.engagement_id, undefined, true);
-    const run = await sql.get<{ generation: number; owner_host: string; body: string }>("SELECT * FROM work_runs WHERE run_id=?", runId);
-    const body = JSON.parse(run!.body);
-    await insertEffect(sql, { effectId: uuidv7(), engagementId: job.engagement_id, assignmentId: assignment.assignment_id, fence: { workItemId: job.work_item_id, runId, attemptId: body.attempt_ref, generation: run!.generation, owner: run!.owner_host, managerEpoch: control.manager_epoch }, kind: "launch", revision: control.revision, identity: { state: "unbound" }, idempotencyKey: `launch:${body.attempt_ref}` });
-  }
+  const assignment = job.kind === "solver" ? await validateSolverJob(sql, job) : undefined;
+  const control = await requireControl(sql, job.engagement_id, undefined, job.kind === "solver");
+  // 启动门关闭时的行政处理保留既有无物理 Worker 路径；门打开时所有真实执行 Job 都有 launch effect。
+  if (control.launch_gate !== "open") return;
+  const run = await sql.get<{ generation: number; owner_host: string; body: string }>("SELECT * FROM work_runs WHERE run_id=?", runId);
+  const body = JSON.parse(run!.body);
+  await insertEffect(sql, { effectId: uuidv7(), engagementId: job.engagement_id, assignmentId: assignment?.assignment_id ?? null, fence: { workItemId: job.work_item_id, runId, attemptId: body.attempt_ref, generation: run!.generation, owner: run!.owner_host, managerEpoch: control.manager_epoch }, kind: "launch", revision: control.revision, identity: { state: "unbound" }, idempotencyKey: `launch:${body.attempt_ref}` });
 }
 export async function authorizeProcessingRead(tx: EbTransaction, principal: EbPrincipal, execution: EbJobExecution, sourceRef: string): Promise<JsonObject> {
   const job = await validateExecution(tx, principal, execution);

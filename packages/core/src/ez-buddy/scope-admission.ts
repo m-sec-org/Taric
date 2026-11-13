@@ -1,4 +1,4 @@
-import type { EbPrincipal, EbScopePermitInput, EbScopeValidation, EbProcessingAuthorizeRequest, JsonObject } from "@taric/schemas";
+import type { EbPrincipal, EbJobExecution, EbScopePermitInput, EbScopeValidation, EbProcessingAuthorizeRequest, JsonObject } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { scopeTargetContains } from "../scope-revision.js";
 import type { EbTransaction } from "./transaction.js";
@@ -26,7 +26,7 @@ export async function validateScope(tx: EbTransaction, principal: EbPrincipal, i
   const job = await tx.sql.get<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=? AND work_item_id=?", principal.engagementId, input.fence.workItemId);
   if (!job || job.kind !== "solver") throw new DomainError("authorization_error", "只有已分派的 Solver 任务可以访问目标");
   if (job.status !== "running" || job.active_run_ref !== input.fence.runId) throw new DomainError("stale_version", "工具执行没有当前运行的 Job");
-  await validateExecution(tx, principal, { jobId: job.job_id, workItemId: job.work_item_id, fence: input.fence, input: JSON.parse(job.input_body) });
+  await validateExecution(tx, principal, { jobId: job.job_id, workItemId: job.work_item_id, kind: job.kind as EbJobExecution["kind"], fence: input.fence, input: JSON.parse(job.input_body) });
   const product = await store.get(principal.engagementId);
   await assertCurrentProductPlan(tx.sql, principal.engagementId, product!.eb_workbench as unknown as import("@taric/schemas").EngagementMetadata);
   const assignment = await tx.sql.get<{ task_manifest: string; scope_revision: string; phase: string; deadline_at: string }>("SELECT task_manifest,scope_revision,phase,deadline_at FROM eb_assignments WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);

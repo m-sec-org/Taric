@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import type { EbPrincipal, EbProviderBeginRequest, EbProviderQueryRequest, EbProviderSettleRequest, EbProviderUnknownRequest, JsonObject } from "@taric/schemas";
+import type { EbPrincipal, EbJobExecution, EbProviderBeginRequest, EbProviderQueryRequest, EbProviderSettleRequest, EbProviderUnknownRequest, JsonObject } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
 import type { EzBuddyConfiguration } from "./types.js";
@@ -40,11 +40,11 @@ export async function beginProvider(tx: EbTransaction, principal: EbPrincipal, i
   if (prior) throw new DomainError("conflict", "请求回执缺少持久 Provider 意图");
   const control = await requireControl(tx.sql, principal.engagementId, principal.id, true);
   if (control.manager_epoch !== input.managerEpoch) throw new DomainError("stale_version", "Provider begin 的 manager epoch 已过期");
-  const job = await tx.sql.get<{ work_item_id: string; active_run_ref: string | null; status: string; input_body: string }>("SELECT work_item_id,active_run_ref,status,input_body FROM eb_jobs WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);
+  const job = await tx.sql.get<{ work_item_id: string; kind: EbJobExecution["kind"]; active_run_ref: string | null; status: string; input_body: string }>("SELECT work_item_id,kind,active_run_ref,status,input_body FROM eb_jobs WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);
   const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);
   if (!job || job.status !== "running" || job.active_run_ref !== input.runId || !binding) throw new DomainError("authorization_error", "Provider 请求没有当前 Job 和模型批准绑定");
   const fence = { workItemId: job.work_item_id, runId: input.runId, attemptId: input.attemptId, generation: input.generation, owner: principal.id, managerEpoch: input.managerEpoch };
-  await validateExecution(tx, principal, { jobId: input.jobId, workItemId: job.work_item_id, fence, input: JSON.parse(job.input_body) });
+  await validateExecution(tx, principal, { jobId: input.jobId, workItemId: job.work_item_id, kind: job.kind, fence, input: JSON.parse(job.input_body) });
   const current = await tx.sql.get<{ plan_ref: string }>("SELECT json_extract(body,'$.eb_workbench.currentPlanRevision') AS plan_ref FROM records WHERE id=?", principal.engagementId);
   if (binding.plan_revision !== current?.plan_ref) throw new DomainError("stale_version", "Provider Job 的冻结计划不再是当前计划");
   const product = await tx.sql.get<{ body: string }>("SELECT body FROM records WHERE id=?", principal.engagementId);

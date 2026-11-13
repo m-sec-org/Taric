@@ -22,6 +22,40 @@ test("恢复完整分页包含真实执行、Attempt和启动意图且查询不�
   });
 });
 
+test("恢复查询按当前 Run、Attempt 和 Session 返回窄投影且暴露 Context 落后", async () => {
+  const { enqueueEbJob } = await import("../../core/test/helpers/ez-buddy.mjs");
+  await withEbAuthority(async f => {
+    const first = await enqueueEbJob(f, "review", { reportId: "第一报告" });
+    const second = await enqueueEbJob(f, "review", { reportId: "第二报告" });
+    const firstExecution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: first.jobId });
+    const secondExecution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: second.jobId });
+    const sessionId = `worker-${firstExecution.fence.attemptId}`;
+    await f.dispatch("artifact.session.bind", f.host, {
+      engagement_id: f.engagementId, session_id: sessionId,
+      root: `${f.contentRoot}/executions/${firstExecution.fence.attemptId}`, mode: "run-bound",
+      work_run_id: firstExecution.fence.runId, attempt_id: firstExecution.fence.attemptId,
+      generation: firstExecution.fence.generation, owner_host: f.host.id,
+    });
+    await f.dispatch("eb.history.append", f.host, {
+      engagementId: f.engagementId, requestId: "历史一", sessionId, branchId: "main",
+      sequence: 1, previousHash: null,
+      event: { type: "message_end", message: { role: "user", content: [], timestamp: 1 } },
+    });
+    const page = await f.dispatch("eb.manager.recovery.query", f.host, {
+      engagementId: f.engagementId, runId: firstExecution.fence.runId,
+      attemptId: firstExecution.fence.attemptId, sessionId, limit: 100,
+    });
+    expect(page.completeness).toBe("complete");
+    expect(page.hasMore).toBe(false);
+    expect(page.cursor).toBeNull();
+    expect(page.items.map(item => item.domain)).toEqual(["attempt", "effect", "history", "job", "session", "work_run"]);
+    expect(page.items.some(item => item.record.run_id === secondExecution.fence.runId)).toBe(false);
+    const history = page.items.find(item => item.domain === "history");
+    expect(history.record).toMatchObject({ session_id: sessionId, branch_id: "main", sequence: 1 });
+    expect(page.items.some(item => item.domain === "context")).toBe(false);
+  });
+});
+
 test("审计查询不泄漏其他项目事件", async () => {
   await withEbAuthority(async f => {
     await createEbAssignment(f);
