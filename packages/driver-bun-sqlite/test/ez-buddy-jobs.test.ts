@@ -62,6 +62,19 @@ test("行政 Job claim 返回 canonical 类别并同事务创建共用启动意�
   });
 });
 
+test("执行提交拒绝跨 canonical 类别伪造执行投影", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const assignment = await createEbAssignment(f);
+    const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: assignment.jobId });
+    await expect(f.dispatch("eb.job.commit", f.host, {
+      engagementId: f.engagementId,
+      requestId: uuidv7(),
+      execution: { ...execution, kind: "review" },
+      result: { summary: "伪造行政类别" },
+    })).rejects.toMatchObject({ code: "stale_version" });
+  });
+});
+
 import { createPrincipal, uuidv7 } from "@taric/core";
 import { digest } from "../../core/dist/ez-buddy/digest.js";
 import { readyEbAuthority, createEbScope, uploadEbArtifact, ebDigest, createEbAssignment } from "../../core/test/helpers/ez-buddy.mjs";

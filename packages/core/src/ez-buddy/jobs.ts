@@ -123,7 +123,7 @@ export async function claimJob(tx: EbTransaction, principal: EbPrincipal, jobId:
 }
 export async function validateExecution(tx: EbTransaction, principal: EbPrincipal, execution: EbJobExecution): Promise<JobRow> {
   const job = await readCurrentJob(tx.sql, execution.jobId);
-  if (job.engagement_id !== principal.engagementId || job.work_item_id !== execution.workItemId || execution.fence.workItemId !== execution.workItemId || job.input_digest !== inputDigest(execution.input)) throw new DomainError("stale_version", "提交执行与冻结任务输入不符");
+  if (job.engagement_id !== principal.engagementId || job.kind !== execution.kind || job.work_item_id !== execution.workItemId || execution.fence.workItemId !== execution.workItemId || job.input_digest !== inputDigest(execution.input)) throw new DomainError("stale_version", "提交执行与冻结任务类别或输入不符");
   await tx.assertFence(principal, execution.fence, job.input_digest);
   await requireControl(tx.sql, principal.engagementId, principal.id);
   if (job.kind === "solver") await validateSolverJob(tx.sql, job);
