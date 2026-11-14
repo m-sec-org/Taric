@@ -1,5 +1,6 @@
 import { assertCurrentProductPlan } from "./engagement.js";
 import { bindProviderJob } from "./provider-budget.js";
+import { credentialMetadata } from "./credentials.js";
 import type { EbPrincipal, EbFence, EbJobExecution, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbTaskManifest, JsonObject, JsonValue } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -76,6 +77,16 @@ export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: 
     if (cell.scope_revision_ref !== scopeRevision || cell.policy_digest !== revision.policy_digest || !expected.has(dimension(cell))) throw new DomainError("stale_version", "覆盖单元不属于固定清单或范围");
   }
   for (const ref of taskManifest.sourceRefs) await requireProcessingSource(sql, engagementId, ref);
+  if (!Array.isArray(taskManifest.credentialRefs)) throw new DomainError("validation_error", "分派必须明确冻结凭据集合");
+  if (taskManifest.credentialRefs.length) {
+    const current = await sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? AND scope_revision=?", engagementId, scopeRevision);
+    const rule = current ? JSON.parse(current.body).credentialUseRule : undefined;
+    const control = await requireControl(sql, engagementId, undefined, true);
+    for (const ref of taskManifest.credentialRefs) {
+      if (rule?.mode !== "named_refs_only" || !rule.allowedRefs.includes(ref)) throw new DomainError("authorization_error", "分派凭据没有被当前范围明确批准");
+      await credentialMetadata(sql, engagementId, control.owner_host, ref);
+    }
+  }
   return revision;
 }
 export async function createAssignment(tx: EbTransaction, principal: EbPrincipal, request: EbAssignmentCreateRequest): Promise<JsonObject> {

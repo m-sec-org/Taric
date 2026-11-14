@@ -9,6 +9,7 @@ import { validateExecution } from "./jobs.js";
 import type { JobRow } from "./processing-authorization.js";
 import type { ProviderBinding } from "./provider-budget.js";
 import { catalogSource } from "./reports.js";
+import { credentialMetadata } from "./credentials.js";
 
 const CREDENTIAL_KEYS = new Set(["token", "access_token", "secret", "client_secret", "key", "api_key", "apikey", "password", "signature", "auth", "authorization", "credential", "session", "jwt"]);
 
@@ -31,7 +32,7 @@ export async function validateScope(tx: EbTransaction, principal: EbPrincipal, i
   await assertCurrentProductPlan(tx.sql, principal.engagementId, product!.eb_workbench as unknown as import("@taric/schemas").EngagementMetadata);
   const assignment = await tx.sql.get<{ task_manifest: string; scope_revision: string; phase: string; deadline_at: string }>("SELECT task_manifest,scope_revision,phase,deadline_at FROM eb_assignments WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
   if (!assignment || assignment.scope_revision !== input.scopeRevision || assignment.phase !== "executing" || Date.parse(assignment.deadline_at) <= now) throw new DomainError("stale_version", "工具分派阶段、范围或期限已经失效");
-  const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs: string[]; sourceRefs: string[] };
+  const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs: string[]; sourceRefs: string[]; credentialRefs: string[] };
   const assets = await queryAssets(tx, principal.engagementId), asset = assets.find(item => item.assetId === input.assetId);
   if (!asset || !projection.allowedAssetIds.includes(input.assetId)) throw new DomainError("scope_violation", "工具资产不属于当前范围");
   let assigned = false;
@@ -48,12 +49,8 @@ export async function validateScope(tx: EbTransaction, principal: EbPrincipal, i
   if (url.username || url.password || url.hash || !["http", "https"].includes(protocol) || host !== canonicalHost || !projection.allowedProtocols.includes(protocol as "http" | "https") || actualPort !== input.port || !projection.allowedPorts.includes(actualPort) || !projection.allowedActions.includes(input.actionKind) || projection.forbiddenActions.includes(input.actionKind) || !projection.transportPolicy.methods.includes(input.method) || !projection.allowedHosts.some(target => scopeTargetContains(target, host)) || projection.excludedTargets.some(target => scopeTargetContains(target, host))) throw new DomainError("scope_violation", "目标、端口、协议、方法或动作不在当前资产批准范围");
   for (const key of url.searchParams.keys()) if (CREDENTIAL_KEYS.has(key.toLowerCase())) throw new DomainError("authorization_error", "目标 URL 不能携带凭据参数");
   if (input.credentialRef !== null && (projection.credentialUseRule.mode !== "named_refs_only" || !projection.credentialUseRule.allowedRefs.includes(input.credentialRef))) throw new DomainError("authorization_error", "凭据引用没有被当前范围明确批准");
-  if (input.credentialRef !== null) {
-    const row = await tx.sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", principal.engagementId, input.credentialRef);
-    const credential = row ? JSON.parse(row.body) as JsonObject : undefined;
-    const session = credential ? await tx.sql.get<{ owner_host: string | null }>("SELECT owner_host FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, credential.session_id) : undefined;
-    if (!credential || credential.engagement_id !== principal.engagementId || credential.content_ref !== input.credentialRef || !["task_credential", "credential", "credentials"].includes(String(credential.category)) || credential.content_status !== "available" || credential.integrity_status !== "verified" || !session || session.owner_host !== null && session.owner_host !== principal.id) throw new DomainError("authorization_error", "命名凭据的项目、正文完整性或宿主 ACL 已失效");
-  }
+  if (input.credentialRef !== null && !manifest.credentialRefs.includes(input.credentialRef)) throw new DomainError("authorization_error", "凭据没有冻结到当前分派");
+  const credential = input.credentialRef === null ? null : await credentialMetadata(tx.sql, principal.engagementId, principal.id, input.credentialRef);
   const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
   if (!binding || binding.authorization_ref !== input.processingAuthorizationRef) throw new DomainError("authorization_error", "处理授权不属于当前冻结 Job");
   if (binding.plan_revision !== engagement.currentPlanRevision) throw new DomainError("stale_version", "任务批准计划已经变更");
@@ -70,5 +67,5 @@ export async function validateScope(tx: EbTransaction, principal: EbPrincipal, i
   for (const ref of input.sourceRefs) if (!authorization.sourceRefs.includes(ref) || !manifest.sourceRefs.includes(ref) || !projection.sourceRefs.includes(ref)) throw new DomainError("authorization_error", "来源没有同时绑定 Scope、分派和处理授权");
   const expiresAt = new Date(Math.min(now + 30000, Date.parse(projection.validUntil), Date.parse(authorization.expiresAt), Date.parse(binding.deadline_at), Date.parse(assignment.deadline_at))).toISOString();
   if (Date.parse(expiresAt) <= now) throw new DomainError("stale_version", "工具准入期限已经失效");
-  return { policyDigest: projection.policyDigest, scopeRevision: projection.scopeRevision, requestDigest: input.requestDigest, fence: input.fence, expiresAt, jobId: job.job_id, asset, projection, sourceHashes };
+  return { policyDigest: projection.policyDigest, scopeRevision: projection.scopeRevision, requestDigest: input.requestDigest, fence: input.fence, expiresAt, jobId: job.job_id, asset, projection, sourceHashes, credential };
 }

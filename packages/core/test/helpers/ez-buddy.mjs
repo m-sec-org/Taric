@@ -105,7 +105,7 @@ export async function createEbAssignment(f, patch = {}) {
   const dimension = { resource_ref: resource.id, test_category: "授权检查", conditions: [] };
   const manifest = await f.dispatch("coverage.manifest.commit", f.operator, { engagement_id: f.engagementId, scope_revision_ref: revision.id, policy_digest: revision.policy_digest, expected_cells: [dimension], idempotency_key: uuidv7() });
   const cell = await f.dispatch("coverage.record", f.host, { engagement_id: f.engagementId, ...dimension, scope_revision_ref: revision.id, policy_digest: revision.policy_digest, status: "not_tested", limitations: [], expected_version: 0, idempotency_key: uuidv7() });
-  const request = { engagementId: f.engagementId, requestId: uuidv7(), expectedRevision: control.revision, taskManifest: { title: "回环任务", objective: "验证授权范围", acceptanceCriteria: ["只访问回环目标"], coverageManifestRef: manifest.id, coverageCellRefs: [cell.id], sourceRefs: [roe.content_ref] }, scopeRevision: revision.id, deadlineAt: new Date(Date.now()+600000).toISOString(), budget: { tokens: 1000 }, ...patch };
+  const request = { engagementId: f.engagementId, requestId: uuidv7(), expectedRevision: control.revision, taskManifest: { title: "回环任务", objective: "验证授权范围", acceptanceCriteria: ["只访问回环目标"], coverageManifestRef: manifest.id, coverageCellRefs: [cell.id], credentialRefs: [], sourceRefs: [roe.content_ref] }, scopeRevision: revision.id, deadlineAt: new Date(Date.now()+600000).toISOString(), budget: { tokens: 1000 }, ...patch };
   const assignment = await f.dispatch("eb.assignment.create", f.host, request);
   return { ...assignment, request, scopeRevision: revision, source: roe, cell };
 }
@@ -143,7 +143,7 @@ export const ebJobContractFixtures = {
   ebHistoryBarrierRequest: () => ({ engagementId: uuidv7(), sessionId: "历史会话", branchId: "main", throughSequence: 1 }),
   ebContextInstallRequest: () => ({ engagementId: uuidv7(), requestId: uuidv7(), sessionId: "历史会话", expectedRevision: 0, sourceWatermark: 0, messages: [] }),
   ebContextQueryRequest: () => ({ engagementId: uuidv7(), sessionId: "历史会话" }),
-  ebTaskManifest: () => ({ title: "任务一", objective: "固定目标", acceptanceCriteria: ["完成验证"], coverageManifestRef: uuidv7(), coverageCellRefs: [uuidv7()], sourceRefs: ["正文@v1"] }),
+  ebTaskManifest: () => ({ title: "任务一", objective: "固定目标", acceptanceCriteria: ["完成验证"], coverageManifestRef: uuidv7(), coverageCellRefs: [uuidv7()], credentialRefs: [], sourceRefs: ["正文@v1"] }),
   ebAssignmentCreateRequest: () => ({ engagementId: uuidv7(), requestId: "分派一", expectedRevision: 2, taskManifest: ebJobContractFixtures.ebTaskManifest(), scopeRevision: uuidv7(), deadlineAt: "2026-11-07T00:00:00.000Z", budget: { tokens: 1000 } }),
   ebAssignmentCreateResult: () => ({ assignmentId: uuidv7(), jobId: uuidv7(), workItemId: uuidv7(), revision: 3 }),
   ebProcessingReadRequest: () => ({ engagementId: uuidv7(), execution: contractExecution(), sourceRef: "正文@v1", offset: 0, length: 16384 }),

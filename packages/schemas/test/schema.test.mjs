@@ -16,6 +16,18 @@ ajv.addFormat("date-time", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[
 ajv.addSchema(coreSchema);
 const validators = new Map(contractNames.map((name) => [name, ajv.getSchema(`${coreSchema.$id}#/$defs/${name}`)]));
 
+test("任务必须显式冻结精确凭据引用且拒绝重复引用", () => {
+  const validate = validators.get("ebTaskManifest");
+  const manifest = { title: "任务", objective: "授权目标", acceptanceCriteria: ["证据"], coverageManifestRef: "01936b98-4c00-7000-8000-000000000001", coverageCellRefs: ["01936b98-4c00-7000-8000-000000000002"], sourceRefs: [], credentialRefs: [] };
+  assert.equal(validate(manifest), true);
+  const { credentialRefs, ...legacy } = manifest;
+  assert.equal(validate(legacy), false);
+  assert.equal(validate({ ...manifest, credentialRefs: ["凭据"] }), false);
+  const ref = "01936b98-4c00-7000-8000-000000000003@v1";
+  assert.equal(validate({ ...manifest, credentialRefs: [ref] }), true);
+  assert.equal(validate({ ...manifest, credentialRefs: [ref, ref] }), false);
+});
+
 test("public API, adapter, and schema versions agree across generated manifests", () => {
   assert.equal(contractRegistry.api_contract_version, "1.5.0");
   assert.equal(contractRegistry.adapter_contract_version, "1.1");

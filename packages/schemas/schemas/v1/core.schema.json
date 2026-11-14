@@ -129,7 +129,8 @@
         "jobId",
         "asset",
         "projection",
-        "sourceHashes"
+        "sourceHashes",
+        "credential"
       ],
       "properties": {
         "policyDigest": {
@@ -168,6 +169,100 @@
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$"
           }
+        },
+        "credential": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "engagementId",
+                "contentRef",
+                "sessionId",
+                "contentHash",
+                "payloadKind",
+                "mediaType",
+                "storageMode",
+                "category",
+                "sessionMode",
+                "byteLength",
+                "ownerHost",
+                "workRunId",
+                "attemptId",
+                "generation"
+              ],
+              "properties": {
+                "engagementId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "contentRef": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "contentHash": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "payloadKind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "mediaType": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "storageMode": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sessionMode": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "byteLength": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "ownerHost": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "workRunId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "attemptId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "generation": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -3770,6 +3865,14 @@
             "$ref": "#/$defs/nonEmptyString"
           },
           "uniqueItems": true
+        },
+        "credentialRefs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@v[1-9][0-9]*$"
+          }
         }
       },
       "required": [
@@ -3778,7 +3881,8 @@
         "acceptanceCriteria",
         "coverageManifestRef",
         "coverageCellRefs",
-        "sourceRefs"
+        "sourceRefs",
+        "credentialRefs"
       ],
       "additionalProperties": false
     },

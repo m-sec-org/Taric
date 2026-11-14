@@ -7,7 +7,8 @@ export type EbScopePermitInput = {
   fence: EbFence; processingAuthorizationRef: string; method: string; requestDigest: string;
 };
 export type EbScopeAdmission = { policyDigest: string; scopeRevision: string; permitId: string; expiresAt: string; requestDigest: string; fence: EbFence };
-export type EbScopeValidation = { policyDigest: string; scopeRevision: string; requestDigest: string; fence: EbFence; expiresAt: string; jobId: string; asset: Asset; projection: ScopePolicyProjection; sourceHashes: Record<string, string> };
+export type EbCredentialMetadata = { engagementId: string; contentRef: string; sessionId: string; contentHash: string; byteLength: number; payloadKind: string; mediaType: string; storageMode: string; category: string; ownerHost: string | null; sessionMode: string; workRunId: string | null; attemptId: string | null; generation: number | null };
+export type EbScopeValidation = { policyDigest: string; scopeRevision: string; requestDigest: string; fence: EbFence; expiresAt: string; jobId: string; asset: Asset; projection: ScopePolicyProjection; sourceHashes: Record<string, string>; credential: EbCredentialMetadata | null };
 export type EbToolEffectPermit = {
   effectId: string; requestId: string; requestDigest: string; runId: string; fence: EbFence; scopeRevision: string;
   scopeInput: EbScopePermitInput; admission: EbScopeAdmission;

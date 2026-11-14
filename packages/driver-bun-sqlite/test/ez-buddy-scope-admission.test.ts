@@ -3,6 +3,47 @@ import { buildScopeArtifact, createPrincipal, uuidv7 } from "../../core/dist/ind
 import { withEbAuthority, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
 import { prepareToolExecution } from "./helpers/tool-effects.ts";
 
+test("凭据准入只返回目录生成的精确元数据而非调用者定位", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f, { credential: true });
+    const result = await f.dispatch("eb.scope.validate", p.host, { ...p.input, credentialRef: p.credential.content_ref });
+    expect(result.credential).toEqual({ engagementId: p.engagementId, contentRef: p.credential.content_ref, sessionId: p.sessionId, contentHash: p.credential.content_hash, byteLength: p.credential.byte_length, payloadKind: "text", mediaType: p.credential.media_type, storageMode: "taric_stored", category: "task_credential", ownerHost: null, sessionMode: "host-session", workRunId: null, attemptId: null, generation: null });
+    expect((await f.dispatch("eb.scope.validate", p.host, p.input)).credential).toBeNull();
+  });
+});
+
+test("范围批准但分派未冻结的凭据不能成为目标许可", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f, { credential: true, freezeCredentials: false });
+    await expect(f.dispatch("eb.scope.validate", p.host, { ...p.input, credentialRef: p.credential.content_ref })).rejects.toMatchObject({ code: "authorization_error" });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM action_intents WHERE run_id=?", p.execution.fence.runId)).toEqual({ count: 0 });
+  });
+});
+
+test("分派创建拒绝未批准凭据和旧形状且凭据不可进入模型来源", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f, { credential: true });
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const request = { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: control.revision, taskManifest: p.execution.input.taskManifest, scopeRevision: p.input.scopeRevision, deadlineAt: p.execution.input.deadlineAt, budget: { tokens: 1000, bytes: 10000, costMicros: 10000, currency: "USD" }, processingAuthorizationRef: p.input.processingAuthorizationRef };
+    await expect(f.dispatch("eb.assignment.create", p.host, { ...request, taskManifest: { ...request.taskManifest, credentialRefs: [`${uuidv7()}@v1`] } })).rejects.toMatchObject({ code: "authorization_error" });
+    const { credentialRefs, ...legacy } = request.taskManifest;
+    await expect(f.dispatch("eb.assignment.create", p.host, { ...request, taskManifest: legacy })).rejects.toMatchObject({ code: "validation_error" });
+    await expect(f.dispatch("eb.assignment.create", p.host, { ...request, taskManifest: { ...request.taskManifest, sourceRefs: [p.credential.content_ref] } })).rejects.toMatchObject({ code: "authorization_error" });
+  });
+});
+
+for (const change of ["跨项目", "其他宿主", "目录未验证", "目录不存在"] as const) test(`冻结凭据${change}后领取及工具准入均拒绝`, async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f, { credential: true });
+    const row = await f.driver.get("SELECT body FROM artifact_catalog WHERE content_ref=?", p.credential.content_ref);
+    if (change === "其他宿主") await f.driver.run("UPDATE artifact_sessions SET owner_host=? WHERE engagement_id=? AND session_id=?", "另一宿主", p.engagementId, p.sessionId);
+    else if (change === "目录不存在") await f.driver.run("DELETE FROM artifact_catalog WHERE content_ref=?", p.credential.content_ref);
+    else await f.driver.run("UPDATE artifact_catalog SET body=? WHERE content_ref=?", JSON.stringify({ ...JSON.parse(row.body), ...(change === "跨项目" ? { engagement_id: uuidv7() } : { integrity_status: "mismatch" }) }), p.credential.content_ref);
+    await expect(f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: p.assignment.jobId })).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.scope.validate", p.host, { ...p.input, credentialRef: p.credential.content_ref })).rejects.toMatchObject({ code: "authorization_error" });
+  });
+});
+
 test("范围准入返回真实资产当前计划和来源摘要", async () => {
   await withEbAuthority(async f => {
     const p = await prepareToolExecution(f);

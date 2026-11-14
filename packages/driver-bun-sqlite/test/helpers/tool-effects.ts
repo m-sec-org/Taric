@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { buildScopeArtifact, createPrincipal, uuidv7, digest } from "../../../core/dist/index.js";
 import { completeEbRecovery, signedReceipt, uploadEbArtifact } from "../../../core/test/helpers/ez-buddy.mjs";
 
-export async function prepareToolExecution(f, options: { credential?: boolean } = {}) {
+export async function prepareToolExecution(f, options: { credential?: boolean; freezeCredentials?: boolean } = {}) {
   const engagement = await f.dispatch("eb.engagement.create", f.operator, { requestId: uuidv7(), expectedRevision: 0, name: "工具范围项目", clientProjectId: "客户一", testWindow: { startsAt: new Date(Date.now() - 60000).toISOString(), endsAt: new Date(Date.now() + 3600000).toISOString() }, authorizationMaterialRefs: [], roeRefs: [] });
   const engagementId = engagement.engagementId;
   const actor = createPrincipal("operator", f.operator.id, engagementId), host = createPrincipal("host", f.host.id, engagementId, ["work", "read", "propose", "content", "provider_read"]);
@@ -28,7 +28,7 @@ export async function prepareToolExecution(f, options: { credential?: boolean } 
   const ready = await f.dispatch("eb.authority.ready", host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context) });
   const budget = { tokens: 1000, bytes: 10000, costMicros: 10000, currency: "USD" };
   const authorized = await call("eb.processing.authorize", { requestId: uuidv7(), roles: ["solver"], sourceRefs: [source.content_ref], expiresAt: deadlineAt, budget, policyDigest: digest({ purpose: "solver" }), approvalRef: "测试批准模型" });
-  const assignment = await f.dispatch("eb.assignment.create", host, { engagementId, requestId: uuidv7(), expectedRevision: ready.revision, taskManifest: { title: "工具范围分派", objective: "仅访问本资产", acceptanceCriteria: ["持久一次请求"], coverageManifestRef: projection.manifestRef, coverageCellRefs: [projection.bindings[0].cellId], sourceRefs: [source.content_ref] }, scopeRevision: scope.scope.scopeRevision, deadlineAt, budget, processingAuthorizationRef: authorized.processingAuthorizationRef });
+  const assignment = await f.dispatch("eb.assignment.create", host, { engagementId, requestId: uuidv7(), expectedRevision: ready.revision, taskManifest: { title: "工具范围分派", objective: "仅访问本资产", acceptanceCriteria: ["持久一次请求"], coverageManifestRef: projection.manifestRef, coverageCellRefs: [projection.bindings[0].cellId], credentialRefs: credential && options.freezeCredentials !== false ? [credential.content_ref] : [], sourceRefs: [source.content_ref] }, scopeRevision: scope.scope.scopeRevision, deadlineAt, budget, processingAuthorizationRef: authorized.processingAuthorizationRef });
   const execution = await f.dispatch("eb.job.claim", host, { engagementId, jobId: assignment.jobId });
   const runSessionId = `工具执行:${execution.fence.attemptId}`;
 

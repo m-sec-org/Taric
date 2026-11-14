@@ -83,7 +83,7 @@ test("覆盖审计失败全部回滚且真实单元可用于分派校验", async
   expect((await p.query()).revision).toBe(p.plan.revision);
   const projected = await p.call("eb.coverage.project", request);
   const { validateAssignment } = await import("../../core/dist/ez-buddy/jobs.js");
-  await expect(validateAssignment(f.driver, p.engagementId, p.scope.scope.scopeRevision, { title: "真实任务", objective: "只读检查", acceptanceCriteria: ["保留证据"], coverageManifestRef: projected.manifestRef, coverageCellRefs: projected.bindings.map(c => c.cellId), sourceRefs: [p.artifact.content_ref] }, p.plan.plan.budgets.deadlineAt)).resolves.toBeDefined();
+  await expect(validateAssignment(f.driver, p.engagementId, p.scope.scope.scopeRevision, { title: "真实任务", objective: "只读检查", acceptanceCriteria: ["保留证据"], coverageManifestRef: projected.manifestRef, coverageCellRefs: projected.bindings.map(c => c.cellId), credentialRefs: [], sourceRefs: [p.artifact.content_ref] }, p.plan.plan.budgets.deadlineAt)).resolves.toBeDefined();
  });
 });
 test("工作台项目不能绕过全局槽位直接领取原生WorkRun", async () => {

@@ -19,7 +19,7 @@ async function liveSolver(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0
   });
   const budget = { tokens: 1000, bytes: 10000, costMicros: 10000, currency: "USD" };
   const authorized = await f.dispatch("eb.processing.authorize", p.actor, { engagementId: p.engagementId, requestId: uuidv7(), roles: ["solver"], sourceRefs: [], expiresAt: p.plan.plan.budgets.deadlineAt, budget, policyDigest: `sha256:${"a".repeat(64)}`, approvalRef: "测试批准模型" });
-  const assignment = await f.dispatch("eb.assignment.create", p.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: ready.revision, taskManifest: { title: "额度测试", objective: "固定计划用量", acceptanceCriteria: ["记账"], coverageManifestRef: projection.manifestRef, coverageCellRefs: projection.bindings.map((cell) => cell.cellId), sourceRefs: [p.artifact.content_ref] }, scopeRevision: p.scope.scope.scopeRevision, deadlineAt: p.plan.plan.budgets.deadlineAt, budget, processingAuthorizationRef: authorized.processingAuthorizationRef });
+  const assignment = await f.dispatch("eb.assignment.create", p.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: ready.revision, taskManifest: { title: "额度测试", objective: "固定计划用量", acceptanceCriteria: ["记账"], coverageManifestRef: projection.manifestRef, coverageCellRefs: projection.bindings.map((cell) => cell.cellId), credentialRefs: [], sourceRefs: [p.artifact.content_ref] }, scopeRevision: p.scope.scope.scopeRevision, deadlineAt: p.plan.plan.budgets.deadlineAt, budget, processingAuthorizationRef: authorized.processingAuthorizationRef });
   const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: assignment.jobId });
   return { ...p, assignment, execution };
 }
