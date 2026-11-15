@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:e47b4bce5a50bf08ca514021f04b51e55f665e8ff2b25f001f431681a3f605cf",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/8",
+      "implementation_digest": "sha256:0ced30274b6bec78fcea769b11fb29bb71408a56db46a92f151b1c2df0751396",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/9",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -33,6 +33,7 @@
         "eb.execution.reconcile",
         "eb.recovery.ingest",
         "eb.recovery.commit",
+        "eb.planner.snapshot",
         "eb.processing.authorize",
         "eb.processing.read",
         "eb.report.accept",
@@ -69,10 +70,12 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/8",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/8",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/8",
+      "version": "ez-buddy-workbench/9",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/9",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/9",
       "contracts": [
+        "ebPlannerSnapshotRequest",
+        "ebPlannerSnapshotResult",
         "ebScopePermitInput",
         "ebScopeAdmission",
         "ebScopeValidation",
@@ -167,7 +170,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/8",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/9",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -768,6 +771,28 @@
         "internal_error",
         "idempotency_conflict",
         "invalid_receipt",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.planner.snapshot",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebPlannerSnapshotRequest",
+      "response_schema": "ebPlannerSnapshotResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_cursor",
         "unapproved_build"
       ],
       "idempotent": true,
