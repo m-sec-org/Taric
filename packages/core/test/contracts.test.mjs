@@ -1,3 +1,4 @@
+import workbenchFixtures from "./helpers/workbench-contract-fixtures.json" with { type: "json" };
 import { ebJobContractFixtures } from "./helpers/ez-buddy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -15,9 +16,11 @@ const base = () => ({
 });
 const fixtures = {
   ...ebJobContractFixtures,
+  ...Object.fromEntries(Object.entries(workbenchFixtures).map(([name, fixture]) => [name, () => structuredClone(fixture)])),
+  ebProcessingReadRequest: () => ({ engagementId: randomUUID(), execution: fixtures.ebJobExecution(), sourceRef: "正文@v1" }),
   ebPrincipal: () => ({ role: "host", id: "主机一", engagementId: randomUUID() }),
   ebFence: () => ({ workItemId: randomUUID(), runId: randomUUID(), attemptId: randomUUID(), generation: 1, owner: "主机一", managerEpoch: 1 }),
-  ebJobExecution: () => ({ jobId: randomUUID(), workItemId: randomUUID(), fence: fixtures.ebFence(), input: { "输入": true } }),
+  ebJobExecution: () => ({ kind: "review", jobId: randomUUID(), workItemId: randomUUID(), fence: fixtures.ebFence(), input: { "输入": true } }),
   ebReconciliationReceipt: () => ({ supervisorIncarnation: "监管一", inventoryDigest: `sha256:${"a".repeat(64)}`, observedAt: "2026-11-07T00:00:00.000Z", unresolvedIds: [], signature: "a".repeat(64) }),
   ebAuthorityActivateRequest: () => ({ engagementId: randomUUID(), requestId: "激活一", expectedRevision: 0, supervisorIncarnation: "监管一", recoveryIncarnation: "恢复一", approvedBuildDigest: `sha256:${"a".repeat(64)}` }),
   ebAuthorityReadyRequest: () => ({ engagementId: randomUUID(), requestId: "盘点一", expectedRevision: 1, managerEpoch: 1, reconciliationReceipt: fixtures.ebReconciliationReceipt() }),
@@ -144,6 +147,16 @@ for (const name of contractNames) {
     const validate = compileSchema(name);
     assert.equal(validate(fixtures[name]()), true, JSON.stringify(validate.errors));
     const invalid = fixtures[name]();
+    if (invalid === null || typeof invalid !== "object") {
+      assert.equal(validate({ 不合法对象: true }), name === "ebJsonValue");
+      assert.equal(validate(undefined), false);
+      return;
+    }
+    if (name === "ebJsonObject" || name === "ebJsonValue") {
+      assert.equal(validate(undefined), false);
+      assert.equal(validate({ 合法扩展: true }), true);
+      return;
+    }
     if ("engagement_id" in invalid) delete invalid.engagement_id;
     else if (contractSchema.$defs[name].required?.length) delete invalid[contractSchema.$defs[name].required[0]];
     else if (name === "apiSuccess") delete invalid.data;

@@ -1,3 +1,4 @@
+import workbenchFixtures from "./helpers/workbench-contract-fixtures.json" with { type: "json" };
 import { ebJobContractFixtures } from "./helpers/ez-buddy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -8,7 +9,7 @@ import { coreSchema, operationContracts, permanentNonGoals, unsupportedContracts
 import { AuthorityStore, createCoreService, describeOperationAccess, registerTransportPrincipal, schemaValidator, uuidv7 } from "../dist/index.js";
 
 const roles = ["model", "host", "reviewer", "writer", "operator"];
-const capabilities = ["read", "propose", "review", "admit", "work", "checkpoint", "action", "audit", "operator", "writer", "content", "content_read", "history_read"];
+const capabilities = ["read", "propose", "review", "admit", "work", "checkpoint", "action", "audit", "operator", "writer", "content", "content_read", "history_read", "provider_request", "provider_settle", "provider_read"];
 const grants = [[], capabilities, ...capabilities.map((capability) => [capability])];
 
 function principal(role, engagement_id, granted = []) {
@@ -45,7 +46,7 @@ test("operation access describes the complete registry with standalone, immutabl
     assert.equal(entry.mutates_authority, contract.mutates_authority, entry.operation);
     assert.ok(entry.required_capability === undefined || capabilities.includes(entry.required_capability), entry.operation);
     assert.equal(entry.request_schema.type, "object", entry.operation);
-    assert.equal(entry.request_schema.additionalProperties, false, entry.operation);
+    assert.equal(entry.request_schema.additionalProperties === false || entry.request_schema.unevaluatedProperties === false, true, entry.operation);
     const { $defs: _referencedDefinitions, ...requestSchema } = entry.request_schema;
     assert.deepEqual(requestSchema, coreSchema.$defs[contract.request], entry.operation);
     assert.doesNotThrow(() => schemaValidator.compile(entry.request_schema), `${entry.operation} resolves all local schema references`);
@@ -74,7 +75,10 @@ test("operation access matches direct Core authorization for every role and exac
           const lifecycle = entry.operation === "eb.authority.activate"
             ? { engagementId: foreignEngagement, requestId: "权限探测激活", expectedRevision: 0, supervisorIncarnation: "监管一", recoveryIncarnation: "恢复一", approvedBuildDigest: `sha256:${"a".repeat(64)}` }
             : { engagementId: foreignEngagement, requestId: "权限探测盘点", expectedRevision: 1, managerEpoch: 1, reconciliationReceipt: { supervisorIncarnation: "监管一", inventoryDigest: `sha256:${"a".repeat(64)}`, observedAt: "2026-11-07T00:00:00.000Z", unresolvedIds: [], signature: "a".repeat(64) } };
-          const request = ebJobContractFixtures[entry.request_contract] ? { ...ebJobContractFixtures[entry.request_contract](), engagementId: foreignEngagement } : entry.operation.startsWith("eb.") ? lifecycle : { engagement_id: foreignEngagement };
+          const request = workbenchFixtures[entry.request_contract] ? { ...structuredClone(workbenchFixtures[entry.request_contract]), engagementId: foreignEngagement } : ebJobContractFixtures[entry.request_contract] ? { ...ebJobContractFixtures[entry.request_contract](), engagementId: foreignEngagement } : entry.operation.startsWith("eb.") ? lifecycle : { engagement_id: foreignEngagement };
+          const permitsEngagement = entry.operation !== "eb.engagement.create";
+          if (entry.operation.startsWith("eb.") && !permitsEngagement) delete request.engagementId;
+          if (request.execution && typeof request.execution === "object") request.execution.kind ??= "review";
           const response = await service.dispatch(entry.operation, identity, request);
           const label = `${role} [${grant.join(",")}] ${entry.operation}`;
           assert.equal(response.ok, false, label);
@@ -84,7 +88,7 @@ test("operation access matches direct Core authorization for every role and exac
             : entry.required_capability && !grant.includes(entry.required_capability)
               ? "principal lacks the required engagement capability"
               : "principal is not authorized for this engagement";
-          assert.equal(response.error.message, expectedMessage, label);
+          if (!entry.operation.startsWith("eb.") || permitsEngagement) assert.equal(response.error.message, expectedMessage, label);
         }
       }
     }
