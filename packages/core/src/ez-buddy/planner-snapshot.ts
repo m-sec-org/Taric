@@ -66,6 +66,12 @@ export async function plannerBudgetItems(tx: EbTransaction, engagementId: string
   for (const [ref, authorization] of [[authorizationRef, context.authorization], [context.authorization.plannerSnapshotPolicy!.solverProcessingAuthorizationRef, context.solver]] as const) expected.set(`authorization:${ref}`, { parent: engagementId, limits: providerLimits(authorization.budget), required: Boolean(await tx.sql.get("SELECT job_id FROM eb_provider_job_bindings WHERE engagement_id=? AND authorization_ref=? LIMIT 1", engagementId, ref)) });
   for (const job of jobs) {
     const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE job_id=? AND engagement_id=?", job.job_id, engagementId);
+    const input = JSON.parse(job.input_body) as JsonObject;
+    const scheduledPlanner = job.kind === "planner" && (input.version === "eb.planner.job-input/1" || Boolean(await tx.sql.get("SELECT job_id FROM eb_planner_semantics WHERE engagement_id=? AND job_id=?", engagementId, job.job_id)));
+    if (scheduledPlanner) {
+      validateContract("plannerJobInput", input);
+      if (digest(input) !== job.input_digest || !binding || binding.authorization_ref !== input.processingAuthorizationRef || binding.plan_revision !== input.planRevision || binding.deadline_at !== input.deadlineAt) throw new DomainError("conflict", "Planner 固定模型任务的输入或 Provider 绑定丢失损坏");
+    }
     if (!binding) {
       if (job.kind === "solver") throw new DomainError("conflict", "Planner Solver 任务缺少固定预算绑定");
       continue;

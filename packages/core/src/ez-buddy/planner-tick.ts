@@ -9,6 +9,7 @@ import { plannerSnapshot, plannerAuthorizationContext, plannerBudgetItems } from
 import { productEngagement } from "./engagement.js";
 import { queryPlan, queryScope } from "./engagement-scope.js";
 import { enqueueJob, inputDigest } from "./jobs.js";
+import { requireReclaimCleanup } from "./effects.js";
 
 /** 调度周期和调度租约共用产品常量，不替代执行 Fence。 */
 export const PLANNER_TICK_INTERVAL_MS = 30000;
@@ -26,7 +27,12 @@ async function unresolvedExecution(tx: EbTransaction, engagementId: string, cont
   const runs = await sql.all<{ run_id: string; status: string; lease_expires_at: string | null; owner_host: string; generation: number; body: string }>("SELECT * FROM work_runs WHERE engagement_id=? AND (status NOT IN ('completed','failed','cancelled') OR EXISTS (SELECT 1 FROM eb_provider_requests p WHERE p.run_id=work_runs.run_id AND p.status='begun'))", engagementId);
   for (const run of runs) {
     const body = JSON.parse(run.body);
-    if (["unknown", "lost", "completed", "failed", "cancelled"].includes(run.status) || !run.lease_expires_at || run.lease_expires_at <= now || run.owner_host !== control.owner_host || body.eb_manager_epoch !== control.manager_epoch || body.eb_recovery_incarnation !== control.recovery_incarnation) return true;
+    if (run.status === "lost") {
+      try { await requireReclaimCleanup(sql, run.run_id); }
+      catch (error) { if (error instanceof DomainError && error.code === "conflict") return true; throw error; }
+      continue;
+    }
+    if (["unknown", "completed", "failed", "cancelled"].includes(run.status) || !run.lease_expires_at || run.lease_expires_at <= now || run.owner_host !== control.owner_host || body.eb_manager_epoch !== control.manager_epoch || body.eb_recovery_incarnation !== control.recovery_incarnation) return true;
     const attempt = await sql.get<{ generation: number; status: string; lease_expires_at: string; owner_host: string; body: string }>("SELECT * FROM attempts WHERE attempt_id=? AND run_id=?", body.attempt_ref, run.run_id);
     if (!attempt || attempt.generation !== run.generation || attempt.lease_expires_at !== run.lease_expires_at || attempt.owner_host !== run.owner_host || !["claimed", "running", "checkpointed", "blocked"].includes(attempt.status)) return true;
   }

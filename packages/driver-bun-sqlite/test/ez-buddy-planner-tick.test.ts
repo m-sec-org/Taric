@@ -240,3 +240,33 @@ test("冷重开仅凭 Job 固定ID和摘要读取原首屏且严格拒绝混用�
     expect(await f.dispatch("eb.planner.snapshot", p.host, request)).toEqual(first);
   });
 });
+
+test("已清理 lost 的匹配完整旧 Fence 在恢复 ready 后允许引用原 pending", async () => {
+  await withEbAuthority(async f => {
+    const { claimEbStop, ackEbEffect, physicalProof, signEbPhysical, currentEbManager, completeEbRecovery, signedReceipt } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const { p, tick, request } = await tickFixture(f), first = await tick();
+    const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: first.jobId });
+    await f.driver.run("UPDATE work_runs SET status='lost' WHERE run_id=?", execution.fence.runId);
+    expect(await tick()).toMatchObject({ outcome: "hold", reason: "unresolved_execution" });
+    const scoped = { ...f, engagementId: p.engagementId, host: p.host }, stop = await claimEbStop(scoped, { execution });
+    await ackEbEffect(scoped, stop.target, stop.claim);
+    await f.dispatch("eb.execution.reconcile", p.host, signEbPhysical("eb.execution.reconcile", { ...await currentEbManager(scoped), requestId: uuidv7(), fence: execution.fence, effectId: stop.target.effectId, claimRef: stop.claim.claimRef, observation: await physicalProof(scoped), outcome: "cancelled" }));
+    const before = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const activated = await f.dispatch("eb.authority.activate", p.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: before.revision, supervisorIncarnation: "已清理监管器", recoveryIncarnation: uuidv7(), approvedBuildDigest: f.configuration.approvedBuildDigests[0] });
+    await completeEbRecovery(f, p.engagementId, p.host);
+    const context = { engagementId: p.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
+    await f.dispatch("eb.authority.ready", p.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context, { supervisorIncarnation: "已清理监管器" }) });
+    const current = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    expect(await f.dispatch("eb.planner.tick", p.host, { ...request, requestId: uuidv7(), managerEpoch: current.managerEpoch, recoveryIncarnation: current.recoveryIncarnation, executionGeneration: current.executionGeneration })).toMatchObject({ outcome: "existing", jobId: first.jobId });
+  });
+});
+
+for (const corruption of ["binding", "binding_and_accounts", "root", "authorization", "job"]) test(`tick 已建链后缺少 ${corruption} 明确拒绝损坏`, async () => {
+  await withEbAuthority(async f => {
+    const { p, auth, tick } = await tickFixture(f), first = await tick();
+    if (corruption.startsWith("binding")) await f.driver.run("DELETE FROM eb_provider_job_bindings WHERE job_id=?", first.jobId);
+    if (corruption === "binding_and_accounts") await f.driver.run("DELETE FROM eb_provider_budget_accounts WHERE engagement_id=?", p.engagementId);
+    else if (["root", "authorization", "job"].includes(corruption)) await f.driver.run("DELETE FROM eb_provider_budget_accounts WHERE account_id=?", corruption === "root" ? p.engagementId : corruption === "authorization" ? `authorization:${auth.processingAuthorizationRef}` : `job:${first.jobId}`);
+    await expect(tick()).rejects.toMatchObject({ code: "conflict" });
+  });
+});
