@@ -9,7 +9,7 @@ import { requireControl, priorRequest, rememberRequest, requireProcessingSource,
 import type { JobRow } from "./processing-authorization.js";
 import { providerLimits } from "./provider-budget.js";
 import type { ProviderAccount, ProviderBinding, ProviderLimits } from "./provider-budget.js";
-import { queryTestItems } from "./engagement-scope.js";
+import { queryTestItems, queryPlan } from "./engagement-scope.js";
 import { encodeCursor, decodeCursor } from "./manager-snapshot.js";
 import { digest, canonicalJson } from "./digest.js";
 import type { EzBuddyConfiguration } from "./types.js";
@@ -61,15 +61,25 @@ async function coverage(tx: EbTransaction, engagementId: string, context: Policy
 
 async function budgetItems(tx: EbTransaction, engagementId: string, context: PolicyContext & { authorization: EbProcessingAuthorizeRequest }, authorizationRef: string, jobs: JobRow[]): Promise<PlannerSnapshotItem[]> {
   const expected = new Map<string, { parent: string | null; limits: ProviderLimits; required: boolean }>();
-  expected.set(engagementId, { parent: null, limits: { tokens: context.plan.budgets.tokenLimit, bytes: context.plan.budgets.bytesLimit, costMicros: context.plan.budgets.costLimitMicros, currency: context.plan.budgets.currency }, required: false });
-  for (const [ref, authorization] of [[authorizationRef, context.authorization], [context.authorization.plannerSnapshotPolicy!.solverProcessingAuthorizationRef, context.solver]] as const) expected.set(`authorization:${ref}`, { parent: engagementId, limits: providerLimits(authorization.budget), required: false });
+  const initializedRoot = Boolean(await tx.sql.get("SELECT job_id FROM eb_provider_job_bindings WHERE engagement_id=? LIMIT 1", engagementId));
+  expected.set(engagementId, { parent: null, limits: { tokens: context.plan.budgets.tokenLimit, bytes: context.plan.budgets.bytesLimit, costMicros: context.plan.budgets.costLimitMicros, currency: context.plan.budgets.currency }, required: initializedRoot });
+  for (const [ref, authorization] of [[authorizationRef, context.authorization], [context.authorization.plannerSnapshotPolicy!.solverProcessingAuthorizationRef, context.solver]] as const) expected.set(`authorization:${ref}`, { parent: engagementId, limits: providerLimits(authorization.budget), required: Boolean(await tx.sql.get("SELECT job_id FROM eb_provider_job_bindings WHERE engagement_id=? AND authorization_ref=? LIMIT 1", engagementId, ref)) });
   for (const job of jobs) {
     const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE job_id=? AND engagement_id=?", job.job_id, engagementId);
-    if (!binding || binding.plan_revision !== context.plan.planRevision) throw new DomainError("conflict", "Planner 相关任务缺少当前计划预算绑定");
+    if (!binding) {
+      if (job.kind === "solver") throw new DomainError("conflict", "Planner Solver 任务缺少固定预算绑定");
+      continue;
+    }
+    const historicalPlan = await queryPlan(tx, engagementId, binding.plan_revision);
+    if (canonicalJson(JSON.parse(binding.approval_body)) !== canonicalJson(historicalPlan.providerApproval) || canonicalJson(JSON.parse(binding.rates_body)) !== canonicalJson(historicalPlan.providerRates)) throw new DomainError("conflict", "Planner 任务历史模型或费率绑定损坏");
     const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, binding.authorization_ref);
     if (!row) throw new DomainError("conflict", "Planner 任务预算授权祖先丢失");
-    expected.set(`authorization:${binding.authorization_ref}`, { parent: engagementId, limits: providerLimits(JSON.parse(row.body).budget), required: true });
-    expected.set(`job:${job.job_id}`, { parent: `authorization:${binding.authorization_ref}`, limits: providerLimits(JSON.parse(job.budget_body)), required: true });
+    const authorization = JSON.parse(row.body) as EbProcessingAuthorizeRequest;
+    const authorized = providerLimits(authorization.budget), allocated = providerLimits(JSON.parse(job.budget_body));
+    const role = job.kind === "review" ? "reviewer" : job.kind;
+    if (!authorization.roles.includes(role as EbProcessingAuthorizeRequest["roles"][number]) || authorization.approvalRef !== historicalPlan.providerApproval.approvalRef || authorized.currency !== historicalPlan.budgets.currency || allocated.currency !== authorized.currency || authorized.tokens > historicalPlan.budgets.tokenLimit || authorized.bytes > historicalPlan.budgets.bytesLimit || authorized.costMicros > historicalPlan.budgets.costLimitMicros || allocated.tokens > authorized.tokens || allocated.bytes > authorized.bytes || allocated.costMicros > authorized.costMicros) throw new DomainError("conflict", "Planner 任务历史授权或预算分配损坏");
+    expected.set(`authorization:${binding.authorization_ref}`, { parent: engagementId, limits: authorized, required: true });
+    expected.set(`job:${job.job_id}`, { parent: `authorization:${binding.authorization_ref}`, limits: allocated, required: true });
     expected.get(engagementId)!.required = true;
   }
   const result: PlannerSnapshotItem[] = [];
@@ -79,6 +89,7 @@ async function budgetItems(tx: EbTransaction, engagementId: string, context: Pol
     if (row) {
       for (const key of ["token_limit", "byte_limit", "cost_limit_micros", "reserved_tokens", "reserved_bytes", "reserved_cost_micros", "consumed_tokens", "consumed_bytes", "consumed_cost_micros", "revision"] as const) if (!Number.isSafeInteger(row[key]) || row[key] < 0) throw new DomainError("conflict", "Planner 预算账户数值损坏");
       if (row.parent_id !== input.parent || row.currency !== input.limits.currency || row.token_limit !== input.limits.tokens || row.byte_limit !== input.limits.bytes || row.cost_limit_micros !== input.limits.costMicros || ![0, 1].includes(row.overdrawn)) throw new DomainError("conflict", "Planner 预算父链、币种或固定额度损坏");
+      if (!row.overdrawn && (row.consumed_tokens > row.token_limit || row.consumed_bytes > row.byte_limit || row.consumed_cost_micros > row.cost_limit_micros)) throw new DomainError("conflict", "Planner 预算实际超支但缺少超支标记");
       if (input.parent && !(await tx.sql.get("SELECT account_id FROM eb_provider_budget_accounts WHERE engagement_id=? AND account_id=?", engagementId, input.parent))) throw new DomainError("conflict", "Planner 预算祖先丢失");
     }
     const value: PlannerSnapshotBudget = { accountId, parentId: input.parent, state: row ? "initialized" : "not_initialized", limits: input.limits, consumed: { tokens: row?.consumed_tokens ?? 0, bytes: row?.consumed_bytes ?? 0, costMicros: row?.consumed_cost_micros ?? 0 }, reserved: { tokens: row?.reserved_tokens ?? 0, bytes: row?.reserved_bytes ?? 0, costMicros: row?.reserved_cost_micros ?? 0 }, revision: row?.revision ?? 0, overdrawn: row?.overdrawn === 1 };
@@ -103,23 +114,33 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
   const observed = await coverage(tx, principal.engagementId, context, readSeq);
   const gaps = evaluateCoverageGate(observed.cells).gaps;
   for (const cell of observed.cells) add("coverage", cell.id, { cellId: cell.id, assetId: cell.resource_ref, testItemId: String(cell.operation), version: Number(cell.version), status: cell.status, gaps: gaps.filter(gap => gap.cell_ids.includes(cell.id)).map(gap => gap.kind).sort() });
-  const assignments = await tx.sql.all<{ assignment_id: string; job_id: string; scope_revision: string; phase: string; revision: number; deadline_at: string; task_manifest: string }>("SELECT a.* FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.engagement_id=? AND a.scope_revision=? AND (j.status<>'completed' OR a.phase NOT IN ('completed','closed','cancelled'))", principal.engagementId, scope.scopeRevision);
+  // 当前工作与全项目未解决物理事实合并；旧范围和旧计划不等于已解决。
+  const assignments = await tx.sql.all<{ assignment_id: string; job_id: string; scope_revision: string; phase: string; revision: number; deadline_at: string; task_manifest: string }>("SELECT a.* FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.engagement_id=? AND (j.status<>'completed' OR a.phase NOT IN ('verified_complete','verified_blocked','handed_off','cancelled','completed','closed'))", principal.engagementId);
   const relevant = new Set(assignments.map(a => a.job_id));
-  const jobs = (await tx.sql.all<JobRow>("SELECT j.* FROM eb_jobs j LEFT JOIN eb_provider_job_bindings b ON b.job_id=j.job_id AND b.engagement_id=j.engagement_id WHERE j.engagement_id=? AND j.kind<>'planner' AND (j.job_id IN (SELECT job_id FROM eb_assignments WHERE engagement_id=? AND scope_revision=?) OR b.plan_revision=?)", principal.engagementId, principal.engagementId, scope.scopeRevision, plan.planRevision)).filter(job => relevant.has(job.job_id) || job.status !== "completed");
+  const unresolvedRuns = await tx.sql.all<{ run_id: string; work_item_id: string }>("SELECT w.run_id,w.work_item_id FROM work_runs w WHERE w.engagement_id=? AND (w.status NOT IN ('completed','failed','cancelled','lost') OR EXISTS (SELECT 1 FROM eb_runtime_effects e WHERE e.run_id=w.run_id AND ((e.kind='stop' AND e.status<>'applied') OR (e.kind='launch' AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied')))) OR EXISTS (SELECT 1 FROM action_intents a WHERE a.run_id=w.run_id AND a.status IN ('unknown','authorized')) OR EXISTS (SELECT 1 FROM eb_provider_requests p WHERE p.run_id=w.run_id AND p.status IN ('begun','unknown')))", principal.engagementId);
+  const unresolvedWork = new Set(unresolvedRuns.map(run => run.work_item_id));
+  const unresolvedIds = new Set(unresolvedRuns.map(run => run.run_id));
+  const jobs = (await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=?", principal.engagementId)).filter(job => relevant.has(job.job_id) || job.status !== "completed" || unresolvedWork.has(job.work_item_id));
   for (const assignment of assignments) add("assignment", assignment.assignment_id, { assignmentId: assignment.assignment_id, jobId: assignment.job_id, scopeRevision: assignment.scope_revision, phase: assignment.phase, revision: assignment.revision, deadlineAt: assignment.deadline_at, coverageCellRefs: JSON.parse(assignment.task_manifest).coverageCellRefs });
   for (const job of jobs) {
-    add("job", job.job_id, { jobId: job.job_id, kind: job.kind, status: job.status, inputDigest: job.input_digest, activeRunRef: job.active_run_ref, nextAttemptAt: job.next_attempt_at, resultRef: job.result_ref });
-    for (const run of await tx.sql.all<{ run_id: string; status: string; generation: number; lease_expires_at: string | null; body: string }>("SELECT run_id,status,generation,lease_expires_at,body FROM work_runs WHERE engagement_id=? AND work_item_id=?", principal.engagementId, job.work_item_id)) {
-      add("run", run.run_id, { runId: run.run_id, jobId: job.job_id, status: run.status, generation: run.generation, leaseExpiresAt: run.lease_expires_at, attemptId: JSON.parse(run.body).attempt_ref ?? null });
-      for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "effect" }>["value"]>("SELECT effect_id AS effectId,run_id AS runId,attempt_id AS attemptId,kind,status,manager_epoch AS managerEpoch,receipt_ref AS receiptRef FROM eb_runtime_effects WHERE engagement_id=? AND run_id=?", principal.engagementId, run.run_id)) add("effect", value.effectId, value);
-      for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "action" }>["value"]>("SELECT action_id AS actionId,run_id AS runId,generation,status FROM action_intents WHERE run_id=?", run.run_id)) add("action", value.actionId, value);
-    }
+    const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
+    add("job", job.job_id, { jobId: job.job_id, planRevision: binding?.plan_revision ?? null, processingAuthorizationRef: binding?.authorization_ref ?? null, kind: job.kind, status: job.status, inputDigest: job.input_digest, activeRunRef: job.active_run_ref, nextAttemptAt: job.next_attempt_at, resultRef: job.result_ref });
   }
-  for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "provider" }>["value"]>("SELECT p.provider_attempt_id AS providerAttemptId,p.job_id AS jobId,p.run_id AS runId,p.status,p.revision FROM eb_provider_requests p JOIN eb_jobs j ON j.job_id=p.job_id WHERE p.engagement_id=? AND (p.status='unknown' OR (j.kind<>'planner' AND p.status='begun'))", principal.engagementId)) add("provider", value.providerAttemptId, value);
-  for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "review" }>["value"]>("SELECT r.review_case_id AS reviewCaseId,r.assignment_id AS assignmentId,r.report_id AS reportId,r.report_revision AS reportRevision,r.assembly_id AS assemblyId,r.phase,r.snapshot_revision AS snapshotRevision,r.snapshot_hash AS snapshotHash FROM eb_review_cases r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND a.scope_revision=? AND r.phase NOT IN ('completed','closed')", principal.engagementId, scope.scopeRevision)) add("review", value.reviewCaseId, value);
+  const jobsByWork = new Map(jobs.map(job => [job.work_item_id, job]));
+  for (const run of await tx.sql.all<{ run_id: string; work_item_id: string; status: string; generation: number; lease_expires_at: string | null; body: string }>("SELECT run_id,work_item_id,status,generation,lease_expires_at,body FROM work_runs WHERE engagement_id=?", principal.engagementId)) {
+      const job = jobsByWork.get(run.work_item_id);
+      if (run.run_id !== job?.active_run_ref && !unresolvedIds.has(run.run_id)) continue;
+      add("run", run.run_id, { runId: run.run_id, jobId: job?.job_id ?? null, status: run.status, generation: run.generation, leaseExpiresAt: run.lease_expires_at, attemptId: JSON.parse(run.body).attempt_ref ?? null });
+      for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "effect" }>["value"]>("SELECT effect_id AS effectId,run_id AS runId,attempt_id AS attemptId,kind,status,manager_epoch AS managerEpoch,receipt_ref AS receiptRef,claim_expires_at AS claimExpiresAt FROM eb_runtime_effects WHERE engagement_id=? AND run_id=?", principal.engagementId, run.run_id)) add("effect", value.effectId, value);
+      for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "action" }>["value"]>("SELECT action_id AS actionId,run_id AS runId,generation,status FROM action_intents WHERE run_id=?", run.run_id)) add("action", value.actionId, value);
+  }
+  for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "provider" }>["value"]>("SELECT p.provider_attempt_id AS providerAttemptId,p.job_id AS jobId,p.run_id AS runId,p.status,p.revision FROM eb_provider_requests p JOIN eb_jobs j ON j.job_id=p.job_id WHERE p.engagement_id=? AND p.status IN ('begun','unknown')", principal.engagementId)) add("provider", value.providerAttemptId, value);
+  for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "review" }>["value"]>("SELECT r.review_case_id AS reviewCaseId,r.assignment_id AS assignmentId,r.report_id AS reportId,r.report_revision AS reportRevision,r.assembly_id AS assemblyId,r.phase,r.snapshot_revision AS snapshotRevision,r.snapshot_hash AS snapshotHash FROM eb_review_cases r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.phase NOT IN ('completed','closed')", principal.engagementId)) add("review", value.reviewCaseId, value);
   items.push(...await budgetItems(tx, principal.engagementId, context, authorizationRef, jobs));
-  const histories = await tx.sql.all<{ session_id: string; sequence: number; head_hash: string | null }>("SELECT h.session_id,h.sequence,h.head_hash FROM eb_history_heads h JOIN artifact_sessions s ON s.engagement_id=h.engagement_id AND s.session_id=h.session_id LEFT JOIN work_runs w ON w.run_id=s.work_run_id LEFT JOIN eb_jobs j ON j.work_item_id=w.work_item_id WHERE h.engagement_id=? AND (j.kind IS NULL OR j.kind<>'planner')", principal.engagementId);
+  const histories = await tx.sql.all<{ session_id: string; sequence: number; head_hash: string | null; job_id: string | null }>("SELECT h.session_id,h.sequence,h.head_hash,j.job_id FROM eb_history_heads h JOIN artifact_sessions s ON s.engagement_id=h.engagement_id AND s.session_id=h.session_id LEFT JOIN work_runs w ON w.run_id=s.work_run_id LEFT JOIN eb_jobs j ON j.work_item_id=w.work_item_id WHERE h.engagement_id=?", principal.engagementId);
+  const relevantJobIds = new Set(jobs.map(job => job.job_id));
   for (const head of histories) {
+    if (head.job_id && !relevantJobIds.has(head.job_id)) continue;
     const segments = await tx.sql.all<{ sequence: number; content_hash: string; previous_hash: string | null }>("SELECT sequence,content_hash,previous_hash FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND sequence<=? ORDER BY sequence", principal.engagementId, head.session_id, head.sequence);
     let previous: string | null = null;
     for (const [index, segment] of segments.entries()) {
@@ -127,7 +148,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
       previous = segment.content_hash;
     }
     if (segments.length !== head.sequence || previous !== head.head_hash) throw new DomainError("conflict", "Planner 历史头不对应连续水位");
-    add("history", head.session_id, { sessionId: head.session_id, sequence: head.sequence, headHash: head.head_hash });
+    add("history", head.session_id, { sessionId: head.session_id, jobId: head.job_id, sequence: head.sequence, headHash: head.head_hash });
   }
   items.sort((a, b) => PLANNER_SNAPSHOT_DOMAINS.indexOf(a.domain) - PLANNER_SNAPSHOT_DOMAINS.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { items, proof: observed.proof };
@@ -135,8 +156,31 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
 
 /** 完整证据含所有观察值；调度摘要排除水位噪声和自身预算消耗。 */
 export function plannerSnapshotDigests(header: HeaderBody, items: PlannerSnapshotItem[]) {
-  const semanticItems = items.map(item => item.domain === "budget" ? { domain: item.domain, id: item.id, value: { accountId: item.value.accountId, parentId: item.value.parentId, limits: item.value.limits, overdrawn: item.value.overdrawn } } : item);
-  return { snapshotDigest: digest({ header, items }), semanticDigest: digest({ engagementId: header.engagementId, managerEpoch: header.managerEpoch, executionGeneration: header.executionGeneration, controlRevision: header.controlRevision, productRevision: header.productRevision, scopeRevision: header.scopeRevision, planRevision: header.planRevision, processingAuthorizationRef: header.processingAuthorizationRef, policyDigest: header.policyDigest, items: semanticItems }) };
+  const plannerJobs = new Set(items.filter(item => item.domain === "job" && item.value.kind === "planner").map(item => item.id));
+  const runs = items.filter((item): item is Extract<PlannerSnapshotItem, { domain: "run" }> => item.domain === "run");
+  const plannerRuns = new Set(runs.filter(item => item.value.jobId !== null && plannerJobs.has(item.value.jobId)).map(item => item.id));
+  const stoppedAttempts = new Set(items.filter(item => item.domain === "effect" && item.value.kind === "stop" && item.value.status === "applied").map(item => item.domain === "effect" ? item.value.attemptId : ""));
+  const semanticItems: unknown[] = [];
+  for (const item of items) {
+    if (item.domain === "job" && plannerJobs.has(item.id)) continue;
+    if (item.domain === "history" && item.value.jobId && plannerJobs.has(item.value.jobId)) continue;
+    if (item.domain === "run" && plannerRuns.has(item.id)) {
+      if (!["unknown", "lost"].includes(item.value.status) && !(item.value.leaseExpiresAt && item.value.leaseExpiresAt <= header.createdAt && !["completed", "failed", "cancelled"].includes(item.value.status))) continue;
+    }
+    if (item.domain === "effect" && plannerRuns.has(item.value.runId)) {
+      const run = runs.find(run => run.id === item.value.runId)!;
+      const unresolvedStop = item.value.kind === "stop" && item.value.status !== "applied";
+      const abandonedLaunch = item.value.kind === "launch" && ["completed", "failed", "cancelled", "lost"].includes(run.value.status) && !stoppedAttempts.has(item.value.attemptId);
+      const expiredClaim = item.value.status === "applying" && item.value.claimExpiresAt !== null && item.value.claimExpiresAt <= header.createdAt;
+      if (!unresolvedStop && !abandonedLaunch && !expiredClaim && item.value.status !== "unknown") continue;
+    }
+    if (item.domain === "provider" && plannerJobs.has(item.value.jobId) && item.value.status !== "unknown") continue;
+    if (item.domain === "budget") {
+      if (plannerJobs.has(item.id.slice("job:".length)) && item.id.startsWith("job:") && !item.value.overdrawn) continue;
+      semanticItems.push({ domain: item.domain, id: item.id, value: { accountId: item.value.accountId, parentId: item.value.parentId, limits: item.value.limits, overdrawn: item.value.overdrawn } });
+    } else semanticItems.push(item);
+  }
+  return { snapshotDigest: digest({ header, items }), semanticDigest: digest({ engagementId: header.engagementId, managerEpoch: header.managerEpoch, executionGeneration: header.executionGeneration, controlRevision: header.controlRevision, productRevision: header.productRevision, scopeRevision: header.scopeRevision, planRevision: header.planRevision, processingAuthorizationRef: header.processingAuthorizationRef, policyDigest: header.policyDigest, items: semanticItems as import("@taric/schemas").JsonValue }) };
 }
 
 async function page(tx: EbTransaction, principal: EbPrincipal, header: PlannerSnapshotHeader, offset: number, limit: number, config: EzBuddyConfiguration): Promise<EbPlannerSnapshotResult> {
@@ -159,8 +203,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
     const row = await tx.sql.get<{ header: string }>("SELECT header FROM eb_planner_snapshots WHERE snapshot_id=? AND engagement_id=? AND principal_id=?", request.snapshotId, principal.engagementId, principal.id);
     if (!row) throw new DomainError("authorization_error", "Planner 快照不属于当前项目主机");
     const header = JSON.parse(row.header) as PlannerSnapshotHeader;
-    await authorizationContext(tx, principal, header.processingAuthorizationRef, header.policyDigest);
-    if (header.managerEpoch !== control.manager_epoch || header.executionGeneration !== control.execution_generation || request.snapshotDigest !== header.snapshotDigest) throw new DomainError("stale_version", "Planner 快照执行代次或摘要失效");
+    if (request.snapshotDigest !== header.snapshotDigest) throw new DomainError("stale_version", "Planner 快照摘要不符");
     if (!/^[A-Za-z0-9_-]+$/.test(request.cursor) || Buffer.from(request.cursor, "base64url").toString("base64url") !== request.cursor) throw new DomainError("invalid_cursor", "Planner 游标编码无效");
     const cursor = decodeCursor(request.cursor, OPERATION, principal, config);
     const next = await tx.sql.get<{ domain: string }>("SELECT domain FROM eb_planner_snapshot_items WHERE snapshot_id=? AND ordinal=?", header.snapshotId, cursor.offset);
@@ -168,7 +211,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
     return await page(tx, principal, header, Number(cursor.offset), Number(cursor.limit), config) as unknown as JsonObject;
   }
   const prior = await priorRequest(tx, principal, OPERATION, request);
-  if (prior) { await authorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest); tx.auditSuppressed = true; return prior; }
+  if (prior) { tx.auditSuppressed = true; return prior; }
   const context = await authorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);

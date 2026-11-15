@@ -4158,6 +4158,20 @@
               "type": "null"
             }
           ]
+        },
+        "planRevision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "processingAuthorizationRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
         }
       },
       "required": [
@@ -4167,7 +4181,9 @@
         "inputDigest",
         "activeRunRef",
         "nextAttemptAt",
-        "resultRef"
+        "resultRef",
+        "planRevision",
+        "processingAuthorizationRef"
       ]
     },
     "plannerSnapshotRun": {
@@ -4179,7 +4195,7 @@
           "minLength": 1
         },
         "jobId": {
-          "type": "string",
+          "type": ["string", "null"],
           "minLength": 1
         },
         "status": {
@@ -4262,6 +4278,13 @@
               "type": "null"
             }
           ]
+        },
+        "claimExpiresAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
         }
       },
       "required": [
@@ -4271,7 +4294,8 @@
         "kind",
         "status",
         "managerEpoch",
-        "receiptRef"
+        "receiptRef",
+        "claimExpiresAt"
       ]
     },
     "plannerSnapshotAction": {
@@ -4471,12 +4495,20 @@
               "type": "null"
             }
           ]
+        },
+        "jobId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
         }
       },
       "required": [
         "sessionId",
         "sequence",
-        "headHash"
+        "headHash",
+        "jobId"
       ]
     },
     "plannerSnapshotItem": {

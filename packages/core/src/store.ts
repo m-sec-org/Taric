@@ -3934,6 +3934,13 @@ export class AuthorityStore {
             const scopedResourceRefs = resourceRefs.length ? resourceRefs : (manifest ? manifestResourceRefs : []);
             const scopeRevisionRef = String(manifest?.scope_revision_ref ?? input.scope_revision_ref ?? "") || undefined;
             const policyDigest = String(manifest?.policy_digest ?? input.policy_digest ?? "") || undefined;
+            // 工作台覆盖域由 Authority 已持久的计划清单绑定确定，不接受调用者自选条件。
+            const workbenchProjection = manifest ? await this.sql.get<{ plan_revision: string; scope_revision: string }>("SELECT plan_revision,scope_revision FROM eb_coverage_projections WHERE engagement_id=? AND manifest_ref=?", input.engagement_id, manifest.id) : undefined;
+            const workbenchConditions = workbenchProjection ? JSON.stringify([`plan:${workbenchProjection.plan_revision}`]) : undefined;
+            if (workbenchProjection) {
+                const plan = await this.sql.get<{ body: string }>("SELECT body FROM eb_test_plans WHERE engagement_id=? AND plan_revision=?", input.engagement_id, workbenchProjection.plan_revision);
+                if (!plan || JSON.parse(plan.body).scopeRevision !== scopeRevisionRef || workbenchProjection.scope_revision !== scopeRevisionRef || manifestCells.some(cell => JSON.stringify(cell.conditions) !== workbenchConditions)) throw new ContractValidationError("conflict", "工作台覆盖清单的固定计划域损坏");
+            }
             const snapshotFilterDigest = hash(json(stablePayload({
                 resource_refs: scopedResourceRefs,
                 manifest_ref: manifest?.id ?? input.manifest_ref ?? null,
@@ -3972,6 +3979,10 @@ export class AuthorityStore {
             addTextFilter("test_category", input.test_category);
             addTextFilter("scope_revision_ref", scopeRevisionRef);
             addTextFilter("policy_digest", policyDigest);
+            if (workbenchConditions) {
+                predicates.push(this.sql.backend === "postgresql" ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(rv.body::jsonb->'conditions') AS plan_condition(value) WHERE plan_condition.value=?)" : "EXISTS (SELECT 1 FROM json_each(rv.body,'$.conditions') plan_condition WHERE plan_condition.value=?)");
+                values.push(`plan:${workbenchProjection!.plan_revision}`);
+            }
             if (input.status?.length) { predicates.push(`${this.sql.jsonValue("rv.body", "status")} IN (${input.status.map(() => "?").join(",")})`); values.push(...input.status); }
             const recallStatus = new Set(["stale", "retracted", "superseded", "archived", "expired", "inconclusive", "contradicted"]);
             const isExpired = (record: CanonicalRecord) => typeof record.expires_at === "string" && Number.isFinite(Date.parse(String(record.expires_at))) && Date.parse(String(record.expires_at)) <= Date.parse(asOfTime);

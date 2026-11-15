@@ -73,7 +73,9 @@ test("同内容新快照只改变证据摘要，权限和策略负例不改变�
     expect(serialized).not.toContain(p.bytes);
     await expect(f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "read", snapshotId: first.header.snapshotId, snapshotDigest: first.header.snapshotDigest, cursor: first.nextCursor + "损坏" })).rejects.toBeDefined();
     f.setClock(new Date(Date.parse(p.authorizationInput.expiresAt) + 1).toISOString());
-    await expect(f.dispatch("eb.planner.snapshot", p.host, req)).rejects.toBeDefined();
+    expect(await f.dispatch("eb.planner.snapshot", p.host, req)).toEqual(first);
+    expect((await collectPlannerPages(f, p, first)).items).toEqual(frozen.items);
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() })).rejects.toBeDefined();
     expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=?", p.engagementId)).toEqual({ count: 0 });
   });
 });
@@ -86,4 +88,198 @@ test("唯一决定合同接受所有种类并拒绝重复业务目标", async ()
     expect(() => validateContract("plannerDecision", { ...base, kind, targets })).not.toThrow();
   }
   expect(() => validateContract("plannerDecision", { ...base, kind: "dispatch", targets: [{ assetId: "资产一", testItemIds: ["测试一"] }, { assetId: "资产一", testItemIds: ["测试二"] }] })).toThrow();
+});
+
+test("Planner 自身惰性预算与使用量不自触发，真实超支和未知状态仍可见", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const req = { engagementId: p.engagementId, mode: "create", processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 100 };
+    const snapshot = () => f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() });
+    const first = await snapshot();
+    const input = { purpose: "仅验证Planner自身不改变调度输入" };
+    await f.dispatch("eb.job.enqueue", p.host, { engagementId: p.engagementId, requestId: uuidv7(), kind: "planner", input, inputDigest: digest(input), processingAuthorizationRef: auth.processingAuthorizationRef, budget: p.budget });
+    const initialized = await snapshot();
+    expect(initialized.header.semanticDigest).toBe(first.header.semanticDigest);
+    expect(initialized.header.snapshotDigest).not.toBe(first.header.snapshotDigest);
+    await f.driver.run("UPDATE eb_provider_budget_accounts SET consumed_tokens=10,reserved_tokens=5,revision=revision+1 WHERE engagement_id=?", p.engagementId);
+    expect((await snapshot()).header.semanticDigest).toBe(first.header.semanticDigest);
+    await f.driver.run("UPDATE eb_provider_budget_accounts SET overdrawn=1 WHERE account_id=?", p.engagementId);
+    expect((await snapshot()).header.semanticDigest).not.toBe(first.header.semanticDigest);
+    await f.driver.run("UPDATE eb_provider_budget_accounts SET parent_id='丢失祖先' WHERE account_id=?", `authorization:${auth.processingAuthorizationRef}`);
+    await expect(snapshot()).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+test("范围与计划真实换版后旧快照可重开读取而新快照拒绝旧批准", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const req = { engagementId: p.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 2 };
+    const first = await f.dispatch("eb.planner.snapshot", p.host, req), frozen = await collectPlannerPages(f, p, first);
+    const current = await p.query();
+    const { planRevision: _, scopeRevision: __, assetVersions: ___, testItemVersions: ____, providerRates: _____, ...revision } = p.plan.plan;
+    await p.call("eb.plan.commit", { requestId: uuidv7(), expectedRevision: current.revision, revision: { ...revision, concurrencyLimit: 2 } });
+    await f.closeAndReopen();
+    expect(await f.dispatch("eb.planner.snapshot", p.host, req)).toEqual(first);
+    expect((await collectPlannerPages(f, p, first)).items).toEqual(frozen.items);
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() })).rejects.toBeDefined();
+  });
+});
+
+test("Planner已有任务账户必须完整保存，缺失祖先不能伪装惰性初始化", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const input = { purpose: "固定账户证据" };
+    const job = await f.dispatch("eb.job.enqueue", p.host, { engagementId: p.engagementId, requestId: uuidv7(), kind: "planner", input, inputDigest: digest(input), processingAuthorizationRef: auth.processingAuthorizationRef, budget: p.budget });
+    const req = { engagementId: p.engagementId, mode: "create", processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 100 };
+    const first = await f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() });
+    expect(first.items.find(item => item.domain === "budget" && item.id === `job:${job.jobId}`)).toBeDefined();
+    await f.driver.run("DELETE FROM eb_provider_budget_accounts WHERE account_id=?", `authorization:${auth.processingAuthorizationRef}`);
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() })).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+test("Artifact来源批准继续逐ref校验，凭据与错误策略不能取得动态读取", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const ordinary = await p.call("eb.processing.authorize", { requestId: uuidv7(), roles: ["planner"], sourceRefs: [p.artifact.content_ref], expiresAt: p.authorizationInput.expiresAt, budget: p.budget, policyDigest: digest({ purpose: "逐来源批准" }), approvalRef: "测试批准模型" });
+    expect(ordinary.processingAuthorizationRef).toBeString();
+    for (const patch of [{ policyDigest: digest({ other: true }) }, { roles: ["solver"] }, { approvalRef: "其他模型" }, { budget: { ...p.budget, currency: "CNY" } }, { budget: { ...p.budget, tokens: 10001 } }, { sourceRefs: ["缺失来源"] }]) await expect(p.call("eb.processing.authorize", { ...p.authorizationInput, ...patch, requestId: uuidv7() })).rejects.toBeDefined();
+    const credential = { ...p.artifact, category: "task_credential" };
+    await f.driver.run("UPDATE artifact_catalog SET body=? WHERE content_ref=?", JSON.stringify(credential), p.artifact.content_ref);
+    await expect(p.call("eb.processing.authorize", { ...p.authorizationInput, requestId: uuidv7(), sourceRefs: [p.artifact.content_ref] })).rejects.toBeDefined();
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments WHERE engagement_id=?", p.engagementId)).toEqual({ count: 0 });
+  });
+});
+
+test("换Plan后旧排队分派保持历史计划绑定且不阻断新快照", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const old = await createPlannerAssignment(f, p);
+    const current = await p.query();
+    const { planRevision: _, scopeRevision: __, assetVersions: ___, testItemVersions: ____, providerRates: _____, ...revision } = p.plan.plan;
+    const next = await p.call("eb.plan.commit", { requestId: uuidv7(), expectedRevision: current.revision, revision: { ...revision, concurrencyLimit: 2 } });
+    await p.call("eb.coverage.project", { requestId: uuidv7(), expectedRevision: next.revision, scopeRevision: p.scope.scope.scopeRevision, planRevision: next.plan.planRevision });
+    const policy = { ...p.policy, planRevision: next.plan.planRevision };
+    const auth = await p.call("eb.processing.authorize", { ...p.authorizationInput, requestId: uuidv7(), plannerSnapshotPolicy: policy, policyDigest: digest(policy) });
+    const page = await f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: digest(policy), limit: 100 });
+    expect(page.items.find(item => item.domain === "assignment" && item.id === old.assignmentId)).toBeDefined();
+    expect(page.items.find(item => item.domain === "job" && item.id === old.jobId)?.value.planRevision).toBe(p.plan.plan.planRevision);
+  });
+});
+
+test("正常Planner claim和Provider结算不自触发，未知Provider与未解决停止进入语义", async () => {
+  await withEbAuthority(async f => {
+    const { uploadEbArtifact } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const p = await preparePlannerWorkbench(f);
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["provider_request", "provider_settle", "provider_read"]);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const req = { engagementId: p.engagementId, mode: "create", processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 100 };
+    const snapshot = () => f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() });
+    const first = await snapshot();
+    const input = { purpose: "正常调度输入" };
+    const job = await f.dispatch("eb.job.enqueue", p.host, { engagementId: p.engagementId, requestId: uuidv7(), kind: "planner", input, inputDigest: digest(input), processingAuthorizationRef: auth.processingAuthorizationRef, budget: p.budget });
+    const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: job.jobId });
+    const claimed = await snapshot();
+    expect(claimed.header.semanticDigest).toBe(first.header.semanticDigest);
+    expect(claimed.items.some(item => item.domain === "run" && item.id === execution.fence.runId)).toBe(true);
+    expect(claimed.items.some(item => item.domain === "effect" && item.value.kind === "launch")).toBe(true);
+    const sessionId = "Planner真实历史";
+    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: `${f.contentRoot}/planner-history`, mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
+    await f.dispatch("eb.history.append", p.host, { engagementId: p.engagementId, requestId: uuidv7(), sessionId, branchId: "main", sequence: 1, previousHash: null, event: { text: "合成Planner历史正文不得进入快照" } });
+    const historyPage = await snapshot();
+    expect(historyPage.header.semanticDigest).toBe(first.header.semanticDigest);
+    expect(historyPage.items.find(item => item.domain === "history" && item.id === sessionId)?.value.sequence).toBe(1);
+    expect(JSON.stringify(historyPage)).not.toContain("合成Planner历史正文不得进入快照");
+    const begin = { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: uuidv7(), jobId: job.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest(input), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 100, bytes: 100, costMicros: 100 } };
+    await f.dispatch("eb.provider.begin", p.host, begin);
+    expect((await snapshot()).header.semanticDigest).toBe(first.header.semanticDigest);
+    const usage = { tokens: 2, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, bytes: 10, costMicros: 3, tokenSource: "provider", byteSource: "transport", costSource: "approved_rate", rateVersion: "测试费率一", currency: "USD" };
+    const evidence = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, "范围约束正文", JSON.stringify({ version: "eb.provider.usage/1", engagementId: p.engagementId, providerAttemptId: begin.providerAttemptId, requestDigest: begin.requestDigest, modelDigest: begin.modelDigest, fence: execution.fence, outcome: "completed", usage }), p.host);
+    await f.dispatch("eb.provider.settle", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: begin.providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: evidence.content_ref }, outcome: "completed" });
+    expect((await snapshot()).header.semanticDigest).toBe(first.header.semanticDigest);
+    const unknown = { ...begin, requestId: uuidv7(), providerAttemptId: uuidv7() };
+    await f.dispatch("eb.provider.begin", p.host, unknown);
+    await f.dispatch("eb.provider.unknown", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: unknown.providerAttemptId, expectedRevision: 0, reason: "测试中断" });
+    const unknownPage = await snapshot();
+    expect(unknownPage.header.semanticDigest).not.toBe(first.header.semanticDigest);
+    const stop = await f.dispatch("eb.effect.request", p.host, { engagementId: p.engagementId, requestId: uuidv7(), managerEpoch: execution.fence.managerEpoch, recoveryIncarnation: "恢复一", effectId: uuidv7(), runId: execution.fence.runId, fence: execution.fence, kind: "stop", mode: "ensure", physicalIdentity: { state: "unbound" } });
+    const stopping = await snapshot();
+    expect(stopping.items.some(item => item.domain === "effect" && item.id === stop.effectId)).toBe(true);
+    expect(stopping.header.semanticDigest).not.toBe(unknownPage.header.semanticDigest);
+  });
+});
+
+for (const fault of ["根缺失", "授权缺失", "任务缺失", "父链错误", "币种错误", "额度错误"]) test(`Planner预算损坏拒绝：${fault}`, async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const job = await f.dispatch("eb.job.enqueue", p.host, { engagementId: p.engagementId, requestId: uuidv7(), kind: "planner", input: {}, inputDigest: digest({}), processingAuthorizationRef: auth.processingAuthorizationRef, budget: p.budget });
+    if (fault.endsWith("缺失")) await f.driver.run("DELETE FROM eb_provider_budget_accounts WHERE account_id=?", fault === "根缺失" ? p.engagementId : fault === "授权缺失" ? `authorization:${auth.processingAuthorizationRef}` : `job:${job.jobId}`);
+    if (fault === "父链错误") await f.driver.run("UPDATE eb_provider_budget_accounts SET parent_id='错误祖先' WHERE account_id=?", `job:${job.jobId}`);
+    if (fault === "币种错误") await f.driver.run("UPDATE eb_provider_budget_accounts SET currency='CNY' WHERE account_id=?", `job:${job.jobId}`);
+    if (fault === "额度错误") await f.driver.run("UPDATE eb_provider_budget_accounts SET token_limit=1001 WHERE account_id=?", `job:${job.jobId}`);
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 100 })).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+test("当前计划标签附加条件仍属于unexpected而不能被计划域过滤隐藏", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const { createCoverageCell } = await import("../../core/dist/index.js");
+    await createCoverageCell(f.store, { engagement_id: p.engagementId, resource_ref: p.assets.assets[0].assetId, test_category: "读取", operation: p.items.testItems[0].testItemId, conditions: [`plan:${p.plan.plan.planRevision}`, "额外条件"], scope_revision_ref: p.scope.scope.scopeRevision, policy_digest: p.scope.scope.digest, status: "not_tested", limitations: [] });
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 100 })).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+test("Scope换版后保留旧范围未决分派与Review，旧分页仍是不可变证据", async () => {
+  await withEbAuthority(async f => {
+    const { buildScopeArtifact } = await import("../../core/dist/index.js");
+    const { uploadEbArtifact } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const p = await preparePlannerWorkbench(f, 2);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const a = await createPlannerAssignment(f, p);
+    const report = await prepareEbReport({ ...f, engagementId: p.engagementId, host: p.host }, { assignment: a });
+    const accepted = await f.dispatch("eb.report.accept", report.host, report.acceptRequest);
+    const queued = await createPlannerAssignment(f, p, 1);
+    const req = { engagementId: p.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 2 };
+    const original = await f.dispatch("eb.planner.snapshot", p.host, req), frozen = await collectPlannerPages(f, p, original);
+    const current = await p.query();
+    const scopeInput = { ...p.request, requestId: uuidv7(), expectedRevision: current.revision };
+    const bytes = buildScopeArtifact(current, p.assets.assets, scopeInput, p.actor.id);
+    const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, "范围约束正文", bytes, p.host);
+    const scope = await p.call("eb.scope.commit", { ...scopeInput, artifactRef: artifact.content_ref, artifactVersion: artifact.version });
+    const { planRevision: _, scopeRevision: __, assetVersions: ___, testItemVersions: ____, providerRates: _____, ...revision } = p.plan.plan;
+    const plan = await p.call("eb.plan.commit", { requestId: uuidv7(), expectedRevision: scope.revision, revision });
+    await p.call("eb.coverage.project", { requestId: uuidv7(), expectedRevision: plan.revision, scopeRevision: scope.scope.scopeRevision, planRevision: plan.plan.planRevision });
+    const policy = { ...p.policy, scopeRevision: scope.scope.scopeRevision, planRevision: plan.plan.planRevision };
+    const authorization = await p.call("eb.processing.authorize", { ...p.authorizationInput, requestId: uuidv7(), plannerSnapshotPolicy: policy, policyDigest: digest(policy) });
+    await f.closeAndReopen();
+    expect((await collectPlannerPages(f, p, original)).items).toEqual(frozen.items);
+    const next = await f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7(), processingAuthorizationRef: authorization.processingAuthorizationRef, policyDigest: digest(policy), limit: 100 });
+    expect(next.items.find(item => item.domain === "assignment" && item.id === queued.assignmentId)?.value.scopeRevision).toBe(p.scope.scope.scopeRevision);
+    expect(next.items.find(item => item.domain === "review" && item.id === accepted.reviewCaseId)).toBeDefined();
+    expect(next.items.some(item => item.domain === "effect" && item.value.runId === report.execution.fence.runId)).toBe(true);
+  });
+});
+
+test("其他项目事件只改变完整水位，独立Solver授权到期拒绝新输入", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const expiresAt = new Date(Date.now() + 5000).toISOString();
+    const solver = await p.call("eb.processing.authorize", { requestId: uuidv7(), roles: ["solver"], sourceRefs: [], expiresAt, budget: p.budget, policyDigest: digest({ purpose: "短期Solver" }), approvalRef: "测试批准模型" });
+    const policy = { ...p.policy, solverProcessingAuthorizationRef: solver.processingAuthorizationRef };
+    const auth = await p.call("eb.processing.authorize", { ...p.authorizationInput, requestId: uuidv7(), plannerSnapshotPolicy: policy, policyDigest: digest(policy) });
+    const req = { engagementId: p.engagementId, mode: "create", processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: digest(policy), limit: 100 };
+    const first = await f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() });
+    await f.dispatch("engagement.init", f.operator, { scope: { allowed_targets: ["https://other.invalid"], excluded_targets: [], rules_of_engagement_ref: "其他项目合成授权" } });
+    const other = await f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() });
+    expect(other.header.authoritySeq).toBeGreaterThan(first.header.authoritySeq);
+    expect(other.header.semanticDigest).toBe(first.header.semanticDigest);
+    f.setClock(new Date(Date.parse(expiresAt) + 1).toISOString());
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() })).rejects.toMatchObject({ code: "authorization_error" });
+  });
 });
