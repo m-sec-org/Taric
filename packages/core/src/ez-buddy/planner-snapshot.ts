@@ -161,13 +161,14 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
     const header = JSON.parse(row.header) as PlannerSnapshotHeader;
     await authorizationContext(tx, principal, header.processingAuthorizationRef, header.policyDigest);
     if (header.managerEpoch !== control.manager_epoch || header.executionGeneration !== control.execution_generation || request.snapshotDigest !== header.snapshotDigest) throw new DomainError("stale_version", "Planner 快照执行代次或摘要失效");
+    if (!/^[A-Za-z0-9_-]+$/.test(request.cursor) || Buffer.from(request.cursor, "base64url").toString("base64url") !== request.cursor) throw new DomainError("invalid_cursor", "Planner 游标编码无效");
     const cursor = decodeCursor(request.cursor, OPERATION, principal, config);
     const next = await tx.sql.get<{ domain: string }>("SELECT domain FROM eb_planner_snapshot_items WHERE snapshot_id=? AND ordinal=?", header.snapshotId, cursor.offset);
     if (cursor.snapshotId !== header.snapshotId || cursor.snapshotDigest !== header.snapshotDigest || cursor.managerEpoch !== header.managerEpoch || cursor.executionGeneration !== header.executionGeneration || cursor.readSeq !== header.authoritySeq || cursor.order !== ORDER || !Number.isSafeInteger(cursor.offset) || Number(cursor.offset) <= 0 || !Number.isSafeInteger(cursor.limit) || Number(cursor.limit) < 1 || Number(cursor.limit) > 200 || cursor.domain !== next?.domain) throw new DomainError("invalid_cursor", "Planner 游标不属于固定快照、域或分页位置");
     return await page(tx, principal, header, Number(cursor.offset), Number(cursor.limit), config) as unknown as JsonObject;
   }
   const prior = await priorRequest(tx, principal, OPERATION, request);
-  if (prior) { tx.auditSuppressed = true; return prior; }
+  if (prior) { await authorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest); tx.auditSuppressed = true; return prior; }
   const context = await authorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);

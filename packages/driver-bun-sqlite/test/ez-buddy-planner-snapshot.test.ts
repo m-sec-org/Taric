@@ -45,3 +45,45 @@ test("批准host创建的快照收齐超过单页的真实Coverage并持久幂�
     expect(changed.header.snapshotDigest).not.toBe(page.header.snapshotDigest);
   });
 });
+
+test("同内容新快照只改变证据摘要，权限和策略负例不改变任务", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const req = { engagementId: p.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 2 };
+    const first = await f.dispatch("eb.planner.snapshot", p.host, req);
+    const second = await f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() });
+    expect(second.header.semanticDigest).toBe(first.header.semanticDigest);
+    expect(second.header.snapshotDigest).not.toBe(first.header.snapshotDigest);
+    for (const role of ["operator", "model", "reviewer", "writer"]) await expect(f.dispatch("eb.planner.snapshot", createPrincipal(role, "其他身份", p.engagementId), req)).rejects.toBeDefined();
+    await expect(f.dispatch("eb.planner.snapshot", createPrincipal("host", "其他主机", p.engagementId), req)).rejects.toBeDefined();
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { ...req, limit: 3 })).rejects.toMatchObject({ code: "idempotency_conflict" });
+    const { plannerSnapshotPolicy: _, ...ordinary } = p.authorizationInput;
+    const plain = await p.call("eb.processing.authorize", { ...ordinary, requestId: uuidv7() });
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7(), processingAuthorizationRef: plain.processingAuthorizationRef })).rejects.toMatchObject({ code: "authorization_error" });
+    for (const field of ["scopeRevision", "planRevision", "promptDigest", "modelRef", "solverProcessingAuthorizationRef"]) {
+      const policy = { ...p.policy, [field]: field.endsWith("Digest") || field === "modelRef" ? `sha256:${"f".repeat(64)}` : uuidv7() };
+      await expect(p.call("eb.processing.authorize", { ...p.authorizationInput, requestId: uuidv7(), plannerSnapshotPolicy: policy, policyDigest: digest(policy) })).rejects.toBeDefined();
+    }
+    await expect(p.call("eb.processing.authorize", { ...p.authorizationInput, requestId: uuidv7(), plannerSnapshotPolicy: { ...p.policy, sourceSelector: "任意正文" } })).rejects.toBeDefined();
+    const frozen = await collectPlannerPages(f, p, first);
+    const serialized = JSON.stringify(frozen);
+    expect(serialized).not.toContain(f.contentRoot);
+    expect(serialized).not.toContain("credentialUseRule");
+    expect(serialized).not.toContain(p.bytes);
+    await expect(f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "read", snapshotId: first.header.snapshotId, snapshotDigest: first.header.snapshotDigest, cursor: first.nextCursor + "损坏" })).rejects.toBeDefined();
+    f.setClock(new Date(Date.parse(p.authorizationInput.expiresAt) + 1).toISOString());
+    await expect(f.dispatch("eb.planner.snapshot", p.host, req)).rejects.toBeDefined();
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=?", p.engagementId)).toEqual({ count: 0 });
+  });
+});
+
+test("唯一决定合同接受所有种类并拒绝重复业务目标", async () => {
+  const { validateContract } = await import("../../core/dist/index.js");
+  const base = { version: 1, requestId: "决定一", engagementId: uuidv7(), expectedRevision: 0, snapshotDigest: digest({}), scopeRevision: uuidv7(), planRevision: uuidv7(), policyDigest: digest({}), reason: "等待真实前提" };
+  for (const kind of ["dispatch", "continue", "stop", "hold", "pause_project", "seal_ready"]) {
+    const targets = ["dispatch", "continue", "stop"].includes(kind) ? [{ assetId: "资产一", testItemIds: ["测试一"], ...(kind === "dispatch" ? {} : { assignmentId: "分派一" }) }] : [];
+    expect(() => validateContract("plannerDecision", { ...base, kind, targets })).not.toThrow();
+  }
+  expect(() => validateContract("plannerDecision", { ...base, kind: "dispatch", targets: [{ assetId: "资产一", testItemIds: ["测试一"] }, { assetId: "资产一", testItemIds: ["测试二"] }] })).toThrow();
+});

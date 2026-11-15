@@ -360,7 +360,7 @@ export function validateContract(name: ContractName, value: unknown): asserts va
     kind: "contract", contract_name: name, violations: Object.freeze([{ instance_path: "", keyword: "type", params: Object.freeze({ type: "object" }), message: `${name} must be an object` }]),
   } satisfies ContractDiagnosticDetails);
   const candidate = value as Record<string, unknown>;
-  const extensionWire = name.startsWith("eb");
+  const extensionWire = name.startsWith("eb") || name.startsWith("planner");
   const versioned = !extensionWire && !["proposalEnvelope", "proposalProvenance", "promotionL2", "apiSuccess", "apiError", "auditEvent"].includes(name) && !name.startsWith("artifact");
   if (versioned && candidate.schema_version !== SCHEMA_VERSION) {
     throw new ContractValidationError("unsupported_schema_version", `unsupported schema version for ${name}`, {
@@ -374,6 +374,15 @@ export function validateContract(name: ContractName, value: unknown): asserts va
   }
   const validate = validators.get(name);
   if (validate && !validate(value)) throw new ContractValidationError("validation_error", `invalid ${name} contract`, normalizeContractValidationDetails(name, validate.errors));
+  if (name === "plannerDecision") {
+    const targets = candidate.targets as Array<{ assetId: string; assignmentId?: string; testItemIds: string[] }>;
+    const assets = new Set<string>(), assignments = new Set<string>();
+    for (const target of targets) {
+      if (assets.has(target.assetId) || target.assignmentId && assignments.has(target.assignmentId)) throw new ContractValidationError("validation_error", "Planner 决定不能重复资产或分派目标");
+      assets.add(target.assetId);
+      if (target.assignmentId) assignments.add(target.assignmentId);
+    }
+  }
   if (extensionWire) return;
   if (name === "proposalEnvelope") { validateProposalEnvelope(value); return; }
   if (name === "proposalCandidate" || name === "proposalProvenance" || name === "promotionL2" || name === "apiSuccess" || name === "apiError" || name === "auditEvent" || name.startsWith("artifact")) return;
