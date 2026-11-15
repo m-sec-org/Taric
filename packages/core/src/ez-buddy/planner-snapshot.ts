@@ -20,7 +20,7 @@ const ORDER = "domain-id/1";
 type HeaderBody = Omit<PlannerSnapshotHeader, "snapshotDigest" | "semanticDigest">;
 type PolicyContext = Awaited<ReturnType<typeof validatePlannerPolicy>>;
 
-async function authorizationContext(tx: EbTransaction, principal: EbPrincipal, ref: string, policyDigest: string) {
+export async function plannerAuthorizationContext(tx: EbTransaction, principal: EbPrincipal, ref: string, policyDigest: string) {
   const row = await tx.sql.get<{ body: string; source_hashes: string }>("SELECT body,source_hashes FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", principal.engagementId, ref);
   if (!row) throw new DomainError("authorization_error", "Planner 授权不属于当前项目");
   const authorization = JSON.parse(row.body) as EbProcessingAuthorizeRequest;
@@ -59,7 +59,7 @@ async function coverage(tx: EbTransaction, engagementId: string, context: Policy
   return { cells, proof: proof! };
 }
 
-async function budgetItems(tx: EbTransaction, engagementId: string, context: PolicyContext & { authorization: EbProcessingAuthorizeRequest }, authorizationRef: string, jobs: JobRow[]): Promise<PlannerSnapshotItem[]> {
+export async function plannerBudgetItems(tx: EbTransaction, engagementId: string, context: PolicyContext & { authorization: EbProcessingAuthorizeRequest }, authorizationRef: string, jobs: JobRow[]): Promise<PlannerSnapshotItem[]> {
   const expected = new Map<string, { parent: string | null; limits: ProviderLimits; required: boolean }>();
   const initializedRoot = Boolean(await tx.sql.get("SELECT job_id FROM eb_provider_job_bindings WHERE engagement_id=? LIMIT 1", engagementId));
   expected.set(engagementId, { parent: null, limits: { tokens: context.plan.budgets.tokenLimit, bytes: context.plan.budgets.bytesLimit, costMicros: context.plan.budgets.costLimitMicros, currency: context.plan.budgets.currency }, required: initializedRoot });
@@ -136,7 +136,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
   }
   for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "provider" }>["value"]>("SELECT p.provider_attempt_id AS providerAttemptId,p.job_id AS jobId,p.run_id AS runId,p.status,p.revision FROM eb_provider_requests p JOIN eb_jobs j ON j.job_id=p.job_id WHERE p.engagement_id=? AND p.status IN ('begun','unknown')", principal.engagementId)) add("provider", value.providerAttemptId, value);
   for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "review" }>["value"]>("SELECT r.review_case_id AS reviewCaseId,r.assignment_id AS assignmentId,r.report_id AS reportId,r.report_revision AS reportRevision,r.assembly_id AS assemblyId,r.phase,r.snapshot_revision AS snapshotRevision,r.snapshot_hash AS snapshotHash FROM eb_review_cases r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.phase NOT IN ('completed','closed')", principal.engagementId)) add("review", value.reviewCaseId, value);
-  items.push(...await budgetItems(tx, principal.engagementId, context, authorizationRef, jobs));
+  items.push(...await plannerBudgetItems(tx, principal.engagementId, context, authorizationRef, jobs));
   const histories = await tx.sql.all<{ session_id: string; sequence: number; head_hash: string | null; job_id: string | null }>("SELECT h.session_id,h.sequence,h.head_hash,j.job_id FROM eb_history_heads h JOIN artifact_sessions s ON s.engagement_id=h.engagement_id AND s.session_id=h.session_id LEFT JOIN work_runs w ON w.run_id=s.work_run_id LEFT JOIN eb_jobs j ON j.work_item_id=w.work_item_id WHERE h.engagement_id=?", principal.engagementId);
   const relevantJobIds = new Set(jobs.map(job => job.job_id));
   for (const head of histories) {
@@ -204,6 +204,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
     if (!row) throw new DomainError("authorization_error", "Planner 快照不属于当前项目主机");
     const header = JSON.parse(row.header) as PlannerSnapshotHeader;
     if (request.snapshotDigest !== header.snapshotDigest) throw new DomainError("stale_version", "Planner 快照摘要不符");
+    if ("limit" in request) return await page(tx, principal, header, 0, request.limit, config) as unknown as JsonObject;
     if (!/^[A-Za-z0-9_-]+$/.test(request.cursor) || Buffer.from(request.cursor, "base64url").toString("base64url") !== request.cursor) throw new DomainError("invalid_cursor", "Planner 游标编码无效");
     const cursor = decodeCursor(request.cursor, OPERATION, principal, config);
     const next = await tx.sql.get<{ domain: string }>("SELECT domain FROM eb_planner_snapshot_items WHERE snapshot_id=? AND ordinal=?", header.snapshotId, cursor.offset);
@@ -212,7 +213,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   }
   const prior = await priorRequest(tx, principal, OPERATION, request);
   if (prior) { tx.auditSuppressed = true; return prior; }
-  const context = await authorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
+  const context = await plannerAuthorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];

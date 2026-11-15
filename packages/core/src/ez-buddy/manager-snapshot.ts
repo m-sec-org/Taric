@@ -44,6 +44,7 @@ export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPri
     if ("body" in domain) for (const key of domain.body) fields.push(`'${key}',json_extract(body,'$.${key}')`);
     await tx.sql.run(`INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) SELECT ?,?,${domain.id},json_object(${fields.join(",")}) FROM ${domain.table} WHERE ${"where" in domain ? domain.where : "engagement_id=?"}`, snapshot.snapshot_id, domain.domain, principal.engagementId);
   }
+  await tx.sql.run("INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) SELECT ?,'planner_schedule',engagement_id,json_object('engagementId',engagement_id,'ownerHost',owner_host,'managerEpoch',manager_epoch,'recoveryIncarnation',recovery_incarnation,'executionGeneration',execution_generation,'leaseUntil',lease_until,'nextTickAt',next_tick_at,'pendingJobId',pending_job_id,'lastTickId',last_tick_id) FROM eb_planner_schedule WHERE engagement_id=?", snapshot.snapshot_id, principal.engagementId);
   return snapshot;
 }
 

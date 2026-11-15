@@ -12,7 +12,7 @@ export * from "./ez-buddy/planner.js";
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
 export const contractNames = [
-  "plannerSnapshotPolicy", "plannerBudgetAmounts", "plannerBudgetLimits", "plannerSnapshotScope", "plannerSnapshotPlan", "plannerSnapshotAsset", "plannerSnapshotTestItem", "plannerSnapshotCoverage", "plannerSnapshotAssignment", "plannerSnapshotJob", "plannerSnapshotRun", "plannerSnapshotEffect", "plannerSnapshotAction", "plannerSnapshotProvider", "plannerSnapshotReview", "plannerSnapshotBudget", "plannerSnapshotHistory", "plannerSnapshotItem", "plannerCoverageProof", "plannerSnapshotHeader", "ebPlannerSnapshotRequest", "ebPlannerSnapshotResult", "plannerDecision",
+  "plannerSnapshotPolicy", "plannerBudgetAmounts", "plannerBudgetLimits", "plannerSnapshotScope", "plannerSnapshotPlan", "plannerSnapshotAsset", "plannerSnapshotTestItem", "plannerSnapshotCoverage", "plannerSnapshotAssignment", "plannerSnapshotJob", "plannerSnapshotRun", "plannerSnapshotEffect", "plannerSnapshotAction", "plannerSnapshotProvider", "plannerSnapshotReview", "plannerSnapshotBudget", "plannerSnapshotHistory", "plannerSnapshotItem", "plannerCoverageProof", "plannerSnapshotHeader", "ebPlannerSnapshotRequest", "ebPlannerSnapshotResult", "plannerDecision", "ebPlannerTickRequest", "plannerTickHoldReason", "ebPlannerTickResult", "plannerJobInput",
   "ebScopePermitInput", "ebScopeAdmission", "ebScopeValidation", "ebToolEffectPermit", "ebToolEffectReceipt", "ebActionEntry", "ebActionBeginRequest", "ebActionResultRequest", "ebActionUnknownRequest", "ebActionQueryRequest", "ebActionWriteResult", "ebActionQueryResult",
   "ebEngagementArchiveQueryRequest", "ebEngagementArchiveQueryResult",
   "ebScopePolicyProjection",

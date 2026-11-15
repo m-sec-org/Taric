@@ -5204,6 +5204,19 @@
             "snapshotDigest",
             "cursor"
           ]
+        },
+        {
+          "properties": {
+            "mode": { "const": "read" },
+            "requestId": false,
+            "processingAuthorizationRef": false,
+            "policyDigest": false,
+            "cursor": false,
+            "snapshotId": { "type": "string", "minLength": 1 },
+            "snapshotDigest": { "$ref": "#/$defs/sha256" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+          },
+          "required": ["snapshotId", "snapshotDigest", "limit"]
         }
       ]
     },
@@ -5420,6 +5433,10 @@
         }
       ]
     },
+    "plannerTickHoldReason": {"type":"string","enum":["not_ready","paused","auto_dispatch_disabled","scope_window","authorization_expired","budget_unavailable","capacity_full","unresolved_execution","not_due","lease_busy"]},
+    "ebPlannerTickRequest": {"type":"object","additionalProperties":false,"properties":{"version":{"const":"eb.planner.tick/1"},"engagementId":{"$ref":"#/$defs/uuidV7"},"requestId":{"$ref":"#/$defs/nonEmptyString"},"managerEpoch":{"type":"integer","minimum":0,"maximum":9007199254740991},"recoveryIncarnation":{"$ref":"#/$defs/nonEmptyString"},"executionGeneration":{"type":"integer","minimum":0,"maximum":9007199254740991},"processingAuthorizationRef":{"$ref":"#/$defs/uuidV7"},"policyDigest":{"$ref":"#/$defs/sha256"}},"required":["version","engagementId","requestId","managerEpoch","recoveryIncarnation","executionGeneration","processingAuthorizationRef","policyDigest"]},
+    "ebPlannerTickResult": {"type":"object","additionalProperties":false,"properties":{"version":{"const":"eb.planner.tick/1"},"engagementId":{"$ref":"#/$defs/uuidV7"},"tickId":{"$ref":"#/$defs/uuidV7"},"evaluatedAt":{"$ref":"#/$defs/timestamp"},"nextTickAt":{"$ref":"#/$defs/timestamp"},"leaseUntil":{"$ref":"#/$defs/timestamp"},"managerEpoch":{"type":"integer","minimum":0,"maximum":9007199254740991},"recoveryIncarnation":{"$ref":"#/$defs/nonEmptyString"},"executionGeneration":{"type":"integer","minimum":0,"maximum":9007199254740991},"outcome":{"enum":["queued","existing","hold"]},"semanticDigest":{"$ref":"#/$defs/sha256"},"snapshotId":{"$ref":"#/$defs/uuidV7"},"snapshotDigest":{"$ref":"#/$defs/sha256"},"jobId":{"$ref":"#/$defs/uuidV7"},"workItemId":{"$ref":"#/$defs/uuidV7"},"jobState":{"enum":["queued","running","completed"]},"reason":{"$ref":"#/$defs/plannerTickHoldReason"}},"required":["version","engagementId","tickId","evaluatedAt","nextTickAt","leaseUntil","managerEpoch","recoveryIncarnation","executionGeneration","outcome"],"allOf":[{"if":{"type":"object","properties":{"outcome":{"const":"queued"}},"required":["outcome"]},"then":{"type":"object","properties":{"semanticDigest":{"$ref":"#/$defs/sha256"},"snapshotId":{"$ref":"#/$defs/uuidV7"},"snapshotDigest":{"$ref":"#/$defs/sha256"},"jobId":{"$ref":"#/$defs/uuidV7"},"workItemId":{"$ref":"#/$defs/uuidV7"},"jobState":false,"reason":false},"required":["semanticDigest","snapshotId","snapshotDigest","jobId","workItemId"]}},{"if":{"type":"object","properties":{"outcome":{"const":"existing"}},"required":["outcome"]},"then":{"type":"object","properties":{"semanticDigest":{"$ref":"#/$defs/sha256"},"snapshotId":{"$ref":"#/$defs/uuidV7"},"snapshotDigest":{"$ref":"#/$defs/sha256"},"jobId":{"$ref":"#/$defs/uuidV7"},"workItemId":{"$ref":"#/$defs/uuidV7"},"jobState":{"enum":["queued","running","completed"]},"reason":false},"required":["semanticDigest","snapshotId","snapshotDigest","jobId","workItemId","jobState"]}},{"if":{"type":"object","properties":{"outcome":{"const":"hold"}},"required":["outcome"]},"then":{"type":"object","properties":{"semanticDigest":false,"snapshotId":false,"snapshotDigest":false,"jobId":false,"workItemId":false,"jobState":false,"reason":{"$ref":"#/$defs/plannerTickHoldReason"}},"required":["reason"]}}]},
+    "plannerJobInput": {"type":"object","additionalProperties":false,"properties":{"version":{"const":"eb.planner.job-input/1"},"snapshotId":{"$ref":"#/$defs/uuidV7"},"scopeRevision":{"$ref":"#/$defs/uuidV7"},"planRevision":{"$ref":"#/$defs/uuidV7"},"processingAuthorizationRef":{"$ref":"#/$defs/uuidV7"},"solverProcessingAuthorizationRef":{"$ref":"#/$defs/uuidV7"},"snapshotDigest":{"$ref":"#/$defs/sha256"},"semanticDigest":{"$ref":"#/$defs/sha256"},"policyDigest":{"$ref":"#/$defs/sha256"},"promptDigest":{"$ref":"#/$defs/sha256"},"modelRef":{"$ref":"#/$defs/sha256"},"controlRevision":{"type":"integer","minimum":0,"maximum":9007199254740991},"productRevision":{"type":"integer","minimum":0,"maximum":9007199254740991},"managerEpoch":{"type":"integer","minimum":0,"maximum":9007199254740991},"executionGeneration":{"type":"integer","minimum":0,"maximum":9007199254740991},"deadlineAt":{"$ref":"#/$defs/timestamp"}},"required":["version","snapshotId","scopeRevision","planRevision","processingAuthorizationRef","solverProcessingAuthorizationRef","snapshotDigest","semanticDigest","policyDigest","promptDigest","modelRef","controlRevision","productRevision","managerEpoch","executionGeneration","deadlineAt"]},
     "plannerSnapshotPolicy": {
       "type": "object",
       "additionalProperties": false,

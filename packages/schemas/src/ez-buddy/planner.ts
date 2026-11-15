@@ -21,4 +21,48 @@ export type PlannerCoverageProof = { manifestRef: string; manifestDigest: string
 export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: ["observer", "board", "candidate"]; snapshotDigest: string; semanticDigest: string };
 export type EbPlannerSnapshotResult = { header: PlannerSnapshotHeader; items: (PlannerSnapshotItem)[]; offset: number; complete: boolean; nextCursor?: string };
 export type PlannerDecision = { version: 1; requestId: string; engagementId: string; expectedRevision: number; snapshotDigest: string; scopeRevision: string; planRevision: string; kind: "dispatch" | "continue" | "hold" | "stop" | "pause_project" | "seal_ready"; targets: ({ assetId: string; testItemIds: (string)[]; assignmentId?: string })[]; reason: string; policyDigest: string };
-export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string };
+export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; limit: number };
+
+export type EbPlannerTickRequest = {
+  version: "eb.planner.tick/1";
+  engagementId: string;
+  requestId: string;
+  managerEpoch: number;
+  recoveryIncarnation: string;
+  executionGeneration: number;
+  processingAuthorizationRef: string;
+  policyDigest: string;
+};
+export type PlannerTickHoldReason = "not_ready" | "paused" | "auto_dispatch_disabled" | "scope_window" | "authorization_expired" | "budget_unavailable" | "capacity_full" | "unresolved_execution" | "not_due" | "lease_busy";
+export type EbPlannerTickResultBase = {
+  version: "eb.planner.tick/1";
+  engagementId: string;
+  tickId: string;
+  evaluatedAt: string;
+  nextTickAt: string;
+  leaseUntil: string;
+  managerEpoch: number;
+  recoveryIncarnation: string;
+  executionGeneration: number;
+};
+export type EbPlannerTickResult = EbPlannerTickResultBase & ({
+  outcome: "queued";
+  semanticDigest: string;
+  snapshotId: string;
+  snapshotDigest: string;
+  jobId: string;
+  workItemId: string;
+} | {
+  outcome: "existing";
+  semanticDigest: string;
+  snapshotId: string;
+  snapshotDigest: string;
+  jobId: string;
+  workItemId: string;
+  jobState: "queued" | "running" | "completed";
+} | {
+  outcome: "hold";
+  reason: PlannerTickHoldReason;
+});
+
+export type PlannerJobInput = { version: "eb.planner.job-input/1"; snapshotId: string; snapshotDigest: string; semanticDigest: string; scopeRevision: string; planRevision: string; controlRevision: number; productRevision: number; managerEpoch: number; executionGeneration: number; processingAuthorizationRef: string; policyDigest: string; promptDigest: string; modelRef: string; solverProcessingAuthorizationRef: string; deadlineAt: string };

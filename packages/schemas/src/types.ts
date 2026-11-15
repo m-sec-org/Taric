@@ -1524,6 +1524,10 @@ export interface ContractTypeMap {
   plannerSnapshotHeader: import("./ez-buddy/planner.js").PlannerSnapshotHeader;
   ebPlannerSnapshotRequest: import("./ez-buddy/planner.js").EbPlannerSnapshotRequest;
   ebPlannerSnapshotResult: import("./ez-buddy/planner.js").EbPlannerSnapshotResult;
+  plannerJobInput: import("./ez-buddy/planner.js").PlannerJobInput;
+  ebPlannerTickRequest: import("./ez-buddy/planner.js").EbPlannerTickRequest;
+  ebPlannerTickResult: import("./ez-buddy/planner.js").EbPlannerTickResult;
+  plannerTickHoldReason: import("./ez-buddy/planner.js").PlannerTickHoldReason;
   plannerDecision: import("./ez-buddy/planner.js").PlannerDecision;
 
   scope: Scope;
