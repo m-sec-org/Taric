@@ -261,6 +261,23 @@ test("已清理 lost 的匹配完整旧 Fence 在恢复 ready 后允许引用原
   });
 });
 
+test("已完成物理清理的 lost 仍有真实 begun Provider 时不得豁免", async () => {
+  await withEbAuthority(async f => {
+    const { createPrincipal, digest } = await import("../../core/dist/index.js");
+    const { claimEbStop, ackEbEffect, physicalProof, signEbPhysical, currentEbManager } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const { p, tick } = await tickFixture(f), first = await tick();
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["work", "provider_request", "provider_settle", "provider_read"]);
+    const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: first.jobId });
+    await f.dispatch("eb.provider.begin", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: uuidv7(), jobId: first.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest({ purpose: "物理清理后仍未决的外部模型" }), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 100, bytes: 100, costMicros: 100 } });
+    await f.driver.run("UPDATE work_runs SET status='lost' WHERE run_id=?", execution.fence.runId);
+    const scoped = { ...f, engagementId: p.engagementId, host: p.host }, stop = await claimEbStop(scoped, { execution });
+    await ackEbEffect(scoped, stop.target, stop.claim);
+    await f.dispatch("eb.execution.reconcile", p.host, signEbPhysical("eb.execution.reconcile", { ...await currentEbManager(scoped), requestId: uuidv7(), fence: execution.fence, effectId: stop.target.effectId, claimRef: stop.claim.claimRef, observation: await physicalProof(scoped), outcome: "cancelled" }));
+    expect(await tick()).toMatchObject({ outcome: "hold", reason: "unresolved_execution" });
+    expect((await f.driver.get("SELECT reserved_tokens FROM eb_provider_budget_accounts WHERE account_id=?", p.engagementId)).reserved_tokens).toBe(100);
+  });
+});
+
 for (const corruption of ["binding", "binding_and_accounts", "root", "authorization", "job"]) test(`tick 已建链后缺少 ${corruption} 明确拒绝损坏`, async () => {
   await withEbAuthority(async f => {
     const { p, auth, tick } = await tickFixture(f), first = await tick();

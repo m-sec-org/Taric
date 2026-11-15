@@ -28,6 +28,7 @@ async function unresolvedExecution(tx: EbTransaction, engagementId: string, cont
   for (const run of runs) {
     const body = JSON.parse(run.body);
     if (run.status === "lost") {
+      if (await sql.get("SELECT 1 FROM eb_provider_requests WHERE run_id=? AND status='begun' LIMIT 1", run.run_id)) return true;
       try { await requireReclaimCleanup(sql, run.run_id); }
       catch (error) { if (error instanceof DomainError && error.code === "conflict") return true; throw error; }
       continue;
