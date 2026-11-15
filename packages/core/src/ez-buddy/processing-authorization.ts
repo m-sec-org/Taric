@@ -1,5 +1,7 @@
-import { assertWorkbenchActive } from "./engagement.js";
-import { budgetWithin } from "./provider-budget.js";
+import { assertWorkbenchActive, productEngagement, assertCurrentProductPlan } from "./engagement.js";
+import { budgetWithin, providerLimits } from "./provider-budget.js";
+import { queryPlan, queryScope } from "./engagement-scope.js";
+import { transactionStore } from "./transaction.js";
 import type { EbPrincipal, JsonObject, EbProcessingAuthorizeRequest } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -42,11 +44,35 @@ export async function authorizeProcessing(tx: EbTransaction, principal: EbPrinci
   await assertActiveEngagement(tx.sql, principal.engagementId);
   if (Date.parse(request.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("validation_error", "行政处理期限已经过期");
   if (request.roles.includes("solver") && !request.approvalRef) throw new DomainError("validation_error", "Solver 模型处理授权必须显式绑定批准模型");
+  if (request.plannerSnapshotPolicy) await validatePlannerPolicy(tx, principal.engagementId, request);
   const hashes: JsonObject = {};
   for (const ref of request.sourceRefs) hashes[ref] = (await requireProcessingSource(tx.sql, principal.engagementId, ref)).content_hash;
   const ref = uuidv7();
   await tx.sql.run("INSERT INTO eb_processing_authorizations(authorization_ref,engagement_id,body,approved_by,source_hashes) VALUES(?,?,?,?,?)", ref, principal.engagementId, JSON.stringify(request), principal.id, JSON.stringify(hashes));
   return rememberRequest(tx, principal, "eb.processing.authorize", request, { processingAuthorizationRef: ref });
+}
+/** 动态输入批准独立于任务创建，并在每次使用时重新核对当前前提。 */
+export async function validatePlannerPolicy(tx: EbTransaction, engagementId: string, authorization: EbProcessingAuthorizeRequest) {
+  const policy = authorization.plannerSnapshotPolicy;
+  if (!policy || !authorization.roles.includes("planner") || authorization.policyDigest !== digest(policy)) throw new DomainError("authorization_error", "Planner 缺少明确且摘要一致的动态输入策略");
+  const store = transactionStore(tx), product = await productEngagement(store, tx.sql, engagementId);
+  await assertCurrentProductPlan(tx.sql, engagementId, product);
+  const plan = await queryPlan(tx, engagementId), scope = await queryScope(tx, engagementId);
+  const nativeRevision = await store.get(scope.scopeRevision);
+  const nativeScope = nativeRevision ? await store.get(String(nativeRevision.scope_ref)) : undefined;
+  const now = Date.parse(await tx.sql.now());
+  if (product.currentScopeRevision !== policy.scopeRevision || product.currentPlanRevision !== policy.planRevision || plan.plannerPolicy.promptDigest !== policy.promptDigest || plan.plannerPolicy.modelRef !== policy.modelRef || plan.providerApproval.modelDigest !== policy.modelRef || authorization.approvalRef !== plan.providerApproval.approvalRef || nativeScope?.current_revision_ref !== scope.scopeRevision || nativeScope.revision_state !== "approved" || now < Date.parse(scope.validFrom) || !scope.validUntil || now >= Date.parse(scope.validUntil)) throw new DomainError("authorization_error", "Planner 策略与当前范围、计划或批准模型不一致");
+  const limits = { tokens: plan.budgets.tokenLimit, bytes: plan.budgets.bytesLimit, costMicros: plan.budgets.costLimitMicros, currency: plan.budgets.currency };
+  const check = (value: EbProcessingAuthorizeRequest) => {
+    providerLimits(value.budget);
+    if (Date.parse(value.expiresAt) <= now || Date.parse(value.expiresAt) > Math.min(Date.parse(plan.budgets.deadlineAt), Date.parse(scope.validUntil!)) || value.approvalRef !== plan.providerApproval.approvalRef || !budgetWithin(value.budget, limits)) throw new DomainError("authorization_error", "Planner 关联授权的模型、期限或预算无效");
+  };
+  check(authorization);
+  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, policy.solverProcessingAuthorizationRef);
+  const solver = row ? JSON.parse(row.body) as EbProcessingAuthorizeRequest : undefined;
+  if (!solver?.roles.includes("solver")) throw new DomainError("authorization_error", "Planner 必须引用同项目的独立 Solver 授权");
+  check(solver);
+  return { product, plan, scope, solver };
 }
 export async function requireProcessingSource(sql: AuthoritySqlDriver, engagementId: string, ref: string): Promise<JsonObject> {
   const row = await sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE content_ref=? AND engagement_id=?", ref, engagementId);

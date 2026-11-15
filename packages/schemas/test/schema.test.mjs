@@ -59,6 +59,21 @@ test("contract registry covers every supported operation with request, response,
   assert.equal(coverageRecord?.mutates_authority, true);
 });
 
+test("Planner 快照仅注册已定义的创建和分页合同", () => {
+  const contract = operationContracts.find((entry) => entry.operation === "eb.planner.snapshot");
+  assert.ok(contract, "Authority 必须注册真实Planner快照操作");
+  assert.deepEqual(contract.roles, ["host"]);
+  assert.equal(contract.request, "ebPlannerSnapshotRequest");
+  assert.equal(contract.response, "ebPlannerSnapshotResult");
+  assert.equal(contract.idempotent, true);
+  assert.equal(contract.mutates_authority, true);
+  assert.equal(contract.extension_contract_version, "ez-buddy-workbench/9");
+  for (const name of [contract.request, contract.response]) {
+    assert.ok(contractNames.includes(name), `${name} 必须进入唯一合同清单`);
+    assert.equal(coreSchema.$defs[name]?.additionalProperties, false, `${name} 必须拒绝额外字段`);
+  }
+});
+
 test("every supported operation has a concrete strict object request contract", () => {
   for (const { operation, request } of operationContracts) {
     assert.notEqual(request, "apiSuccess", `${operation} must not use a response envelope as its request`);

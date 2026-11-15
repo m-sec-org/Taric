@@ -19,7 +19,8 @@ export type EbAssignmentStateProjection = { product: EbProductAssignmentState; a
 export type EbPrincipal = { role: "operator" | "host" | "model" | "reviewer" | "writer"; id: string; engagementId: string };
 export type EbFence = { workItemId: string; runId: string; attemptId: string; generation: number; owner: string; managerEpoch: number };
 export type EbJobExecution = { jobId: string; workItemId: string; kind: EbCanonicalJobKind; fence: EbFence; input: JsonObject };
-export type EbProcessingAuthorizeRequest = { engagementId: string; requestId: string; roles: ("solver" | "reviewer" | "planner" | "board" | "writer" | "qa")[]; sourceRefs: string[]; expiresAt: string; budget: JsonObject; policyDigest: string; approvalRef?: string };
+export type PlannerSnapshotPolicy = { version: "eb.planner.input-policy/1"; scopeRevision: string; planRevision: string; promptDigest: string; modelRef: string; solverProcessingAuthorizationRef: string };
+export type EbProcessingAuthorizeRequest = { engagementId: string; requestId: string; roles: ("solver" | "reviewer" | "planner" | "board" | "writer" | "qa")[]; sourceRefs: string[]; expiresAt: string; budget: JsonObject; policyDigest: string; approvalRef?: string; plannerSnapshotPolicy?: PlannerSnapshotPolicy };
 export type EbProcessingAuthorizeResult = { processingAuthorizationRef: string };
 export type EbJobInput = { kind: string; engagementId: string; input: JsonObject; inputDigest: string; processingAuthorizationRef: string; budget: JsonObject };
 export type EbJobEnqueueRequest = EbJobInput & { requestId: string };
@@ -1501,6 +1502,30 @@ export type ApiResponse<T = unknown> = ApiSuccess<T> | ApiErrorEnvelope;
 
 /** 合同名 -> 记录类型。Core/CLI/MCP/Pi 都从这一份映射取类型。 */
 export interface ContractTypeMap {
+  plannerSnapshotPolicy: PlannerSnapshotPolicy;
+  plannerBudgetAmounts: import("./ez-buddy/planner.js").PlannerBudgetAmounts;
+  plannerBudgetLimits: import("./ez-buddy/planner.js").PlannerBudgetLimits;
+  plannerSnapshotScope: import("./ez-buddy/planner.js").PlannerSnapshotScope;
+  plannerSnapshotPlan: import("./ez-buddy/planner.js").PlannerSnapshotPlan;
+  plannerSnapshotAsset: import("./ez-buddy/planner.js").PlannerSnapshotAsset;
+  plannerSnapshotTestItem: import("./ez-buddy/planner.js").PlannerSnapshotTestItem;
+  plannerSnapshotCoverage: import("./ez-buddy/planner.js").PlannerSnapshotCoverage;
+  plannerSnapshotAssignment: import("./ez-buddy/planner.js").PlannerSnapshotAssignment;
+  plannerSnapshotJob: import("./ez-buddy/planner.js").PlannerSnapshotJob;
+  plannerSnapshotRun: import("./ez-buddy/planner.js").PlannerSnapshotRun;
+  plannerSnapshotEffect: import("./ez-buddy/planner.js").PlannerSnapshotEffect;
+  plannerSnapshotAction: import("./ez-buddy/planner.js").PlannerSnapshotAction;
+  plannerSnapshotProvider: import("./ez-buddy/planner.js").PlannerSnapshotProvider;
+  plannerSnapshotReview: import("./ez-buddy/planner.js").PlannerSnapshotReview;
+  plannerSnapshotBudget: import("./ez-buddy/planner.js").PlannerSnapshotBudget;
+  plannerSnapshotHistory: import("./ez-buddy/planner.js").PlannerSnapshotHistory;
+  plannerSnapshotItem: import("./ez-buddy/planner.js").PlannerSnapshotItem;
+  plannerCoverageProof: import("./ez-buddy/planner.js").PlannerCoverageProof;
+  plannerSnapshotHeader: import("./ez-buddy/planner.js").PlannerSnapshotHeader;
+  ebPlannerSnapshotRequest: import("./ez-buddy/planner.js").EbPlannerSnapshotRequest;
+  ebPlannerSnapshotResult: import("./ez-buddy/planner.js").EbPlannerSnapshotResult;
+  plannerDecision: import("./ez-buddy/planner.js").PlannerDecision;
+
   scope: Scope;
   scopeRevision: ScopeRevision;
   scopeInvalidation: ScopeInvalidation;

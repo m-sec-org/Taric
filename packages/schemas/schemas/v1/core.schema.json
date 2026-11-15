@@ -3612,9 +3612,1821 @@
       "type": "object", "properties": { "engagementId": { "$ref": "#/$defs/uuidV7" }, "providerAttemptId": { "$ref": "#/$defs/nonEmptyString" }, "cursor": { "$ref": "#/$defs/nonEmptyString" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } },
       "required": ["engagementId"], "additionalProperties": false
     },
+    "plannerBudgetAmounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "costMicros": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "tokens",
+        "bytes",
+        "costMicros"
+      ]
+    },
+    "plannerBudgetLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "costMicros": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "tokens",
+        "bytes",
+        "costMicros",
+        "currency"
+      ]
+    },
+    "plannerSnapshotScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assetIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "excludedTargets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allowedActionCategories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "forbiddenActions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allowedProtocols": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allowedPorts": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "validFrom": {
+          "type": "string",
+          "minLength": 1
+        },
+        "validUntil": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "transportPolicy": {
+          "$ref": "#/$defs/ebTransportPolicy"
+        }
+      },
+      "required": [
+        "scopeRevision",
+        "assetIds",
+        "excludedTargets",
+        "allowedActionCategories",
+        "forbiddenActions",
+        "allowedProtocols",
+        "allowedPorts",
+        "validFrom",
+        "validUntil",
+        "digest",
+        "transportPolicy"
+      ]
+    },
+    "plannerSnapshotPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "planRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "testItemIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "priorities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "testItemId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "priority": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "testItemId",
+              "priority"
+            ]
+          }
+        },
+        "plannerPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "promptDigest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "modelRef": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "promptDigest",
+            "modelRef"
+          ]
+        },
+        "providerApproval": {
+          "$ref": "#/$defs/ebProviderApproval"
+        },
+        "providerRates": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "inputMicrosPerMillion": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "outputMicrosPerMillion": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cacheReadMicrosPerMillion": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cacheWriteMicrosPerMillion": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "inputMicrosPerMillion",
+            "outputMicrosPerMillion",
+            "cacheReadMicrosPerMillion",
+            "cacheWriteMicrosPerMillion"
+          ]
+        },
+        "concurrencyLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "budgets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "deadlineAt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tokenLimit": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "bytesLimit": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "costLimitMicros": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "currency": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "deadlineAt",
+            "tokenLimit",
+            "bytesLimit",
+            "costLimitMicros",
+            "currency"
+          ]
+        },
+        "autoDispatch": {
+          "type": "boolean"
+        },
+        "pausePolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "onBudgetExhausted": {
+              "const": "pause"
+            },
+            "onScopeExpiry": {
+              "const": "pause"
+            }
+          },
+          "required": [
+            "onBudgetExhausted",
+            "onScopeExpiry"
+          ]
+        }
+      },
+      "required": [
+        "planRevision",
+        "scopeRevision",
+        "testItemIds",
+        "priorities",
+        "plannerPolicy",
+        "providerApproval",
+        "providerRates",
+        "concurrencyLimit",
+        "budgets",
+        "autoDispatch",
+        "pausePolicy"
+      ]
+    },
+    "plannerSnapshotAsset": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "url",
+            "domain",
+            "ip",
+            "host",
+            "service"
+          ]
+        },
+        "canonicalTarget": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "assetId",
+        "kind",
+        "canonicalTarget",
+        "tags",
+        "version"
+      ]
+    },
+    "plannerSnapshotTestItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "testItemId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actionCategory": {
+          "type": "string",
+          "minLength": 1
+        },
+        "applicableAssetIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "acceptanceCriteria": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "requiredEvidenceKinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "riskTags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "testItemId",
+        "actionCategory",
+        "applicableAssetIds",
+        "acceptanceCriteria",
+        "requiredEvidenceKinds",
+        "riskTags",
+        "version"
+      ]
+    },
+    "plannerSnapshotCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cellId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "testItemId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "cellId",
+        "assetId",
+        "testItemId",
+        "version",
+        "status",
+        "gaps"
+      ]
+    },
+    "plannerSnapshotAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignmentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "phase": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "deadlineAt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "coverageCellRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "assignmentId",
+        "jobId",
+        "scopeRevision",
+        "phase",
+        "revision",
+        "deadlineAt",
+        "coverageCellRefs"
+      ]
+    },
+    "plannerSnapshotJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inputDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "activeRunRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextAttemptAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resultRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "jobId",
+        "kind",
+        "status",
+        "inputDigest",
+        "activeRunRef",
+        "nextAttemptAt",
+        "resultRef"
+      ]
+    },
+    "plannerSnapshotRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "leaseExpiresAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attemptId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "runId",
+        "jobId",
+        "status",
+        "generation",
+        "leaseExpiresAt",
+        "attemptId"
+      ]
+    },
+    "plannerSnapshotEffect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attemptId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "receiptRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effectId",
+        "runId",
+        "attemptId",
+        "kind",
+        "status",
+        "managerEpoch",
+        "receiptRef"
+      ]
+    },
+    "plannerSnapshotAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "actionId",
+        "runId",
+        "generation",
+        "status"
+      ]
+    },
+    "plannerSnapshotProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerAttemptId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "providerAttemptId",
+        "jobId",
+        "runId",
+        "status",
+        "revision"
+      ]
+    },
+    "plannerSnapshotReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reviewCaseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assignmentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reportId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "assemblyId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "phase": {
+          "type": "string",
+          "minLength": 1
+        },
+        "snapshotRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "snapshotHash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "reviewCaseId",
+        "assignmentId",
+        "reportId",
+        "reportRevision",
+        "assemblyId",
+        "phase",
+        "snapshotRevision",
+        "snapshotHash"
+      ]
+    },
+    "plannerSnapshotBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "initialized",
+            "not_initialized"
+          ]
+        },
+        "limits": {
+          "$ref": "#/$defs/plannerBudgetLimits"
+        },
+        "consumed": {
+          "$ref": "#/$defs/plannerBudgetAmounts"
+        },
+        "reserved": {
+          "$ref": "#/$defs/plannerBudgetAmounts"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "overdrawn": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "accountId",
+        "parentId",
+        "state",
+        "limits",
+        "consumed",
+        "reserved",
+        "revision",
+        "overdrawn"
+      ]
+    },
+    "plannerSnapshotHistory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "headHash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "sequence",
+        "headHash"
+      ]
+    },
+    "plannerSnapshotItem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "scope"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotScope"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "plan"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotPlan"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "asset"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotAsset"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "test_item"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotTestItem"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "coverage"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotCoverage"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "assignment"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotAssignment"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "job"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotJob"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "run"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotRun"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "effect"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotEffect"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "action"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotAction"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "provider"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotProvider"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "review"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotReview"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "budget"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotBudget"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "history"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotHistory"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        }
+      ]
+    },
+    "plannerCoverageProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifestRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "manifestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "readSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "snapshotDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "expectedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "domainCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "returnedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expectedComplete": {
+          "type": "boolean"
+        },
+        "manifestBindingVerified": {
+          "type": "boolean"
+        },
+        "missingComplete": {
+          "type": "boolean"
+        },
+        "missingCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unexpectedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "manifestRef",
+        "manifestDigest",
+        "readSeq",
+        "snapshotDigest",
+        "expectedCount",
+        "domainCount",
+        "returnedCount",
+        "expectedComplete",
+        "manifestBindingVerified",
+        "missingComplete",
+        "missingCount",
+        "unexpectedCount",
+        "complete",
+        "truncated"
+      ]
+    },
+    "plannerSnapshotHeader": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.planner.snapshot/1"
+        },
+        "snapshotId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "principalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "principalRole": {
+          "const": "host"
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "controlRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "productRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "planRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "authoritySeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "processingAuthorizationRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policyDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "plan": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "asset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "test_item": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "coverage": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "assignment": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "job": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "run": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "effect": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "action": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "provider": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "review": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "budget": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "history": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "scope",
+            "plan",
+            "asset",
+            "test_item",
+            "coverage",
+            "assignment",
+            "job",
+            "run",
+            "effect",
+            "action",
+            "provider",
+            "review",
+            "budget",
+            "history"
+          ]
+        },
+        "totalItems": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "coverageProof": {
+          "$ref": "#/$defs/plannerCoverageProof"
+        },
+        "unsupported": {
+          "const": [
+            "observer",
+            "board",
+            "candidate"
+          ]
+        },
+        "snapshotDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "semanticDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "version",
+        "snapshotId",
+        "engagementId",
+        "principalId",
+        "principalRole",
+        "managerEpoch",
+        "executionGeneration",
+        "controlRevision",
+        "productRevision",
+        "scopeRevision",
+        "planRevision",
+        "authoritySeq",
+        "createdAt",
+        "processingAuthorizationRef",
+        "policyDigest",
+        "totals",
+        "totalItems",
+        "coverageProof",
+        "unsupported",
+        "snapshotDigest",
+        "semanticDigest"
+      ]
+    },
+    "ebPlannerSnapshotRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "create",
+            "read"
+          ]
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "processingAuthorizationRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policyDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "snapshotId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "snapshotDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "mode"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": {
+              "const": "create"
+            },
+            "snapshotId": false,
+            "snapshotDigest": false,
+            "cursor": false,
+            "requestId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "processingAuthorizationRef": {
+              "type": "string",
+              "minLength": 1
+            },
+            "policyDigest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          "required": [
+            "requestId",
+            "processingAuthorizationRef",
+            "policyDigest",
+            "limit"
+          ]
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "read"
+            },
+            "requestId": false,
+            "processingAuthorizationRef": false,
+            "policyDigest": false,
+            "limit": false,
+            "snapshotId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "snapshotDigest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "snapshotId",
+            "snapshotDigest",
+            "cursor"
+          ]
+        }
+      ]
+    },
+    "ebPlannerSnapshotResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "$ref": "#/$defs/plannerSnapshotHeader"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/plannerSnapshotItem"
+          }
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "header",
+        "items",
+        "offset",
+        "complete"
+      ]
+    },
+    "plannerDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "snapshotDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "planRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "dispatch",
+            "continue",
+            "hold",
+            "stop",
+            "pause_project",
+            "seal_ready"
+          ]
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "assetId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "testItemIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "assignmentId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "assetId",
+              "testItemIds"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policyDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "version",
+        "requestId",
+        "engagementId",
+        "expectedRevision",
+        "snapshotDigest",
+        "scopeRevision",
+        "planRevision",
+        "kind",
+        "targets",
+        "reason",
+        "policyDigest"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispatch"
+              }
+            },
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "assignmentId": false
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "continue",
+                  "stop"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "minItems": 1,
+                "items": {
+                  "required": [
+                    "assignmentId"
+                  ],
+                  "type": "object",
+                  "properties": {
+                    "assignmentId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "hold",
+                  "pause_project",
+                  "seal_ready"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "maxItems": 0,
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        }
+      ]
+    },
+    "plannerSnapshotPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scopeRevision",
+        "planRevision",
+        "promptDigest",
+        "modelRef",
+        "solverProcessingAuthorizationRef"
+      ],
+      "properties": {
+        "version": {
+          "const": "eb.planner.input-policy/1"
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "planRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "solverProcessingAuthorizationRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "promptDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "modelRef": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
     "ebProcessingAuthorizeRequest": {
       "type": "object",
       "properties": {
+        "plannerSnapshotPolicy": { "$ref": "#/$defs/plannerSnapshotPolicy" },
         "approvalRef": { "$ref": "#/$defs/nonEmptyString" },
         "engagementId": {
           "$ref": "#/$defs/uuidV7"
