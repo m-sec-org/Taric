@@ -28,6 +28,13 @@ export async function requireControl(sql: AuthoritySqlDriver, engagementId: stri
   if (hostId !== undefined && control.owner_host !== hostId) throw new DomainError("authorization_error", "执行不属于当前监管主机");
   return control;
 }
+/** 新执行独立准入；历史停止、结算和归档不消费此门。 */
+export async function requireNewExecution(sql: AuthoritySqlDriver, engagementId: string, hostId?: string, targetExecution = false): Promise<EbControlRow> {
+  const control = await requireControl(sql, engagementId, hostId, targetExecution);
+  const row = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=?", engagementId, engagementId);
+  if (row && JSON.parse(row.body).eb_workbench?.status === "paused") throw new DomainError("conflict", "项目已暂停，禁止新的执行或发送");
+  return control;
+}
 export async function priorRequest(tx: EbTransaction, principal: EbPrincipal, operation: string, request: JsonObject): Promise<JsonObject | undefined> {
   const row = await tx.sql.get<{ operation: string; principal: string; request_hash: string; result: string }>("SELECT * FROM eb_authority_requests WHERE engagement_id=? AND request_id=?", principal.engagementId, request.requestId);
   if (!row) return undefined;

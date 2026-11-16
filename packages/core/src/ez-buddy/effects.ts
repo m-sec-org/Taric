@@ -4,7 +4,7 @@ import type { AuthoritySqlDriver } from "../sql-driver.js";
 import type { EbTransaction } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { transactionStore } from "./transaction.js";
-import { requireControl, priorRequest, rememberRequest, validateJobProcessingBinding } from "./processing-authorization.js";
+import { requireNewExecution, requireControl, priorRequest, rememberRequest, validateJobProcessingBinding } from "./processing-authorization.js";
 import { canonicalJson, digest } from "./digest.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 
@@ -34,6 +34,7 @@ async function readEffect(tx: EbTransaction, principal: EbPrincipal, target: EbE
   return row;
 }
 async function launchFence(tx: EbTransaction, principal: EbPrincipal, fence: EbFence): Promise<void> {
+  await requireNewExecution(tx.sql, principal.engagementId, principal.id, true);
   if (await tx.sql.get("SELECT effect_id FROM eb_runtime_effects WHERE run_id=? AND attempt_id=? AND kind='stop'", fence.runId, fence.attemptId)) throw new DomainError("stale_version", "执行已经请求停止，禁止继续启动");
   const job = await tx.sql.get<import("./processing-authorization.js").JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=? AND engagement_id=?", fence.workItemId, principal.engagementId);
   if (!job) throw new DomainError("authorization_error", "只有正式执行 Job 启动意图可以启动");
@@ -165,10 +166,18 @@ export async function reconcileExecution(tx: EbTransaction, principal: EbPrincip
   const control = await currentManager(tx, principal, request);
   const execution = await historicalExecution(tx.sql, principal.engagementId, request.fence);
   if (execution.run.generation !== request.fence.generation || execution.runBody.attempt_ref !== request.fence.attemptId) throw new DomainError("stale_version", "历史 Attempt 已被后继执行替代");
-  let row = await syncStopIdentity(tx, await readEffect(tx, principal, { effectId: request.effectId, runId: request.fence.runId, fence: request.fence, kind: "stop" }));
+  let row = await readEffect(tx, principal, { effectId: request.effectId, runId: request.fence.runId, fence: request.fence, kind: "stop" });
+  if (JSON.parse(row.identity_body).state === "unbound") row = await syncStopIdentity(tx, row);
   await verifyPhysical(tx, control, op, request, request.observation, config);
   if (row.identity_hash !== digest(request.observation.observation.identity) || !cleanupComplete(request.observation.observation)) throw new DomainError("invalid_receipt", "旧执行没有匹配完整物理清理证明");
   await ownedActions(tx, request.fence, request.observation.observation);
+  // 只有完整可信停止证明才能补记已发生的身份，不改变启动状态或授予启动权。
+  const launch = await tx.sql.get<EffectRow>("SELECT * FROM eb_runtime_effects WHERE engagement_id=? AND run_id=? AND attempt_id=? AND kind='launch'", principal.engagementId, request.fence.runId, request.fence.attemptId);
+  if (launch && launch.identity_hash !== row.identity_hash) {
+    if (digest(JSON.parse(launch.fence_body)) !== digest(request.fence) || JSON.parse(launch.identity_body).state !== "unbound" || JSON.parse(row.identity_body).state !== "bound" || !["requested", "applying"].includes(launch.status)) throw new DomainError("invalid_receipt", "历史启动身份不能被停止证明替换");
+    const changed = await tx.sql.run("UPDATE eb_runtime_effects SET identity_body=?,identity_hash=? WHERE effect_id=? AND identity_hash=? AND status=? AND fence_body=?", row.identity_body, row.identity_hash, launch.effect_id, launch.identity_hash, launch.status, launch.fence_body);
+    if (changed.changes !== 1) throw new DomainError("stale_version", "停止事实身份补记 CAS 失败");
+  }
   if (row.status === "applied") {
     if (row.claim_ref !== request.claimRef || !await hasCleanupReceipt(tx.sql, row)) throw new DomainError("stale_version", "已确认清理回执的领取来源不符");
     await rememberPhysical(tx, op, request, row, request.observation);

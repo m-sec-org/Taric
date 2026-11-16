@@ -4,7 +4,7 @@ import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
 import type { EzBuddyConfiguration } from "./types.js";
 import { canonicalJson, digest } from "./digest.js";
-import { requireControl, priorRequest, rememberRequest } from "./processing-authorization.js";
+import { requireNewExecution, requireControl, priorRequest, rememberRequest } from "./processing-authorization.js";
 import { providerAccounts } from "./provider-budget.js";
 import type { ProviderBinding } from "./provider-budget.js";
 import { historicalExecution } from "./effects.js";
@@ -38,7 +38,7 @@ export async function beginProvider(tx: EbTransaction, principal: EbPrincipal, i
     return { created: false, ...output(existing) };
   }
   if (prior) throw new DomainError("conflict", "请求回执缺少持久 Provider 意图");
-  const control = await requireControl(tx.sql, principal.engagementId, principal.id, true);
+  const control = await requireNewExecution(tx.sql, principal.engagementId, principal.id, true);
   if (control.manager_epoch !== input.managerEpoch) throw new DomainError("stale_version", "Provider begin 的 manager epoch 已过期");
   const job = await tx.sql.get<{ work_item_id: string; kind: EbJobExecution["kind"]; active_run_ref: string | null; status: string; input_body: string }>("SELECT work_item_id,kind,active_run_ref,status,input_body FROM eb_jobs WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);
   const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);

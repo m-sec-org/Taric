@@ -34,7 +34,7 @@ export async function plannerAuthorizationContext(tx: EbTransaction, principal: 
   return { ...context, authorization };
 }
 
-async function coverage(tx: EbTransaction, engagementId: string, context: PolicyContext, readSeq: number) {
+export async function plannerCoverage(tx: EbTransaction, engagementId: string, context: PolicyContext, readSeq: number) {
   const store = transactionStore(tx);
   const projection = await tx.sql.get<{ manifest_ref: string }>("SELECT manifest_ref FROM eb_coverage_projections WHERE engagement_id=? AND scope_revision=? AND plan_revision=?", engagementId, context.scope.scopeRevision, context.plan.planRevision);
   const manifest = projection ? await store.get(projection.manifest_ref) : undefined;
@@ -117,7 +117,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
     add("asset", assetId, { assetId, kind: asset.kind as "url", canonicalTarget: String(asset.canonicalTarget), tags: record.tags as string[], version: Number(record.version) });
   }
   for (const item of await queryTestItems(tx, principal.engagementId, plan.planRevision)) add("test_item", item.testItemId, { ...item, version: context.plan.testItemVersions[item.testItemId]! });
-  const observed = await coverage(tx, principal.engagementId, context, readSeq);
+  const observed = await plannerCoverage(tx, principal.engagementId, context, readSeq);
   const gaps = evaluateCoverageGate(observed.cells).gaps;
   for (const cell of observed.cells) add("coverage", cell.id, { cellId: cell.id, assetId: cell.resource_ref, testItemId: String(cell.operation), version: Number(cell.version), status: cell.status, gaps: gaps.filter(gap => gap.cell_ids.includes(cell.id)).map(gap => gap.kind).sort() });
   // 当前工作与全项目未解决物理事实合并；旧范围和旧计划不等于已解决。

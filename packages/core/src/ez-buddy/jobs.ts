@@ -12,7 +12,7 @@ import type { EbTransaction } from "./transaction.js";
 import { createEbTransaction, transactionStore } from "./transaction.js";
 import { historicalExecution, insertEffect, requireReclaimCleanup } from "./effects.js";
 import { digest } from "./digest.js";
-import { PROCESSING_ROLES, requireControl, requireProcessingSource, validateJobProcessingBinding, validateProcessingBinding, priorRequest, rememberRequest } from "./processing-authorization.js";
+import { PROCESSING_ROLES, requireNewExecution, requireControl, requireProcessingSource, validateJobProcessingBinding, validateProcessingBinding, priorRequest, rememberRequest } from "./processing-authorization.js";
 import type { JobRow } from "./processing-authorization.js";
 
 export const inputDigest = (value: JsonObject): string => digest(value);
@@ -93,7 +93,7 @@ export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: 
 export async function createAssignment(tx: EbTransaction, principal: EbPrincipal, request: EbAssignmentCreateRequest): Promise<JsonObject> {
   const prior = await priorRequest(tx, principal, "eb.assignment.create", request);
   if (prior) return prior;
-  const control = await requireControl(tx.sql, principal.engagementId, principal.id, true);
+  const control = await requireNewExecution(tx.sql, principal.engagementId, principal.id, true);
   if (control.revision !== request.expectedRevision) throw new DomainError("stale_version", "分派控制面修订已过期");
   const revision = await validateAssignment(tx.sql, principal.engagementId, request.scopeRevision, request.taskManifest, request.deadlineAt);
   const input: JsonObject = { taskManifest: request.taskManifest, scopeRevision: request.scopeRevision, deadlineAt: request.deadlineAt };
@@ -117,7 +117,7 @@ export async function validateSolverJob(sql: AuthoritySqlDriver, job: JobRow): P
 }
 export async function claimJobWorkRun(tx: EbTransaction, principal: EbPrincipal, job: JobRow): Promise<{ runId: string; fence: EbJobExecution["fence"] }> {
   if (job.engagement_id !== principal.engagementId) throw new DomainError("authorization_error", "任务不属于当前项目");
-  const control = await requireControl(tx.sql, principal.engagementId, principal.id);
+  const control = await requireNewExecution(tx.sql, principal.engagementId, principal.id);
   if (job.status === "completed") throw new DomainError("conflict", "已完成任务不能重新领取");
   if (job.next_attempt_at && job.next_attempt_at > await tx.sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   const assignment = job.kind === "solver" ? await validateSolverJob(tx.sql, job) : undefined;
@@ -194,7 +194,7 @@ export async function queryJob(tx: EbTransaction, principal: EbPrincipal, jobId:
 export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: string, hostId: string, runId: string, store: AuthorityStore): Promise<{ job: JobRow; managerEpoch: number; recoveryIncarnation: string; supervisorIncarnation: string } | undefined> {
   const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", workItemId);
   if (!job) return undefined;
-  const control = await requireControl(sql, job.engagement_id, hostId);
+  const control = await requireNewExecution(sql, job.engagement_id, hostId);
   if (job.status === "completed" || inputDigest(JSON.parse(job.input_body)) !== job.input_digest) throw new DomainError("stale_version", "任务已完成或冻结输入不符");
   if (job.next_attempt_at && job.next_attempt_at > await sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") {
@@ -203,6 +203,8 @@ export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: strin
     await validateJobProcessingBinding(await createEbTransaction(sql, principal, "eb.job.claim", store), principal, job);
   }
   if (job.active_run_ref) {
+    const workbench = await sql.get("SELECT id FROM records WHERE id=? AND json_type(body,'$.eb_workbench')='object'", job.engagement_id);
+    if (workbench && await sql.get("SELECT effect_id FROM eb_runtime_effects WHERE run_id=? AND kind='stop'", job.active_run_ref)) throw new DomainError("stale_version", "已停止的原执行不能恢复或重新领取");
     const active = await sql.get<{ status: string; lease_expires_at: string }>("SELECT status,lease_expires_at FROM work_runs WHERE run_id=?", job.active_run_ref);
     if (active && !["completed", "failed", "cancelled", "lost"].includes(active.status) && active.lease_expires_at <= await sql.now()) await requireReclaimCleanup(sql, job.active_run_ref);
     if (active && (!["failed", "cancelled"].includes(active.status) && job.active_run_ref !== runId || active.status === "completed" || active.status === "lost")) throw new DomainError("conflict", "当前任务只能接管未终结的原执行");
@@ -212,9 +214,10 @@ export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: strin
   return { job, managerEpoch: control.manager_epoch, recoveryIncarnation: control.recovery_incarnation, supervisorIncarnation: control.supervisor_incarnation };
 }
 export async function finishJobClaim(sql: AuthoritySqlDriver, job: JobRow, runId: string): Promise<void> {
+  await requireNewExecution(sql, job.engagement_id);
   await bindJobRun(sql, job.job_id, runId);
   const assignment = job.kind === "solver" ? await validateSolverJob(sql, job) : undefined;
-  const control = await requireControl(sql, job.engagement_id, undefined, job.kind === "solver");
+  const control = await requireNewExecution(sql, job.engagement_id, undefined, job.kind === "solver");
   // 启动门关闭时的行政处理保留既有无物理 Worker 路径；门打开时所有真实执行 Job 都有 launch effect。
   if (control.launch_gate !== "open") return;
   const run = await sql.get<{ generation: number; owner_host: string; body: string }>("SELECT * FROM work_runs WHERE run_id=?", runId);

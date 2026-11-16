@@ -56,7 +56,7 @@ export async function putAssets(tx: EbTransaction, actor: EbPrincipal, input: { 
     const saved = old ? await store.commit({ ...old, ...data }, "L2", undefined, { operation: "eb.asset.put", principal: actor.id }, true, Number(old.version)) : await store.createRecord(data, "L2");
     ids.push(saved.id);
   }
-  metadata.currentScopeRevision = null; metadata.currentPlanRevision = null; metadata.status = "draft";
+  metadata.currentScopeRevision = null; metadata.currentPlanRevision = null; if (metadata.status !== "paused") metadata.status = "draft";
   return { assets: (await queryAssets(tx, actor.engagementId)).filter(a => ids.includes(a.assetId)) };
  });
 }

@@ -2,11 +2,14 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:0162e88b76ac3f588b724834cffefee8cf1d5839a52376e677c9fdf6ba434078",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/11",
+      "implementation_digest": "sha256:8d75b5367a90326c17dbdc8e4f286b1be2d9d2da35eb3f5fb7bc2bf648b672dc",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/12",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
+        "eb.engagement.pause",
+        "eb.engagement.resume",
+        "eb.engagement.resume-query",
         "eb.engagement.archive-query",
         "eb.engagement.archive",
         "eb.asset.put",
@@ -74,10 +77,15 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/11",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/11",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/11",
+      "version": "ez-buddy-workbench/12",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/12",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/12",
       "contracts": [
+        "ebEngagementPauseRequest",
+        "ebEngagementResumeBusinessRequest",
+        "ebEngagementResumeRequest",
+        "ebEngagementControlReceipt",
+        "ebEngagementResumeQueryResult",
         "plannerDecisionContent",
         "plannerModelEvidence",
         "plannerCommitRequest",
@@ -170,6 +178,9 @@
         "ebEngagementQueryResult"
       ],
       "operations": [
+        "eb.engagement.pause",
+        "eb.engagement.resume",
+        "eb.engagement.resume-query",
         "eb.engagement.archive-query",
         "eb.engagement.archive",
         "eb.asset.put",
@@ -198,6 +209,7 @@
       ],
       "evidence": [
         "packages/driver-bun-sqlite/test/ez-buddy-workbench-contracts.test.ts",
+        "packages/driver-bun-sqlite/test/ez-buddy-engagement-control.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-planner-decision.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-engagement-bootstrap.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-engagement-coverage.test.ts",
@@ -214,7 +226,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/11",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/12",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -253,6 +265,73 @@
     }
   ],
   "operations": [
+    {
+      "operation": "eb.engagement.pause",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebEngagementPauseRequest",
+      "response_schema": "ebEngagementControlReceipt",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.engagement.resume",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebEngagementResumeRequest",
+      "response_schema": "ebEngagementControlReceipt",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_receipt",
+        "engagement_not_quiescent",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.engagement.resume-query",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebEngagementResumeBusinessRequest",
+      "response_schema": "ebEngagementResumeQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
     {
       "operation": "eb.engagement.archive-query",
       "roles": [

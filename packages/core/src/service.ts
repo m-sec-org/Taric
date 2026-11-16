@@ -3,6 +3,7 @@ import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
 import { beginToolAction, unknownToolAction, queryToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
+import { controlEngagement, queryResumeReceipt } from "./ez-buddy/engagement-control.js";
 import { archiveEngagement, queryArchiveReceipt } from "./ez-buddy/engagement-archive.js";
 import { putAssets, queryAssets, putTestItems, queryTestItems, commitScope, queryScope, commitPlan, queryPlan, queryScopeProjection } from "./ez-buddy/engagement-scope.js";
 import { projectCoverage, queryCoverage } from "./ez-buddy/engagement-coverage.js";
@@ -1861,7 +1862,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             const access = authorize(principal, operation, requestedEngagement);
             if (!access.ok)
                 return access;
-            if (requestedEngagement && operationContract(operation)?.mutates_authority && operation !== "eb.engagement.archive" && operation !== "eb.provider.settle" && operation !== "eb.provider.unknown") {
+            if (requestedEngagement && operationContract(operation)?.mutates_authority && !["eb.engagement.archive", "eb.engagement.pause", "eb.engagement.resume", "eb.provider.settle", "eb.provider.unknown"].includes(operation)) {
                 const engagement = await store.get(requestedEngagement);
                 if (engagement?.status === "archived") return error("conflict", "归档项目只读，旧会话不能继续写入");
             }
@@ -1951,6 +1952,8 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     }
                     return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async (tx) => {
                         await checkLifecycleSession(tx);
+                        if (operation === "eb.engagement.resume-query") return queryResumeReceipt(tx.sql, actor, request as unknown as Parameters<typeof queryResumeReceipt>[2]);
+                        if (operation === "eb.engagement.pause" || operation === "eb.engagement.resume") return controlEngagement(tx, actor, request as unknown as Parameters<typeof controlEngagement>[2], ezBuddy);
                         if (operation === "eb.engagement.archive") return archiveEngagement(tx, actor, request as unknown as Parameters<typeof archiveEngagement>[2], ezBuddy);
                         if (operation === "eb.asset.put") return putAssets(tx, actor, request as unknown as Parameters<typeof putAssets>[2]);
                         if (operation === "eb.asset.query") return { assets: await queryAssets(tx, actor.engagementId) };

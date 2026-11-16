@@ -49,7 +49,7 @@ export async function projectCoverage(tx: EbTransaction, actor: EbPrincipal, inp
   const manifest = await store.commitCoverageManifest({ engagement_id: actor.engagementId, scope_revision_ref: scope.scopeRevision, policy_digest: scope.digest, expected_cells: dimensions, principal: actor.id });
   for (const dimension of dimensions) await createCoverageCell(store, { engagement_id: actor.engagementId, ...dimension, scope_revision_ref: scope.scopeRevision, policy_digest: scope.digest, status: "not_tested", limitations: [] });
   await tx.sql.run("INSERT INTO eb_coverage_projections(plan_revision,engagement_id,scope_revision,manifest_ref) VALUES(?,?,?,?)", input.planRevision, actor.engagementId, scope.scopeRevision, manifest.id);
-  metadata.status = "ready";
+  if (metadata.status !== "paused") metadata.status = "ready";
   return queryCoverage(tx, actor.engagementId, scope.scopeRevision, input.planRevision);
  });
 }

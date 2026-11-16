@@ -11,7 +11,7 @@ export type JsonObject = { [key: string]: JsonValue };
 export type EbSystemJobKind = "manager.recover" | "planner.tick" | "observer.inspect" | "reviewer.shard" | "report.writer" | "report.qa";
 export type EbCanonicalJobKind = "solver" | "planner" | "board" | "review" | "writer" | "qa";
 export type EbSystemJobInput = EbJobInput & { kind: EbSystemJobKind; roleBinding: "host_proxy" | "reviewer_execution" };
-export type EbScopedApplicationOperation = "eb.engagement.activate" | "eb.engagement.archive" | "eb.asset.put" | "eb.test-item.put" | "eb.scope.commit" | "eb.plan.commit" | "eb.coverage.project" | "eb.processing.authorize" | "eb.assignment.create" | "eb.job.enqueue" | "eb.job.claim" | "eb.job.commit" | "eb.planner.commit" | "eb.observer.commit" | "eb.writer.commit" | "eb.qa.commit";
+export type EbScopedApplicationOperation = "eb.engagement.pause" | "eb.engagement.resume" | "eb.engagement.activate" | "eb.engagement.archive" | "eb.asset.put" | "eb.test-item.put" | "eb.scope.commit" | "eb.plan.commit" | "eb.coverage.project" | "eb.processing.authorize" | "eb.assignment.create" | "eb.job.enqueue" | "eb.job.claim" | "eb.job.commit" | "eb.planner.commit" | "eb.observer.commit" | "eb.writer.commit" | "eb.qa.commit";
 export type EbApplicationCommand = { operation: "eb.engagement.create"; requestId: string; expectedRevision: number; engagementId?: never; body: JsonObject } | { operation: EbScopedApplicationOperation; requestId: string; expectedRevision: number; engagementId: string; body: JsonObject };
 export type EbFinalizationPhase = "open" | "sealing_requested" | "execution_sealed" | "source_set_frozen" | "aggregating" | "draft_ready" | "qa_running" | "ready_to_publish" | "published" | "reopened" | "blocked" | "manual_review";
 export type EbProductAssignmentState = "queued" | "running" | "submitted" | "reviewing" | "awaiting_decision" | "continuing" | "verified" | "blocked" | "manual_review" | "deadline_exceeded" | "handed_off" | "cancelled";
@@ -1502,6 +1502,11 @@ export type ApiResponse<T = unknown> = ApiSuccess<T> | ApiErrorEnvelope;
 
 /** 合同名 -> 记录类型。Core/CLI/MCP/Pi 都从这一份映射取类型。 */
 export interface ContractTypeMap {
+  ebEngagementPauseRequest: import("./ez-buddy/engagement.js").EngagementPauseRequest;
+  ebEngagementResumeBusinessRequest: import("./ez-buddy/engagement.js").EngagementResumeBusinessRequest;
+  ebEngagementResumeRequest: import("./ez-buddy/engagement.js").EngagementResumeRequest;
+  ebEngagementControlReceipt: import("./ez-buddy/engagement.js").EngagementControlReceipt;
+  ebEngagementResumeQueryResult: { receipt: import("./ez-buddy/engagement.js").EngagementControlReceipt | null };
   plannerSnapshotPolicy: PlannerSnapshotPolicy;
   plannerBudgetAmounts: import("./ez-buddy/planner.js").PlannerBudgetAmounts;
   plannerBudgetLimits: import("./ez-buddy/planner.js").PlannerBudgetLimits;

@@ -28,3 +28,22 @@ export type ArchiveReceipt = { receiptId: string; supervisorIncarnation: string;
 export type ArchiveEngagementInput = { engagementId: string; requestId: string; expectedRevision: number; managerEpoch: number; reason: string; archiveReceipt: ArchiveReceipt };
 
 export type ArchiveBusinessInput = Omit<ArchiveEngagementInput, "archiveReceipt">;
+
+export type EngagementPauseRequest = {
+  version: "eb.engagement.pause/1";
+  engagementId: string; requestId: string;
+  expectedRevision: number; expectedControlRevision: number;
+  managerEpoch: number; recoveryIncarnation: string; ownerHost: string; reason: string;
+};
+export type EngagementResumeBusinessRequest = Omit<EngagementPauseRequest, "version"> & {
+  version: "eb.engagement.resume/1"; processingAuthorizationRef: string; policyDigest: string;
+};
+export type EngagementResumeRequest = EngagementResumeBusinessRequest & {
+  reconciliationReceipt: import("../types.js").EbReconciliationReceipt;
+};
+export type EngagementControlReceipt = {
+  version: "eb.engagement.pause/1" | "eb.engagement.resume/1";
+  engagementId: string; requestId: string; status: "paused" | "running";
+  revision: number; controlRevision: number; managerEpoch: number;
+  recoveryIncarnation: string; executionGeneration: number; ownerHost: string;
+};
