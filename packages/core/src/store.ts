@@ -3179,7 +3179,7 @@ export class AuthorityStore {
             const body: Record<string, unknown> = { run_id: runId, work_item_id: input.work_item_id, engagement_id: input.engagement_id, status: "claimed", owner, generation, lease_expires_at: expiry, heartbeat_at: now.toISOString(), read_seq: Number(((await this.sql.get("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events")) as any).seq), work_item_version: Number(workItemRow.version), target_version: Number(item.target_version ?? workItemRow.version) };
             if (taskSessionRef)
                 body.task_session_ref = taskSessionRef;
-            const ebClaim = await prepareJobClaim(this.sql, input.work_item_id, input.host_id, runId);
+            const ebClaim = await prepareJobClaim(this.sql, input.work_item_id, input.host_id, runId, this);
             if (ebClaim) { body.eb_manager_epoch = ebClaim.managerEpoch; body.eb_recovery_incarnation = ebClaim.recoveryIncarnation; }
             let scopeRevisionRef: string | undefined;
             let scopePolicyDigest: string | undefined;

@@ -3,12 +3,13 @@ import { bindProviderJob } from "./provider-budget.js";
 import { credentialMetadata } from "./credentials.js";
 import type { EbPrincipal, EbFence, EbJobExecution, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbTaskManifest, JsonObject, JsonValue } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
+import type { AuthorityStore } from "../store.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { coverageDimensions } from "../coverage.js";
 import type { CoverageCell } from "../coverage.js";
 import { uuidv7 } from "../identity.js";
 import type { EbTransaction } from "./transaction.js";
-import { transactionStore } from "./transaction.js";
+import { createEbTransaction, transactionStore } from "./transaction.js";
 import { historicalExecution, insertEffect, requireReclaimCleanup } from "./effects.js";
 import { digest } from "./digest.js";
 import { PROCESSING_ROLES, requireControl, requireProcessingSource, validateJobProcessingBinding, validateProcessingBinding, priorRequest, rememberRequest } from "./processing-authorization.js";
@@ -190,12 +191,17 @@ export async function queryJob(tx: EbTransaction, principal: EbPrincipal, jobId:
   return { jobId, workItemId: job.work_item_id, status: job.status, ...(providerBinding ? { providerBinding } : {}), ...(fence ? { fence } : {}), ...(result ? { resultRef: job.result_ref!, resultDigest: result.result_digest, result: JSON.parse(result.result_body) as JsonValue } : {}) };
 }
 /** 所有领取入口都经过此处，包括既有 work.claim/reclaim。 */
-export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: string, hostId: string, runId: string): Promise<{ job: JobRow; managerEpoch: number; recoveryIncarnation: string; supervisorIncarnation: string } | undefined> {
+export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: string, hostId: string, runId: string, store: AuthorityStore): Promise<{ job: JobRow; managerEpoch: number; recoveryIncarnation: string; supervisorIncarnation: string } | undefined> {
   const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", workItemId);
   if (!job) return undefined;
   const control = await requireControl(sql, job.engagement_id, hostId);
   if (job.status === "completed" || inputDigest(JSON.parse(job.input_body)) !== job.input_digest) throw new DomainError("stale_version", "任务已完成或冻结输入不符");
   if (job.next_attempt_at && job.next_attempt_at > await sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
+  if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") {
+    if (job.active_run_ref) throw new DomainError("stale_version", "正式规划任务不能重新领取旧执行");
+    const principal: EbPrincipal = { role: "host", id: hostId, engagementId: job.engagement_id };
+    await validateJobProcessingBinding(await createEbTransaction(sql, principal, "eb.job.claim", store), principal, job);
+  }
   if (job.active_run_ref) {
     const active = await sql.get<{ status: string; lease_expires_at: string }>("SELECT status,lease_expires_at FROM work_runs WHERE run_id=?", job.active_run_ref);
     if (active && !["completed", "failed", "cancelled", "lost"].includes(active.status) && active.lease_expires_at <= await sql.now()) await requireReclaimCleanup(sql, job.active_run_ref);

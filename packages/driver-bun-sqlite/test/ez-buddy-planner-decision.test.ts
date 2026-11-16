@@ -16,13 +16,18 @@ test("原正式规划任务可严格查询尚未提交的决定", async () => {
   });
 });
 
-async function prepareDecision(f, kind = "dispatch") {
+async function prepareQueuedDecision(f) {
   const system = "你是只读规划器，只返回一次受限 JSON 决定。";
   const p = await preparePlannerWorkbench(f, 1, 1, { promptDigest: digest(system) });
   p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
   const auth = await p.call("eb.processing.authorize", p.authorizationInput);
   const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
   const queued = await f.dispatch("eb.planner.tick", p.host, { version: "eb.planner.tick/1", engagementId: p.engagementId, requestId: uuidv7(), managerEpoch: control.managerEpoch, recoveryIncarnation: control.recoveryIncarnation, executionGeneration: control.executionGeneration, processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest });
+  return { p, queued, system };
+}
+
+async function prepareDecision(f, kind = "dispatch") {
+  const { p, queued, system } = await prepareQueuedDecision(f);
   const first = await f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "read", snapshotId: queued.snapshotId, snapshotDigest: queued.snapshotDigest, limit: 2 });
   const frozen = await collectPlannerPages(f, p, first);
   const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: queued.jobId });
@@ -59,6 +64,32 @@ for (const kind of ["dispatch", "hold"]) test(`完整结算归档的${kind === "
     expect(await f.dispatch("eb.planner.commit", p.host, request)).toEqual(receipt);
     expect(await f.dispatch("eb.planner.query", p.host, { version: "eb.planner.query/1", engagementId: p.engagementId, jobId: request.execution.jobId })).toMatchObject({ state: "committed", receipt });
     await expect(f.dispatch("eb.planner.commit", p.host, { ...request, decision: { ...request.decision, reason: "更换模型内容" } })).rejects.toMatchObject({ code: "idempotency_conflict" });
+  });
+});
+
+for (const [名称, 修改] of [["关门", "UPDATE eb_engagement_control SET launch_gate='closed'"], ["计划失效", "UPDATE eb_test_plans SET body=json_set(body,'$.autoDispatch',json('false'))"]]) test(`通用领取在${名称}时拒绝正式规划任务且无执行残留`, async () => {
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f);
+    await f.driver.exec(修改);
+    await expect(f.dispatch("work.claim", p.host, { engagement_id: p.engagementId, work_item_id: queued.workItemId, host_id: p.host.id, agent_id: "合成规划代理", ttl_ms: 60000 })).rejects.toBeDefined();
+    for (const 表 of ["work_runs", "attempts", "eb_runtime_effects"]) expect(await f.driver.get(`SELECT COUNT(*) AS count FROM ${表}`)).toEqual({ count: 0 });
+  });
+});
+
+test("通用首次领取合法规划任务且历史执行不能从claim或reclaim再领取", async () => {
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f);
+    const claim = { engagement_id: p.engagementId, work_item_id: queued.workItemId, host_id: p.host.id, agent_id: "合成规划代理", ttl_ms: 60000 };
+    const run = await f.dispatch("work.claim", p.host, claim);
+    expect(run.status).toBe("claimed");
+    for (const 表 of ["work_runs", "attempts", "eb_runtime_effects"]) expect(await f.driver.get(`SELECT COUNT(*) AS count FROM ${表}`)).toEqual({ count: 1 });
+    await f.dispatch("work.transition", p.host, { engagement_id: p.engagementId, work_run_id: run.run_id, generation: run.generation, status: "failed" });
+    f.setClock(run.lease_expires_at);
+    const before = await f.driver.get("SELECT active_run_ref FROM eb_jobs WHERE job_id=?", queued.jobId);
+    await expect(f.dispatch("work.claim", p.host, claim)).rejects.toBeDefined();
+    await expect(f.dispatch("work.reclaim", p.host, { engagement_id: p.engagementId, work_run_id: run.run_id, agent_id: "合成规划代理", ttl_ms: 60000 })).rejects.toBeDefined();
+    for (const 表 of ["work_runs", "attempts", "eb_runtime_effects"]) expect(await f.driver.get(`SELECT COUNT(*) AS count FROM ${表}`)).toEqual({ count: 1 });
+    expect(await f.driver.get("SELECT active_run_ref FROM eb_jobs WHERE job_id=?", queued.jobId)).toEqual(before);
   });
 });
 
