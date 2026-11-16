@@ -1,3 +1,4 @@
+import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
@@ -1990,6 +1991,9 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.history.barrier") return historyBarrier(tx, actor, request as unknown as EbHistoryBarrierRequest) as unknown as JsonObject;
                         if (operation === "eb.context.install") return installContext(tx, actor, request as unknown as EbContextInstallRequest) as unknown as JsonObject;
                         if (operation === "eb.context.query") return queryContext(tx, actor, request as unknown as EbContextQueryRequest) as unknown as JsonObject;
+                        if (operation === "eb.planner.commit") return commitPlannerDecision(tx, actor, request as unknown as import("@taric/schemas").PlannerCommitRequest);
+                        if (operation === "eb.planner.query") return queryPlannerDecision(tx, actor, request as unknown as import("@taric/schemas").PlannerQueryRequest);
+                        if (operation === "eb.planner.progress") return recordPlannerProgress(tx, actor, request as unknown as import("@taric/schemas").PlannerProgressRequest);
                         if (operation === "eb.planner.tick") return plannerTick(tx, actor, request as unknown as import("@taric/schemas").EbPlannerTickRequest, ezBuddy!);
                         if (operation === "eb.planner.snapshot") return plannerSnapshot(tx, actor, request as unknown as import("@taric/schemas").EbPlannerSnapshotRequest, ezBuddy!);
                         if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);

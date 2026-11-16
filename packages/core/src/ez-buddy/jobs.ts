@@ -121,6 +121,7 @@ export async function claimJobWorkRun(tx: EbTransaction, principal: EbPrincipal,
   if (job.next_attempt_at && job.next_attempt_at > await tx.sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   const assignment = job.kind === "solver" ? await validateSolverJob(tx.sql, job) : undefined;
   if (!assignment) await validateJobProcessingBinding(tx, principal, job);
+  if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1" && job.active_run_ref) throw new DomainError("stale_version", "正式规划任务不能重新领取旧执行");
   const active = job.active_run_ref ? await transactionStore(tx).getWorkRun(job.active_run_ref) : undefined;
   if (active?.status === "completed") throw new DomainError("conflict", "执行已完成，任务必须对账");
   const takeover = active && !["failed", "cancelled", "completed", "lost"].includes(String(active.status));
@@ -158,6 +159,7 @@ export async function commitRecoveredJobResult(tx: EbTransaction, principal: EbP
   const { run, runBody, attemptBody } = await historicalExecution(tx.sql, principal.engagementId, fence);
   const job = await tx.sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=? AND engagement_id=?", fence.workItemId, principal.engagementId);
   if (!job || job.active_run_ref !== fence.runId || run.generation !== fence.generation || runBody.attempt_ref !== fence.attemptId || job.status === "completed" || ["completed", "failed", "cancelled", "lost"].includes(run.status)) throw new DomainError("stale_version", "恢复报告不能替换当前任务或已终结执行");
+  if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") throw new DomainError("authorization_error", "正式规划任务不能使用恢复结果旁路");
   const execution = { jobId: job.job_id, workItemId: job.work_item_id, fence, input: JSON.parse(job.input_body) };
   const resultRef = uuidv7(), resultDigest = inputDigest(result), now = await tx.sql.now();
   await tx.sql.run("INSERT INTO eb_job_results(result_ref,job_id,execution_body,result_body,result_digest,submitted_by) VALUES(?,?,?,?,?,?)", resultRef, job.job_id, JSON.stringify(execution), JSON.stringify(result), resultDigest, principal.id);
@@ -170,6 +172,8 @@ export async function commitRecoveredJobResult(tx: EbTransaction, principal: EbP
   return { jobId: job.job_id, resultRef, resultDigest, result };
 }
 export async function commitJob(tx: EbTransaction, principal: EbPrincipal, request: EbJobCommitRequest): Promise<JsonObject> {
+  const job = await readCurrentJob(tx.sql, request.execution.jobId);
+  if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") throw new DomainError("authorization_error", "正式规划结果只能由原子决定提交");
   const prior = await priorRequest(tx, principal, "eb.job.commit", request);
   if (prior) return prior;
   return rememberRequest(tx, principal, "eb.job.commit", request, await commitJobResult(tx, principal, request.execution, request.result));

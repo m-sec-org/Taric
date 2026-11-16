@@ -1,5 +1,7 @@
 /** Public Taric Core entry point. */
 export const TARIC_SCHEMA_VERSION = "1.0.0" as const;
+export { providerRequestDigest } from "./ez-buddy/digest.js";
+export { plannerContentFromAssistant } from "./ez-buddy/planner-decision.js";
 
 export { compileSchema, schemaValidator, validateContract, validationErrors, normalizeContractValidationDetails, normalizeDiagnosticDetails, normalizeValidationErrors, compatibilityDiagnosticDetails, DIAGNOSTIC_LIMITS, ContractValidationError, type DiagnosticDetails, type ContractDiagnosticDetails, type CompatibilityDiagnosticDetails, type DiagnosticViolation, type DiagnosticParameter } from "./validation.js";
 export { uuidv7, DisplayIdAllocator, type SchemaMetadata } from "./identity.js";

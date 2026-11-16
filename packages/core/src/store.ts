@@ -1,3 +1,4 @@
+import { validatePlannerJob } from "./ez-buddy/planner-decision.js";
 import { assertWorkbenchActive } from "./ez-buddy/engagement.js";
 import { operationContract } from "@taric/schemas";
 import { processingRunBinding } from "./ez-buddy/processing-authorization.js";
@@ -390,13 +391,13 @@ function sanitizeSnapshotRecord(value: unknown, sensitive: RegExp): unknown {
         if (typeof record.content_ref !== "string")
             return undefined;
         const allowed = new Set(["content_ref", "artifact_id", "version", "storage_mode", "content_status", "integrity_status", "payload_kind", "media_type", "byte_length", "chunk_count", "content_hash", "manifest_hash", "captured_at", "stored_at", "provenance_ref", "derived_from", "child_refs"]);
-        return Object.fromEntries(Object.entries(record).filter(([key]) => allowed.has(key)).map(([key, item]) => [key, sanitizeSnapshotRecord(item, sensitive)]));
+        return Object.fromEntries(Object.entries(record).filter(([key]) => allowed.has(key)).map(([key, item]) => [key, sanitizeSnapshotRecord(item, sensitive)]).filter(([, item]) => item !== undefined));
     }
     if (typeof record.content_ref === "string") {
         const allowed = new Set(["content_ref", "artifact_id", "version", "storage_mode", "content_status", "integrity_status", "payload_kind", "media_type", "byte_length", "chunk_count", "content_hash", "manifest_hash", "captured_at", "stored_at", "provenance_ref", "derived_from", "child_refs"]);
-        return Object.fromEntries(Object.entries(record).filter(([key]) => allowed.has(key)).map(([key, item]) => [key, sanitizeSnapshotRecord(item, sensitive)]));
+        return Object.fromEntries(Object.entries(record).filter(([key]) => allowed.has(key)).map(([key, item]) => [key, sanitizeSnapshotRecord(item, sensitive)]).filter(([, item]) => item !== undefined));
     }
-    return Object.fromEntries(Object.entries(record).filter(([key]) => !sensitive.test(key)).map(([key, item]) => [key, sanitizeSnapshotRecord(item, sensitive)]));
+    return Object.fromEntries(Object.entries(record).filter(([key]) => !sensitive.test(key)).map(([key, item]) => [key, sanitizeSnapshotRecord(item, sensitive)]).filter(([, item]) => item !== undefined));
 }
 function sanitizeExecutionMetadata(value: unknown): unknown {
     const forbidden = /(?:token|secret|credential|password|cookie|authorization|bearer|body|packet|hidden_reasoning|chain_of_thought|private_key)/i;
@@ -3035,6 +3036,7 @@ export class AuthorityStore {
         const tx = await createEbTransaction(this.sql, principal, "eb.job.claim", this);
         await tx.assertFence(principal, { workItemId: job.work_item_id, runId: String(body.run_id), attemptId: String(body.attempt_ref), generation: Number(body.generation), owner: hostId, managerEpoch: Number(body.eb_manager_epoch) }, job.input_digest);
         if (cleanup) return false;
+        if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") await validatePlannerJob(tx, principal, job);
         const processing = await processingRunBinding(this.sql, body, hostId);
         if (!processing) await validateSolverJob(this.sql, job);
         return processing;

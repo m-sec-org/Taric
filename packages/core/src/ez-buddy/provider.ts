@@ -14,10 +14,10 @@ import { validateExecution } from "./jobs.js";
 import { assertCurrentProductPlan } from "./engagement.js";
 
 type ProviderRow = { engagement_id: string; provider_attempt_id: string; request_id: string; job_id: string; run_id: string; attempt_id: string; generation: number; manager_epoch: number; host_id: string; request_digest: string; plan_revision: string; approval_ref: string; model_digest: string; rate_version: string; currency: string; deadline_at: string; reserved_tokens: number; reserved_bytes: number; reserved_cost_micros: number; actual_tokens: number | null; actual_bytes: number | null; actual_cost_micros: number | null; evidence_ref: string | null; outcome: string | null; status: "begun" | "unknown" | "completed" | "error"; revision: number; begin_seq: number; body: string };
-type Snapshot = { authorizationRef: string; request: EbProviderBeginRequest; rates: Record<string, number>; fence: import("@taric/schemas").EbFence; usage?: EbProviderSettleRequest["usage"] };
+type Snapshot = { authorizationRef: string; request: EbProviderBeginRequest; rates: Record<string, number>; fence: import("@taric/schemas").EbFence; usage?: EbProviderSettleRequest["usage"]; terminalDigest?: string };
 function output(row: ProviderRow): JsonObject {
   const snapshot = JSON.parse(row.body) as Snapshot;
-  return { engagementId: row.engagement_id, fence: snapshot.fence, processingAuthorizationRef: snapshot.authorizationRef, planRevision: row.plan_revision, approvalRef: row.approval_ref, requestDigest: row.request_digest, modelDigest: row.model_digest, rateVersion: row.rate_version, currency: row.currency, providerAttemptId: row.provider_attempt_id, requestId: row.request_id, jobId: row.job_id, status: row.status, revision: row.revision, reserved: { tokens: row.reserved_tokens, bytes: row.reserved_bytes, costMicros: row.reserved_cost_micros }, actual: row.actual_tokens === null ? null : { tokens: row.actual_tokens, bytes: row.actual_bytes, costMicros: row.actual_cost_micros }, usage: (JSON.parse(row.body) as Snapshot).usage as unknown as JsonObject ?? null, outcome: row.outcome, beginSeq: row.begin_seq, deadlineAt: row.deadline_at };
+  return { engagementId: row.engagement_id, fence: snapshot.fence, processingAuthorizationRef: snapshot.authorizationRef, planRevision: row.plan_revision, approvalRef: row.approval_ref, requestDigest: row.request_digest, modelDigest: row.model_digest, rateVersion: row.rate_version, currency: row.currency, providerAttemptId: row.provider_attempt_id, requestId: row.request_id, jobId: row.job_id, status: row.status, revision: row.revision, reserved: { tokens: row.reserved_tokens, bytes: row.reserved_bytes, costMicros: row.reserved_cost_micros }, actual: row.actual_tokens === null ? null : { tokens: row.actual_tokens, bytes: row.actual_bytes, costMicros: row.actual_cost_micros }, usage: (JSON.parse(row.body) as Snapshot).usage as unknown as JsonObject ?? null, outcome: row.outcome, terminalDigest: snapshot.terminalDigest ?? null, beginSeq: row.begin_seq, deadlineAt: row.deadline_at };
 }
 async function read(tx: EbTransaction, principal: EbPrincipal, id: string): Promise<ProviderRow> {
   const row = await tx.sql.get<ProviderRow>("SELECT * FROM eb_provider_requests WHERE engagement_id=? AND provider_attempt_id=?", principal.engagementId, id);
@@ -43,6 +43,7 @@ export async function beginProvider(tx: EbTransaction, principal: EbPrincipal, i
   const job = await tx.sql.get<{ work_item_id: string; kind: EbJobExecution["kind"]; active_run_ref: string | null; status: string; input_body: string }>("SELECT work_item_id,kind,active_run_ref,status,input_body FROM eb_jobs WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);
   const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);
   if (!job || job.status !== "running" || job.active_run_ref !== input.runId || !binding) throw new DomainError("authorization_error", "Provider 请求没有当前 Job 和模型批准绑定");
+  if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1" && await tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND job_id=? LIMIT 1", principal.engagementId, input.jobId)) throw new DomainError("conflict", "正式规划任务只允许一次真实Provider尝试");
   const fence = { workItemId: job.work_item_id, runId: input.runId, attemptId: input.attemptId, generation: input.generation, owner: principal.id, managerEpoch: input.managerEpoch };
   await validateExecution(tx, principal, { jobId: input.jobId, workItemId: job.work_item_id, kind: job.kind, fence, input: JSON.parse(job.input_body) });
   const current = await tx.sql.get<{ plan_ref: string }>("SELECT json_extract(body,'$.eb_workbench.currentPlanRevision') AS plan_ref FROM records WHERE id=?", principal.engagementId);
@@ -103,7 +104,7 @@ export async function settleProvider(tx: EbTransaction, principal: EbPrincipal, 
   const source = await catalogSource(tx, principal, input.usage.evidenceRef);
   if (!verified || verified.requestHash !== digest(input) || !source || source.catalogDigest !== verified.source.catalogDigest) throw new DomainError("stale_version", "用量证据或结算请求在验证后变化");
   const { evidenceRef, ...usage } = input.usage;
-  const expected = { version: "eb.provider.usage/1", engagementId: principal.engagementId, providerAttemptId: row.provider_attempt_id, requestDigest: row.request_digest, modelDigest: row.model_digest, fence: snapshot.fence, outcome: input.outcome, usage };
+  const expected = { version: "eb.provider.usage/2", engagementId: principal.engagementId, providerAttemptId: row.provider_attempt_id, requestDigest: row.request_digest, modelDigest: row.model_digest, fence: snapshot.fence, outcome: input.outcome, terminalDigest: input.terminalDigest, usage };
   if (digest(verified.content!) !== digest(expected)) throw new DomainError("validation_error", "用量 Artifact 与请求、执行栅栏或终态不符");
   const tokenSum = BigInt(usage.inputTokens) + BigInt(usage.outputTokens) + BigInt(usage.cacheReadTokens) + BigInt(usage.cacheWriteTokens);
   const buckets = [[usage.inputTokens, snapshot.rates.inputMicrosPerMillion], [usage.outputTokens, snapshot.rates.outputMicrosPerMillion], [usage.cacheReadTokens, snapshot.rates.cacheReadMicrosPerMillion], [usage.cacheWriteTokens, snapshot.rates.cacheWriteMicrosPerMillion]];
@@ -111,7 +112,7 @@ export async function settleProvider(tx: EbTransaction, principal: EbPrincipal, 
   if (tokenSum !== BigInt(usage.tokens) || cost !== BigInt(usage.costMicros) || usage.rateVersion !== row.rate_version || usage.currency !== row.currency) throw new DomainError("validation_error", "用量分桶、币种或批准价格计算不符");
   const prior = await priorRequest(tx, principal, "eb.provider.settle", input as unknown as JsonObject);
   if (row.status === "completed" || row.status === "error") {
-    if (digest(snapshot.usage!) !== digest(input.usage) || row.outcome !== input.outcome) throw new DomainError("idempotency_conflict", "Provider 结算内容冲突");
+    if (digest(snapshot.usage!) !== digest(input.usage) || row.outcome !== input.outcome || snapshot.terminalDigest !== input.terminalDigest) throw new DomainError("idempotency_conflict", "Provider 结算内容冲突");
     return { created: false, ...output(row) };
   }
   if (prior || row.revision !== input.expectedRevision || verified.rowDigest !== digest(snapshot)) throw new DomainError("stale_version", "Provider 请求在结算期间发生变化");
@@ -124,7 +125,7 @@ export async function settleProvider(tx: EbTransaction, principal: EbPrincipal, 
     const changed = await tx.sql.run("UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens-?,reserved_bytes=reserved_bytes-?,reserved_cost_micros=reserved_cost_micros-?,consumed_tokens=consumed_tokens+?,consumed_bytes=consumed_bytes+?,consumed_cost_micros=consumed_cost_micros+?,overdrawn=CASE WHEN ? THEN 1 ELSE overdrawn END,revision=revision+1 WHERE account_id=? AND revision=?", row.reserved_tokens, row.reserved_bytes, row.reserved_cost_micros, usage.tokens, usage.bytes, usage.costMicros, over ? 1 : 0, account.account_id, account.revision);
     if (changed.changes !== 1) throw new DomainError("stale_version", "Provider 预算结算并发冲突");
   }
-  await tx.sql.run("UPDATE eb_provider_requests SET actual_tokens=?,actual_bytes=?,actual_cost_micros=?,outcome=?,status=?,evidence_ref=?,revision=revision+1,body=? WHERE engagement_id=? AND provider_attempt_id=? AND revision=?", usage.tokens, usage.bytes, usage.costMicros, input.outcome, input.outcome, evidenceRef, JSON.stringify({ ...snapshot, usage: input.usage }), principal.engagementId, row.provider_attempt_id, row.revision);
+  await tx.sql.run("UPDATE eb_provider_requests SET actual_tokens=?,actual_bytes=?,actual_cost_micros=?,outcome=?,status=?,evidence_ref=?,revision=revision+1,body=? WHERE engagement_id=? AND provider_attempt_id=? AND revision=?", usage.tokens, usage.bytes, usage.costMicros, input.outcome, input.outcome, evidenceRef, JSON.stringify({ ...snapshot, usage: input.usage, terminalDigest: input.terminalDigest }), principal.engagementId, row.provider_attempt_id, row.revision);
   return rememberRequest(tx, principal, "eb.provider.settle", input as unknown as JsonObject, { created: true, overdrawn, ...output(await read(tx, principal, row.provider_attempt_id)) });
 }
 export async function unknownProvider(tx: EbTransaction, principal: EbPrincipal, input: EbProviderUnknownRequest): Promise<JsonObject> {

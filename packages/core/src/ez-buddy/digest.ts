@@ -42,3 +42,7 @@ export function canonicalJson(value: JsonValue): string {
 export function digest(value: JsonValue): string {
   return `sha256:${createHash("sha256").update(canonicalJson(value)).digest("hex")}`;
 }
+
+export function providerRequestDigest(modelDigest: string, messages: JsonValue[], maxOutputTokens: number): string {
+  return digest({ modelDigest, transcript: messages, options: { reasoning: "high", maxTokens: maxOutputTokens } });
+}

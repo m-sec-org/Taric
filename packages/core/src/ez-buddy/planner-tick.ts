@@ -17,7 +17,7 @@ type Schedule = { engagement_id: string; owner_host: string; manager_epoch: numb
 type Semantic = { semantic_digest: string; snapshot_id: string; snapshot_digest: string; job_id: string };
 
 /** 运行时仅阻断真实风险事实；恢复盘点的健康活动执行不是全局停机条件。 */
-async function unresolvedExecution(tx: EbTransaction, engagementId: string, control: EbControlRow, now: string): Promise<boolean> {
+export async function unresolvedExecution(tx: EbTransaction, engagementId: string, control: EbControlRow, now: string): Promise<boolean> {
   const sql = tx.sql;
   if (await sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND status='unknown' LIMIT 1", engagementId)) return true;
   if (await sql.get("SELECT 1 FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='unknown' LIMIT 1", engagementId)) return true;

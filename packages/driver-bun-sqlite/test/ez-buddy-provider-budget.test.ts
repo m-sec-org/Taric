@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { createPrincipal, describeOperationAccess, uuidv7 } from "../../core/dist/index.js";
+import { createPrincipal, describeOperationAccess, uuidv7, digest } from "../../core/dist/index.js";
 import { withEbAuthority, completeEbRecovery, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
 import { join } from "node:path";
 import { prepareWorkbench } from "./ez-buddy-engagement-coverage.test.ts";
@@ -25,11 +25,12 @@ async function liveSolver(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0
 }
 
 async function settlementFor(f, p, begin, overrides = {}) {
+  const terminalDigest = digest({ role: "assistant", content: [{ type: "text", text: "合成终态" }], stopReason: "stop", timestamp: 1 });
   const usage = { tokens: 120, inputTokens: 110, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, bytes: 110, costMicros: 130, tokenSource: "provider", byteSource: "transport", costSource: "approved_rate", rateVersion: "测试费率一", currency: "USD", ...overrides };
   const session = `用量:${begin.providerAttemptId}`;
   await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: session, root: join(f.contentRoot, session), mode: "host-session" });
-  const evidence = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, session, JSON.stringify({ version: "eb.provider.usage/1", engagementId: p.engagementId, providerAttemptId: begin.providerAttemptId, requestDigest: begin.requestDigest, modelDigest: begin.modelDigest, fence: p.execution.fence, outcome: "completed", usage }), p.host);
-  return { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: begin.providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: evidence.content_ref }, outcome: "completed" };
+  const evidence = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, session, JSON.stringify({ version: "eb.provider.usage/2", engagementId: p.engagementId, providerAttemptId: begin.providerAttemptId, requestDigest: begin.requestDigest, modelDigest: begin.modelDigest, fence: p.execution.fence, outcome: "completed", terminalDigest, usage }), p.host);
+  return { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: begin.providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: evidence.content_ref }, outcome: "completed", terminalDigest };
 }
 
 function providerBegin(p: Awaited<ReturnType<typeof liveSolver>>, providerAttemptId = uuidv7()) {

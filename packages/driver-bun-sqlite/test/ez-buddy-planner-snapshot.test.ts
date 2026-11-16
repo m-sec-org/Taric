@@ -196,9 +196,10 @@ test("正常Planner claim和Provider结算不自触发，未知Provider与未解
     const begin = { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: uuidv7(), jobId: job.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest(input), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 100, bytes: 100, costMicros: 100 } };
     await f.dispatch("eb.provider.begin", p.host, begin);
     expect((await snapshot()).header.semanticDigest).toBe(first.header.semanticDigest);
+    const terminalDigest = digest({ role: "assistant", content: [{ type: "text", text: "合成终态" }], stopReason: "stop", timestamp: 1 });
     const usage = { tokens: 2, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, bytes: 10, costMicros: 3, tokenSource: "provider", byteSource: "transport", costSource: "approved_rate", rateVersion: "测试费率一", currency: "USD" };
-    const evidence = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, "范围约束正文", JSON.stringify({ version: "eb.provider.usage/1", engagementId: p.engagementId, providerAttemptId: begin.providerAttemptId, requestDigest: begin.requestDigest, modelDigest: begin.modelDigest, fence: execution.fence, outcome: "completed", usage }), p.host);
-    await f.dispatch("eb.provider.settle", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: begin.providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: evidence.content_ref }, outcome: "completed" });
+    const evidence = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, "范围约束正文", JSON.stringify({ version: "eb.provider.usage/2", engagementId: p.engagementId, providerAttemptId: begin.providerAttemptId, requestDigest: begin.requestDigest, modelDigest: begin.modelDigest, fence: execution.fence, outcome: "completed", terminalDigest, usage }), p.host);
+    await f.dispatch("eb.provider.settle", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: begin.providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: evidence.content_ref }, outcome: "completed", terminalDigest });
     expect((await snapshot()).header.semanticDigest).toBe(first.header.semanticDigest);
     const unknown = { ...begin, requestId: uuidv7(), providerAttemptId: uuidv7() };
     await f.dispatch("eb.provider.begin", p.host, unknown);

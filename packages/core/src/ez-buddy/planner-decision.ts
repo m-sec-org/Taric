@@ -1,0 +1,222 @@
+import type { EbPrincipal, JsonObject, JsonValue, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
+import { validateContract, ContractValidationError as DomainError } from "../validation.js";
+import { uuidv7 } from "../identity.js";
+import { scopeTargetContains } from "../scope-revision.js";
+import { canonicalJson, digest, providerRequestDigest } from "./digest.js";
+import type { EbTransaction } from "./transaction.js";
+import { transactionStore } from "./transaction.js";
+import type { EbControlRow } from "./types.js";
+import type { JobRow } from "./processing-authorization.js";
+import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
+import { plannerAuthorizationContext, plannerBudgetItems, plannerSnapshotDigests } from "./planner-snapshot.js";
+import { unresolvedExecution } from "./planner-tick.js";
+import { createAssignment, commitJobResult, validateExecution, readCurrentJob } from "./jobs.js";
+import { queryAssets, queryTestItems, queryScopeProjection } from "./engagement-scope.js";
+import { queryCoverage } from "./engagement-coverage.js";
+import { historicalExecution } from "./effects.js";
+
+function reject(message: string): never { throw new DomainError("conflict", message); }
+const json = (value: unknown) => value as JsonValue;
+const equal = (a: unknown, b: unknown) => canonicalJson(json(a)) === canonicalJson(json(b));
+const object = (value: unknown): JsonObject => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return reject("规划证据不是严格对象");
+  return value as JsonObject;
+};
+const exact = (value: JsonObject, keys: string[]) => { if (Object.keys(value).length !== keys.length || keys.some(k => !Object.hasOwn(value, k))) reject("规划证据字段无效"); };
+
+export async function plannerBasicAccess(tx: EbTransaction, principal: EbPrincipal, engagementId: string, jobId: string) {
+  if (principal.role !== "host" || principal.engagementId !== engagementId) throw new DomainError("authorization_error", "规划操作只允许同项目宿主");
+  const control = await tx.sql.get<EbControlRow>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", engagementId);
+  if (!control || control.owner_host !== principal.id) throw new DomainError("authorization_error", "规划操作不属于当前监管宿主");
+  const job = await readCurrentJob(tx.sql, jobId);
+  if (job.engagement_id !== engagementId || job.kind !== "planner") throw new DomainError("authorization_error", "规划任务不属于当前项目");
+  const input = JSON.parse(job.input_body) as PlannerJobInput;
+  validateContract("plannerJobInput", input);
+  if (digest(json(input)) !== job.input_digest) reject("规划任务冻结输入损坏");
+  return { control, job, input };
+}
+
+/** claim、renew、begin 和新决定共用当前批准上下文，历史回执读取不调用此函数。 */
+export async function validatePlannerJob(tx: EbTransaction, principal: EbPrincipal, job: JobRow) {
+  const input = JSON.parse(job.input_body) as PlannerJobInput;
+  validateContract("plannerJobInput", input);
+  const control = await requireControl(tx.sql, principal.engagementId, principal.id, true);
+  const context = await plannerAuthorizationContext(tx, principal, input.processingAuthorizationRef, input.policyDigest);
+  const policy = context.authorization.plannerSnapshotPolicy!;
+  if (digest(json(input)) !== job.input_digest || input.managerEpoch !== control.manager_epoch || input.executionGeneration !== control.execution_generation || input.planRevision !== context.plan.planRevision || input.scopeRevision !== context.scope.scopeRevision || input.promptDigest !== policy.promptDigest || input.modelRef !== policy.modelRef || input.solverProcessingAuthorizationRef !== policy.solverProcessingAuthorizationRef || !context.product.active || context.product.status !== "running" || !context.plan.autoDispatch || await tx.sql.now() >= input.deadlineAt) reject("规划任务的当前批准、代际或期限已失效");
+  if (await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now())) reject("规划执行存在真实未知或未收敛占用");
+  return { ...context, input, control };
+}
+
+export async function frozenPlannerInput(tx: EbTransaction, principal: EbPrincipal, input: PlannerJobInput) {
+  const row = await tx.sql.get<{ header: string }>("SELECT header FROM eb_planner_snapshots WHERE snapshot_id=? AND engagement_id=? AND principal_id=?", input.snapshotId, principal.engagementId, principal.id);
+  if (!row) reject("原规划快照不存在或归属无效");
+  const header = JSON.parse(row.header) as PlannerSnapshotHeader;
+  const items = (await tx.sql.all<{ body: string }>("SELECT body FROM eb_planner_snapshot_items WHERE snapshot_id=? ORDER BY ordinal", input.snapshotId)).map(r => JSON.parse(r.body) as PlannerSnapshotItem);
+  validateContract("plannerSnapshotHeader", header);
+  for (const item of items) validateContract("plannerSnapshotItem", item);
+  const { snapshotDigest, semanticDigest, ...body } = header;
+  if (!equal(plannerSnapshotDigests(body, items), { snapshotDigest, semanticDigest }) || items.length !== header.totalItems || snapshotDigest !== input.snapshotDigest || semanticDigest !== input.semanticDigest || header.controlRevision !== input.controlRevision || header.productRevision !== input.productRevision || header.scopeRevision !== input.scopeRevision || header.planRevision !== input.planRevision || header.processingAuthorizationRef !== input.processingAuthorizationRef || header.policyDigest !== input.policyDigest || header.managerEpoch !== input.managerEpoch || header.executionGeneration !== input.executionGeneration) reject("原规划输入与完整冻结快照不符");
+  return { header, items, prompt: canonicalJson(json({ version: "eb.planner.model-input/1", snapshot: { header, items } })) };
+}
+
+export function plannerContentFromAssistant(message: JsonObject): PlannerDecisionContent {
+  if (message.role !== "assistant" || message.stopReason !== "stop" || !Array.isArray(message.content)) reject("规划模型必须成功停止并返回完整消息");
+  const parts = message.content.map(object);
+  const texts = parts.filter(part => part.type === "text");
+  if (texts.length !== 1 || parts.some(part => !["text", "thinking"].includes(String(part.type))) || typeof texts[0]!.text !== "string") reject("规划模型只能提供一个完整文本且不得调用工具");
+  let content: unknown;
+  try { content = JSON.parse(texts[0]!.text); } catch { return reject("规划模型文本不是唯一 JSON 对象"); }
+  validateContract("plannerDecisionContent", content);
+  const value = content as PlannerDecisionContent;
+  if (!value.reason.trim()) reject("规划模型说明不能为空白");
+  return value;
+}
+
+async function inputContext(tx: EbTransaction, principal: EbPrincipal, job: JobRow, input: PlannerJobInput, sessionId: string, revision: number) {
+  const session = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
+  const run = job.active_run_ref ? await tx.sql.get<{ generation: number; body: string }>("SELECT generation,body FROM work_runs WHERE run_id=?", job.active_run_ref) : undefined;
+  if (!session || session.mode !== "run-bound" || session.owner_host !== principal.id || session.work_run_id !== job.active_run_ref || !run || session.attempt_id !== JSON.parse(run.body).attempt_ref || session.generation !== run.generation) reject("规划模型会话未绑定原执行");
+  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, sessionId, revision);
+  if (!row) reject("规划输入 Context 不存在");
+  const context = JSON.parse(row.body) as { sessionId: string; revision: number; digest: string; sourceWatermark: number; messages: JsonObject[] };
+  const frozen = await frozenPlannerInput(tx, principal, input);
+  if (context.sessionId !== sessionId || context.revision !== revision || digest(context.messages) !== context.digest || context.messages.length !== 2 || frozen.prompt.length > 65536) reject("规划输入 Context 不完整或超限");
+  const [system, user] = context.messages;
+  exact(object(system), ["role", "content", "timestamp"]); exact(object(user), ["role", "content", "timestamp"]);
+  if (system!.role !== "system" || system!.timestamp !== 0 || typeof system!.content !== "string" || digest(system!.content) !== input.promptDigest || user!.role !== "user" || !Number.isSafeInteger(user!.timestamp) || Number(user!.timestamp) < 0 || !equal(user!.content, [{ type: "text", text: frozen.prompt }])) reject("规划 Context 与批准 system 和原完整输入不符");
+  return context;
+}
+
+async function settledAssistant(tx: EbTransaction, principal: EbPrincipal, job: JobRow, sessionId: string, sequence: number, providerAttemptId: string, allowError = false) {
+  const provider = await tx.sql.get<{ body: string; status: string; job_id: string; host_id: string; run_id: string; attempt_id: string; generation: number; model_digest: string; request_digest: string; evidence_ref: string }>("SELECT * FROM eb_provider_requests WHERE engagement_id=? AND provider_attempt_id=?", principal.engagementId, providerAttemptId);
+  const count = await tx.sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM eb_provider_requests WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
+  if (!provider || !(provider.status === "completed" || allowError && provider.status === "error") || provider.job_id !== job.job_id || provider.host_id !== principal.id || provider.run_id !== job.active_run_ref || count?.count !== 1) reject("规划决定缺少唯一真实已结算 Provider");
+  const session = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
+  if (!session || session.mode !== "run-bound" || session.work_run_id !== provider.run_id || session.attempt_id !== provider.attempt_id || session.generation !== provider.generation || session.owner_host !== principal.id) reject("规划归档会话不属于真实Provider执行");
+  const snapshot = JSON.parse(provider.body) as JsonObject, usage = object(snapshot.usage);
+  if (typeof snapshot.terminalDigest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(snapshot.terminalDigest) || !provider.evidence_ref || usage.evidenceRef !== provider.evidence_ref) reject("规划 Provider 缺少已结算终态证据");
+  const head = await tx.sql.get<{ sequence: number; head_hash: string }>("SELECT * FROM eb_history_heads WHERE engagement_id=? AND session_id=? AND branch_id='main'", principal.engagementId, sessionId);
+  const segments = await tx.sql.all<{ sequence: number; body: string; previous_hash: string | null; content_hash: string }>("SELECT * FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' ORDER BY sequence", principal.engagementId, sessionId);
+  let previous: string | null = null;
+  for (const [index, segment] of segments.entries()) {
+    if (segment.sequence !== index + 1 || segment.previous_hash !== previous || digest(JSON.parse(segment.body)) !== segment.content_hash) reject("规划 History 连续链损坏");
+    previous = segment.content_hash;
+  }
+  if (!head || head.sequence !== sequence || segments.length !== sequence || head.head_hash !== previous) reject("规划 History 缺少当前连续屏障");
+  const event = object(JSON.parse(segments.at(-1)!.body)); exact(event, ["type", "message"]);
+  const message = object(event.message);
+  if (event.type !== "message_end" || message.role !== "assistant" || digest(message) !== snapshot.terminalDigest) reject("规划 assistant 与真实已结算终态不符");
+  return { message, provider, snapshot, segments };
+}
+
+async function modelEvidence(tx: EbTransaction, principal: EbPrincipal, job: JobRow, input: PlannerJobInput, evidence: PlannerModelEvidence, expectedFence: PlannerCommitRequest["execution"]["fence"]) {
+  const context = await inputContext(tx, principal, job, input, evidence.sessionId, evidence.inputContextRevision);
+  const settled = await settledAssistant(tx, principal, job, evidence.sessionId, evidence.assistantSequence, evidence.providerAttemptId);
+  const head = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_context_heads WHERE engagement_id=? AND session_id=?", principal.engagementId, evidence.sessionId);
+  const outputRow = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, evidence.sessionId, evidence.outputContextRevision);
+  const output = outputRow ? JSON.parse(outputRow.body) : undefined;
+  const binding = await tx.sql.get<{ approval_body: string; authorization_ref: string; plan_revision: string }>("SELECT * FROM eb_provider_job_bindings WHERE job_id=?", job.job_id);
+  const approval = binding ? JSON.parse(binding.approval_body) : undefined;
+  const fence = object(settled.snapshot.fence);
+  if (!equal(fence, expectedFence)) reject("规划Provider与原活跃执行栅栏不符");
+  const userEvent = evidence.assistantSequence > 1 ? JSON.parse(settled.segments[evidence.assistantSequence - 2]!.body) : undefined;
+  if (!output || head?.revision !== evidence.outputContextRevision || evidence.outputContextRevision !== evidence.inputContextRevision + 1 || output.sourceWatermark !== evidence.assistantSequence || context.sourceWatermark !== evidence.assistantSequence - 1 || !equal(output.messages, [...context.messages, settled.message]) || digest(output.messages) !== output.digest || !userEvent || userEvent.type !== "message_end" || !equal(userEvent.message, context.messages[1]) || !approval || settled.provider.model_digest !== input.modelRef || settled.provider.request_digest !== providerRequestDigest(input.modelRef, context.messages, approval.maxOutputTokens) || binding!.authorization_ref !== input.processingAuthorizationRef || binding!.plan_revision !== input.planRevision || settled.snapshot.authorizationRef !== input.processingAuthorizationRef || fence.runId !== job.active_run_ref || fence.attemptId !== settled.provider.attempt_id || fence.generation !== settled.provider.generation || fence.owner !== principal.id) reject("规划 Context、Provider 请求及执行证据没有连续绑定");
+  return plannerContentFromAssistant(settled.message);
+}
+
+export async function queryPlannerDecision(tx: EbTransaction, principal: EbPrincipal, request: PlannerQueryRequest): Promise<JsonObject> {
+  validateContract("plannerQueryRequest", request);
+  await plannerBasicAccess(tx, principal, request.engagementId, request.jobId);
+  tx.auditSuppressed = true;
+  const row = await tx.sql.get<{ decision_body: string; receipt_body: string }>("SELECT * FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, request.jobId);
+  const progress = await tx.sql.get<{ receipt_body: string }>("SELECT receipt_body FROM eb_planner_progress WHERE engagement_id=? AND job_id=? ORDER BY observed_at DESC,progress_id DESC LIMIT 1", principal.engagementId, request.jobId);
+  return row ? { ...request, state: "committed", decision: JSON.parse(row.decision_body), receipt: JSON.parse(row.receipt_body) } : progress ? { ...request, state: "host_blocked", progress: JSON.parse(progress.receipt_body) } : { ...request, state: "pending" };
+}
+
+export async function recordPlannerProgress(tx: EbTransaction, principal: EbPrincipal, request: PlannerProgressRequest): Promise<JsonObject> {
+  validateContract("plannerProgressRequest", request);
+  const { job, input } = await plannerBasicAccess(tx, principal, request.engagementId, request.jobId);
+  const history = await historicalExecution(tx.sql, principal.engagementId, request.fence);
+  if (history.run.work_item_id !== job.work_item_id) reject("规划观察不属于原任务执行");
+  const observation = request.observation, reason = observation.reason;
+  const requestId = `planner:progress:${request.fence.attemptId}:${reason}${reason === "interrupted" ? `:${observation.stage}` : ""}`;
+  if (request.requestId !== requestId) reject("规划观察请求号无效");
+  const prior = await priorRequest(tx, principal, "eb.planner.progress", json(request) as JsonObject);
+  if (prior) return prior;
+  if (await tx.sql.get("SELECT 1 FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id)) reject("已提交决定不能被观察覆盖");
+  if (reason === "input_too_large") {
+    if ((await frozenPlannerInput(tx, principal, input)).prompt.length <= 65536 || await tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND attempt_id=?", principal.engagementId, request.fence.attemptId)) reject("输入超限观察缺少真实证据");
+  } else if (reason === "reservation_unavailable") {
+    await inputContext(tx, principal, job, input, observation.sessionId, observation.inputContextRevision);
+    if (await tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND attempt_id=?", principal.engagementId, request.fence.attemptId)) reject("预留观察已经存在真实请求");
+  } else if (reason === "output_invalid") {
+    const settled = await settledAssistant(tx, principal, job, observation.sessionId, observation.assistantSequence, observation.providerAttemptId, true);
+    let invalid = false;
+    try { plannerContentFromAssistant(settled.message); } catch { invalid = true; }
+    if (!invalid) reject("输出无效观察不能伪造合法模型结果");
+  }
+  const receipt = { version: "eb.planner.progress/1", engagementId: principal.engagementId, jobId: job.job_id, progressId: uuidv7(), observedAt: await tx.sql.now(), principalId: principal.id, attribution: "host_observed", observation };
+  validateContract("plannerProgressReceipt", receipt);
+  await tx.sql.run("INSERT INTO eb_planner_progress VALUES(?,?,?,?,?)", principal.engagementId, job.job_id, receipt.progressId, receipt.observedAt, JSON.stringify(receipt));
+  return rememberRequest(tx, principal, "eb.planner.progress", json(request) as JsonObject, json(receipt) as JsonObject);
+}
+
+export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrincipal, request: PlannerCommitRequest): Promise<JsonObject> {
+  validateContract("plannerCommitRequest", request);
+  const { job, input, control } = await plannerBasicAccess(tx, principal, request.engagementId, request.execution.jobId);
+  if (request.requestId !== `planner:commit:${job.job_id}` || request.decision.requestId !== request.requestId) reject("规划决定请求号必须绑定原任务");
+  const prior = await priorRequest(tx, principal, "eb.planner.commit", json(request) as JsonObject);
+  if (prior) { tx.auditSuppressed = true; return prior; }
+  if (await tx.sql.get("SELECT 1 FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id)) throw new DomainError("idempotency_conflict", "同一规划任务已经有唯一决定");
+  await validateExecution(tx, principal, request.execution);
+  const context = await validatePlannerJob(tx, principal, job);
+  const frozen = await frozenPlannerInput(tx, principal, input);
+  const semantic = await tx.sql.get("SELECT 1 FROM eb_planner_semantics WHERE engagement_id=? AND job_id=? AND snapshot_id=? AND snapshot_digest=?", principal.engagementId, job.job_id, input.snapshotId, input.snapshotDigest);
+  if (!semantic || control.revision !== input.controlRevision || context.product.revision !== input.productRevision || await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now())) reject("规划决定的原快照控制CAS或当前执行事实已失效");
+  const content = await modelEvidence(tx, principal, job, input, request.modelEvidence, request.execution.fence);
+  const expected = { version: 1, requestId: request.requestId, engagementId: principal.engagementId, expectedRevision: input.controlRevision, snapshotDigest: input.snapshotDigest, scopeRevision: input.scopeRevision, planRevision: input.planRevision, ...content, policyDigest: input.policyDigest };
+  if (!equal(request.decision, expected)) reject("规划完整决定与宿主原输入及模型内容不符");
+  const jobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=?", principal.engagementId);
+  const budgets = (await plannerBudgetItems(tx, principal.engagementId, context, input.processingAuthorizationRef, jobs)).filter(item => item.domain === "budget").map(item => item.value);
+  if (budgets.some(value => value.overdrawn)) reject("规划提交遇到超额账户");
+  let effect: JsonObject = { kind: "none" };
+  const decisionId = uuidv7(), decisionDigest = digest(json(request.decision));
+  if (content.kind === "dispatch") {
+    const target = content.targets[0]!, testItemId = target.testItemIds[0]!;
+    const asset = (await queryAssets(tx, principal.engagementId)).find(a => a.assetId === target.assetId);
+    const testItem = (await queryTestItems(tx, principal.engagementId, input.planRevision)).find(item => item.testItemId === testItemId);
+    const oldAsset = frozen.items.find(item => item.domain === "asset" && item.id === target.assetId);
+    const oldItem = frozen.items.find(item => item.domain === "test_item" && item.id === testItemId);
+    const assetRecord = asset ? await transactionStore(tx).get(asset.assetId) : undefined;
+    const itemRow = await tx.sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE engagement_id=? AND test_item_id=?", principal.engagementId, testItemId);
+    const coverage = await queryCoverage(tx, principal.engagementId, input.scopeRevision, input.planRevision);
+    const cell = coverage.bindings.find(c => c.assetId === target.assetId && c.testItemId === testItemId);
+    const oldCell = cell ? frozen.items.find(item => item.domain === "coverage" && item.id === cell.cellId) : undefined;
+    const native = cell ? await transactionStore(tx).get(cell.cellId) : undefined;
+    if (!asset || !testItem || oldAsset?.domain !== "asset" || oldItem?.domain !== "test_item" || oldCell?.domain !== "coverage" || oldAsset.value.version !== assetRecord?.version || oldItem.value.version !== itemRow?.version || oldCell.value.version !== native?.version || native?.status !== "not_tested" || frozen.header.coverageProof.manifestRef !== coverage.manifestRef || !context.scope.assetIds.includes(asset.assetId) || !testItem.applicableAssetIds.includes(asset.assetId) || !context.scope.allowedActionCategories.includes(testItem.actionCategory) || context.scope.forbiddenActions.includes(testItem.actionCategory)) reject("规划目标不属于当前可初次派发的单元或版本已变化");
+    const projection = await queryScopeProjection(tx, principal.engagementId, input.scopeRevision);
+    const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
+    const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
+    if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) reject("规划目标不满足当前范围目标及协议");
+    const assignments = await tx.sql.all<{ task_manifest: string; phase: string; status: string }>("SELECT a.task_manifest,a.phase,j.status FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.engagement_id=?", principal.engagementId);
+    if (assignments.some(a => JSON.parse(a.task_manifest).coverageCellRefs.includes(cell!.cellId) && (a.phase !== "completed" || a.status !== "completed"))) reject("规划单元已有未解决分派");
+    const occupied = new Set(jobs.filter(j => j.kind === "solver" && ["queued", "running"].includes(j.status)).map(j => j.job_id));
+    for (const run of await tx.sql.all<{ job_id: string }>("SELECT j.job_id FROM eb_jobs j JOIN work_runs w ON w.work_item_id=j.work_item_id WHERE j.engagement_id=? AND j.kind='solver' AND w.status NOT IN ('completed','failed','cancelled','lost')", principal.engagementId)) occupied.add(run.job_id);
+    if (occupied.size >= context.plan.concurrencyLimit) reject("规划派发并发容量不足");
+    const root = budgets.find(b => b.accountId === principal.engagementId)!, auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`)!;
+    const budget = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };
+    for (const key of ["tokens", "bytes", "costMicros"] as const) budget[key] = Math.min(Number(context.solver.budget[key]), root.limits[key] - root.reserved[key] - root.consumed[key], auth.limits[key] - auth.reserved[key] - auth.consumed[key]);
+    if (budget.currency !== root.limits.currency || budget.currency !== auth.limits.currency || [budget.tokens, budget.bytes, budget.costMicros].some(v => !Number.isSafeInteger(v) || v <= 0)) reject("规划派发独立Solver预算不可用");
+    const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
+    const taskManifest = { title: `初次测试：${asset.assetId}／${testItem.testItemId}`, objective: "仅对以下宿主冻结事实执行一次初次测试。只使用本次任务已批准的工具、范围和引用；不得扩展目标或补取凭据、Artifact正文。若现有权限与材料不足以满足验收标准，记录真实阻断，不得猜测、绕过或宣称完成。冻结事实：" + canonicalJson({ version: "eb.planner.solver-task/1", assetId: asset.assetId, canonicalTarget: asset.canonicalTarget, testItemId: testItem.testItemId, actionCategory: testItem.actionCategory, requiredEvidenceKinds: testItem.requiredEvidenceKinds }), acceptanceCriteria: [...testItem.acceptanceCriteria], coverageManifestRef: coverage.manifestRef, coverageCellRefs: [cell!.cellId], sourceRefs: [], credentialRefs: [] };
+    const assignment = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:assignment:${job.job_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: input.solverProcessingAuthorizationRef, deadlineAt, budget, taskManifest });
+    effect = { kind: "assignment", assignmentId: assignment.assignmentId!, jobId: assignment.jobId!, workItemId: assignment.workItemId! };
+  }
+  const result = await commitJobResult(tx, principal, request.execution, { decisionId, decisionDigest, kind: content.kind, effect });
+  const receipt = { version: "eb.planner.commit/1", engagementId: principal.engagementId, jobId: job.job_id, decisionId, decisionDigest, kind: content.kind, resultRef: result.resultRef!, resultDigest: result.resultDigest!, currentControlRevision: control.revision + (effect.kind === "assignment" ? 1 : 0), effect };
+  validateContract("plannerCommitResult", receipt);
+  await tx.sql.run("INSERT INTO eb_planner_decisions VALUES(?,?,?,?,?,?,?)", principal.engagementId, job.job_id, decisionId, request.requestId, digest(json(request)), canonicalJson(json(request.decision)), canonicalJson(receipt));
+  await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL,revision=revision+1 WHERE engagement_id=? AND pending_job_id=?", principal.engagementId, job.job_id);
+  return rememberRequest(tx, principal, "eb.planner.commit", json(request) as JsonObject, receipt);
+}
