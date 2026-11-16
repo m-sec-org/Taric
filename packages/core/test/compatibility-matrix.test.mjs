@@ -10,6 +10,14 @@ import { ADAPTER_CONTRACT_VERSION, operationContracts, SCHEMA_VERSION } from "@t
 
 const root = resolve(new URL("../../..", import.meta.url).pathname);
 
+test("工作台矩阵明确列出规划决定合同和真实SQLite证据", () => {
+  const matrix = JSON.parse(readFileSync(join(root, "compatibility-matrix.json"), "utf8"));
+  const workbench = matrix.extensions.find(entry => entry.version.startsWith("ez-buddy-workbench/"));
+  for (const name of ["plannerDecisionContent", "plannerCommitRequest", "plannerCommitResult", "plannerQueryRequest", "plannerQueryResult", "plannerProgressRequest", "plannerProgressReceipt"]) assert.ok(workbench.contracts.includes(name), name);
+  for (const operation of ["eb.planner.commit", "eb.planner.query", "eb.planner.progress"]) assert.ok(workbench.operations.includes(operation), operation);
+  assert.ok(workbench.evidence.includes("packages/driver-bun-sqlite/test/ez-buddy-planner-decision.test.ts"));
+});
+
 test("published compatibility matrix covers current contracts, package closure, drivers, and certified hosts", () => {
   const matrix = JSON.parse(readFileSync(join(root, "compatibility-matrix.json"), "utf8"));
   assert.equal(matrix.schema_version, SCHEMA_VERSION);
