@@ -1,7 +1,7 @@
 import { validatePlannerJob } from "./ez-buddy/planner-decision.js";
 import { assertWorkbenchActive } from "./ez-buddy/engagement.js";
 import { operationContract } from "@taric/schemas";
-import { processingRunBinding } from "./ez-buddy/processing-authorization.js";
+import { processingRunBinding, requireNewExecution } from "./ez-buddy/processing-authorization.js";
 import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
 import { createEbTransaction } from "./ez-buddy/transaction.js";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
@@ -4762,6 +4762,10 @@ export class AuthorityStore {
             }
             else if (input.status !== "recommended") {
                 throw new ContractValidationError("conflict", "action intent must start in recommended state");
+            }
+            if (input.status === "authorized") {
+                const job = await this.sql.get<{ engagement_id: string }>("SELECT engagement_id FROM eb_jobs WHERE work_item_id=?", runBody.work_item_id);
+                if (job) await requireNewExecution(this.sql, job.engagement_id, String(run.owner_host), true);
             }
             if (!prior && (!input.target?.trim() || !input.method?.trim()))
                 throw new ContractValidationError("validation_error", "recommended action requires target and method");

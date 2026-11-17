@@ -175,6 +175,35 @@ test("持久暂停拒绝新任务领取且不产生执行残留", async () => {
   });
 });
 
+test("持久暂停拒绝原生新动作授权且保留历史授权回放与结果", async () => {
+  await withEbAuthority(async f => {
+    const p = await setup(f), assignment = await createPlannerAssignment(f, p);
+    const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: assignment.jobId });
+    const base = { engagement_id: p.engagementId, work_run_id: execution.fence.runId, generation: execution.fence.generation, mode: "host_hitl", host_decision_ref: "人工明确批准" };
+    const actions = [];
+    for (let i = 0; i < 3; i++) {
+      const action = await f.store.recordActionIntent({ action_id: uuidv7(), run_id: execution.fence.runId, generation: execution.fence.generation, mode: "host_hitl", target: "http://127.0.0.1/", method: "GET", host_id: p.host.id, status: "recommended" });
+      actions.push({ ...base, action_id: action.action_id, status: "authorized" });
+    }
+    const prior = await f.dispatch("action.host-decision", p.host, actions[1]);
+    await f.dispatch("action.host-decision", p.host, actions[2]);
+    await pause(f, p);
+    const snapshot = async () => ({ actions: await f.driver.all("SELECT * FROM action_intents ORDER BY action_id"), events: await f.driver.get("SELECT COUNT(*) AS count FROM events"), budgets: await f.driver.all("SELECT * FROM eb_provider_budget_accounts ORDER BY account_id") });
+    const before = await snapshot();
+    await expect(f.dispatch("action.host-decision", p.host, actions[0])).rejects.toMatchObject({ code: "conflict" });
+    expect(await snapshot()).toEqual(before);
+    expect(await f.dispatch("action.host-decision", p.host, actions[1])).toEqual(prior);
+    expect(await snapshot()).toEqual(before);
+    expect((await f.dispatch("action.host-result", p.host, { ...actions[1], status: "executed", result_ref: "暂停前已执行的真实结果" })).status).toBe("executed");
+    expect((await f.dispatch("action.host-result", p.host, { ...actions[2], status: "unknown" })).status).toBe("unknown");
+    expect((await f.dispatch("action.reconcile", p.host, { engagement_id: p.engagementId, work_run_id: execution.fence.runId, generation: execution.fence.generation, action_id: actions[2].action_id, status: "failed", result_ref: "真实历史动作收敛结果" })).status).toBe("failed");
+    expect(await f.driver.all("SELECT * FROM eb_provider_budget_accounts ORDER BY account_id")).toEqual(before.budgets);
+    expect((await p.query()).status).toBe("paused");
+    await f.closeAndReopen();
+    expect(await f.driver.get("SELECT status FROM action_intents WHERE action_id=?", actions[0].action_id)).toEqual({ status: "recommended" });
+  });
+});
+
 test("完整签名停止证明单调补记未绑定启动身份并可冷查", async () => {
   await withEbAuthority(async f => {
     const p = await setup(f), local = { ...f, engagementId: p.engagementId, host: p.host };
