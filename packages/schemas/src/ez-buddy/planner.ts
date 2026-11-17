@@ -1,7 +1,10 @@
 import type { TransportPolicy, ProviderApproval } from "./engagement.js";
 import type { EbJobExecution, EbFence } from "../types.js";
 
-export type PlannerDecisionContent = { kind: "dispatch" | "hold"; targets: { assetId: string; testItemIds: string[] }[]; reason: string };
+export type PlannerDecisionTarget = { assetId: string; testItemIds: string[] };
+export type PlannerDecisionContent =
+  | { kind: "dispatch"; targets: PlannerDecisionTarget[]; reason: string }
+  | { kind: "hold" | "pause_project" | "seal_ready"; targets: []; reason: string };
 export type PlannerModelEvidence = { providerAttemptId: string; sessionId: string; inputContextRevision: number; outputContextRevision: number; assistantSequence: number };
 export type PlannerCommitRequest = { version: "eb.planner.commit/1"; engagementId: string; requestId: string; execution: EbJobExecution; decision: PlannerDecision; modelEvidence: PlannerModelEvidence };
 export type PlannerCommitResult = { version: "eb.planner.commit/1"; engagementId: string; jobId: string; decisionId: string; decisionDigest: string; kind: "dispatch" | "hold"; resultRef: string; resultDigest: string; currentControlRevision: number; effect: { kind: "none" } | { kind: "assignment"; assignmentId: string; jobId: string; workItemId: string } };
@@ -31,7 +34,7 @@ export type PlannerSnapshotItem = { domain: "scope"; id: string; value: PlannerS
 export type PlannerCoverageProof = { manifestRef: string; manifestDigest: string; readSeq: number; snapshotDigest: string; expectedCount: number; domainCount: number; returnedCount: number; expectedComplete: boolean; manifestBindingVerified: boolean; missingComplete: boolean; missingCount: number; unexpectedCount: number; complete: boolean; truncated: boolean };
 export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: ["observer", "board", "candidate"]; snapshotDigest: string; semanticDigest: string };
 export type EbPlannerSnapshotResult = { header: PlannerSnapshotHeader; items: (PlannerSnapshotItem)[]; offset: number; complete: boolean; nextCursor?: string };
-export type PlannerDecision = { version: 1; requestId: string; engagementId: string; expectedRevision: number; snapshotDigest: string; scopeRevision: string; planRevision: string; kind: "dispatch" | "continue" | "hold" | "stop" | "pause_project" | "seal_ready"; targets: ({ assetId: string; testItemIds: (string)[]; assignmentId?: string })[]; reason: string; policyDigest: string };
+export type PlannerDecision = { version: 1; requestId: string; engagementId: string; expectedRevision: number; snapshotDigest: string; scopeRevision: string; planRevision: string; policyDigest: string } & PlannerDecisionContent;
 export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; limit: number };
 
 export type EbPlannerTickRequest = {

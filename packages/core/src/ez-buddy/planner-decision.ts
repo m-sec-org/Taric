@@ -69,7 +69,24 @@ export function plannerContentFromAssistant(message: JsonObject): PlannerDecisio
   try { content = JSON.parse(texts[0]!.text); } catch { return reject("规划模型文本不是唯一 JSON 对象"); }
   validateContract("plannerDecisionContent", content);
   const value = content as PlannerDecisionContent;
-  if (!value.reason.trim()) reject("规划模型说明不能为空白");
+  if (!value.reason.trim() || value.reason.length > 4096) reject("规划模型说明必须非空且不超过4096个UTF-16字符");
+  if (value.kind === "dispatch") {
+    const assets = new Set<string>();
+    const cells = new Set<string>();
+    let count = 0;
+    for (const target of value.targets) {
+      if (assets.has(target.assetId)) reject("规划目标资产不能重复");
+      assets.add(target.assetId);
+      for (const testItemId of target.testItemIds) {
+        const cell = `${target.assetId}/${testItemId}`;
+        if (cells.has(cell)) reject("规划覆盖单元不能重复");
+        cells.add(cell);
+        count += 1;
+        if (count > 100) reject("规划展开单元数量必须在1至100之间");
+      }
+    }
+    if (count === 0) reject("规划展开单元数量必须在1至100之间");
+  }
   return value;
 }
 
