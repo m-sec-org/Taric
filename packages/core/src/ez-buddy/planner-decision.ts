@@ -205,7 +205,14 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
   if (!equal(request.decision, expected)) reject("规划完整决定与宿主原输入及模型内容不符");
   const jobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=?", principal.engagementId);
   const budgets = (await plannerBudgetItems(tx, principal.engagementId, context, input.processingAuthorizationRef, jobs)).filter(item => item.domain === "budget").map(item => item.value);
-  if (budgets.some(value => value.overdrawn)) reject("规划提交遇到超额账户");
+  const rootBudget = budgets.find(value => value.accountId === principal.engagementId);
+  const plannerAuthorizationBudget = budgets.find(value => value.accountId === `authorization:${input.processingAuthorizationRef}`);
+  const plannerJobBudget = budgets.find(value => value.accountId === `job:${job.job_id}`);
+  const requiredBudgets = [rootBudget, plannerAuthorizationBudget, plannerJobBudget];
+  if (requiredBudgets.some(value => !value || value.overdrawn)) reject("规划提交遇到超额或缺失的当前预算账户");
+  if (content.kind === "pause_project" && requiredBudgets.some(value =>
+    (["tokens", "bytes", "costMicros"] as const).some(key => value!.limits[key] - value!.reserved[key] - value!.consumed[key] <= 0)
+  )) reject("规划暂停遇到零余额账户");
   let effect: JsonObject = { kind: "none" };
   const decisionId = uuidv7(), decisionDigest = digest(json(request.decision));
   if (content.kind === "dispatch") {

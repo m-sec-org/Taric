@@ -14,7 +14,6 @@ export async function prepareQueuedDecision(f, options = {}) {
   const queued = await f.dispatch("eb.planner.tick", p.host, { version: "eb.planner.tick/1", engagementId: p.engagementId, requestId: uuidv7(), managerEpoch: control.managerEpoch, recoveryIncarnation: control.recoveryIncarnation, executionGeneration: control.executionGeneration, processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest });
   return { p, queued, system };
 }
-
 export async function prepareDecision(f, kind = "dispatch", options = {}) {
   const { p, queued, system } = await prepareQueuedDecision(f, options);
   const first = await f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "read", snapshotId: queued.snapshotId, snapshotDigest: queued.snapshotDigest, limit: 2 });
