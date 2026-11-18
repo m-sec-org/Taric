@@ -93,11 +93,19 @@ for (const dimension of ["tokens", "bytes", "costMicros"] as const) test(`规划
     const tables = ["eb_planner_decisions", "eb_job_results", "eb_runtime_effects", "eb_authority_requests"];
     const before = await Promise.all(tables.map(table => f.driver.get(`SELECT COUNT(*) AS count FROM ${table}`)));
     const providers = await f.driver.all("SELECT * FROM eb_provider_requests WHERE engagement_id=? ORDER BY provider_attempt_id", p.engagementId);
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const product = await p.query();
+    const schedule = await f.driver.get("SELECT * FROM eb_planner_schedule WHERE engagement_id=?", p.engagementId);
+    const job = await f.driver.get("SELECT * FROM eb_jobs WHERE job_id=?", request.execution.jobId);
     await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toBeDefined();
-    expect((await p.query()).status).toBe("running");
+    expect(await p.query()).toEqual(product);
+    expect(await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId })).toEqual(control);
+    expect(await f.driver.get("SELECT * FROM eb_planner_schedule WHERE engagement_id=?", p.engagementId)).toEqual(schedule);
+    expect(await f.driver.get("SELECT * FROM eb_jobs WHERE job_id=?", request.execution.jobId)).toEqual(job);
     for (const [index, table] of tables.entries()) expect(await f.driver.get(`SELECT COUNT(*) AS count FROM ${table}`)).toEqual(before[index]);
     expect(await f.driver.all("SELECT * FROM eb_provider_budget_accounts WHERE engagement_id=? ORDER BY account_id", p.engagementId)).toEqual(facts);
     expect(await f.driver.all("SELECT * FROM eb_provider_requests WHERE engagement_id=? ORDER BY provider_attempt_id", p.engagementId)).toEqual(providers);
+    expect(await p.call("eb.engagement.pause", { version: "eb.engagement.pause/1", requestId: uuidv7(), expectedRevision: product.revision, expectedControlRevision: control.revision, managerEpoch: control.managerEpoch, recoveryIncarnation: control.recoveryIncarnation, ownerHost: control.ownerHost, reason: "操作员在真实余额耗尽后保护性暂停" })).toMatchObject({ status: "paused" });
   });
 });
 
