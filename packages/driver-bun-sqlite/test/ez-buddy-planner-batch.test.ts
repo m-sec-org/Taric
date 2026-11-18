@@ -189,10 +189,13 @@ test("真实running Solver同时在Q和R中只计一槽并复制扣除真实预�
   await withEbAuthority(async f => {
     const { createPlannerAssignment } = await import("./helpers/planner.js");
     const { uuidv7, digest } = await import("../../core/dist/index.js");
+    let occupiedCellId;
     const { p, request } = await prepareDecision(f, "dispatch", { count: 3, concurrencyLimit: 3,
-      targets: p => [{ assetId: p.assets.assets[0].assetId, testItemIds: p.items.testItems.slice(1).map(i => i.testItemId) }],
+      targets: p => [{ assetId: p.assets.assets[0].assetId, testItemIds: p.projected.bindings.filter(cell => cell.cellId !== occupiedCellId).map(cell => cell.testItemId) }],
       beforeTick: async (f, p) => {
         const a = await createPlannerAssignment(f, p);
+        const assignment = await f.driver.get("SELECT task_manifest FROM eb_assignments WHERE assignment_id=?", a.assignmentId);
+        occupiedCellId = JSON.parse(assignment.task_manifest).coverageCellRefs[0];
         const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: a.jobId });
         await f.dispatch("eb.provider.begin", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: uuidv7(), jobId: a.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest("真实占用"), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 950, bytes: 9500, costMicros: 9500 } });
       }

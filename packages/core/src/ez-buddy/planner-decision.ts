@@ -8,6 +8,7 @@ import { transactionStore } from "./transaction.js";
 import type { EbControlRow } from "./types.js";
 import type { JobRow } from "./processing-authorization.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
+import { countOccupiedSolverJobs } from "./planner-capacity.js";
 import { plannerAuthorizationContext, plannerBudgetItems, plannerSnapshotDigests } from "./planner-snapshot.js";
 import { unresolvedExecution } from "./planner-tick.js";
 import { createAssignment, commitJobResult, validateExecution, readCurrentJob } from "./jobs.js";
@@ -238,9 +239,8 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
     selected.sort((a, b) => compare(a.asset.assetId, b.asset.assetId) || compare(a.testItem.testItemId, b.testItem.testItemId) || compare(a.cell.cellId, b.cell.cellId));
-    const occupied = new Set(jobs.filter(j => j.kind === "solver" && ["queued", "running"].includes(j.status)).map(j => j.job_id));
-    for (const run of await tx.sql.all<{ job_id: string }>("SELECT j.job_id FROM eb_jobs j JOIN work_runs w ON w.work_item_id=j.work_item_id WHERE j.engagement_id=? AND j.kind='solver' AND w.status NOT IN ('completed','failed','cancelled','lost')", principal.engagementId)) occupied.add(run.job_id);
-    if (occupied.size + selected.length > context.plan.concurrencyLimit) reject("规划派发并发容量不足");
+    const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
+    if (occupied + selected.length > context.plan.concurrencyLimit) reject("规划派发并发容量不足");
     if (!Number.isSafeInteger(control.revision + selected.length)) reject("规划控制修订已经超出安全整数范围");
     const root = budgets.find(b => b.accountId === principal.engagementId)!, auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`)!;
     const budget = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };

@@ -5,6 +5,7 @@ import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { priorRequest, rememberRequest, assertActiveEngagement, type JobRow } from "./processing-authorization.js";
+import { countOccupiedSolverJobs } from "./planner-capacity.js";
 import { plannerSnapshot, plannerAuthorizationContext, plannerBudgetItems } from "./planner-snapshot.js";
 import { productEngagement } from "./engagement.js";
 import { queryPlan, queryScope } from "./engagement-scope.js";
@@ -136,9 +137,8 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   const matched = await tx.sql.get<Semantic>("SELECT * FROM eb_planner_semantics WHERE engagement_id=? AND semantic_digest=?", principal.engagementId, header.semanticDigest);
   if (matched) return existing(matched);
   // 未完成 Solver Job 与其存活 Run 按 Job 去重；审核完成的已停 Worker 不占新执行槽。
-  const occupied = new Set(jobs.filter(job => job.kind === "solver" && ["queued", "running"].includes(job.status)).map(job => job.job_id));
-  for (const row of await tx.sql.all<{ job_id: string }>("SELECT j.job_id FROM eb_jobs j JOIN work_runs w ON w.work_item_id=j.work_item_id WHERE j.engagement_id=? AND j.kind='solver' AND w.status NOT IN ('completed','failed','cancelled','lost')", principal.engagementId)) occupied.add(row.job_id);
-  if (occupied.size >= plan.concurrencyLimit) return hold("capacity_full");
+  const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
+  if (occupied >= plan.concurrencyLimit) return hold("capacity_full");
   const input = { version: "eb.planner.job-input/1", snapshotId: header.snapshotId, snapshotDigest: header.snapshotDigest, semanticDigest: header.semanticDigest, scopeRevision: header.scopeRevision, planRevision: header.planRevision, controlRevision: header.controlRevision, productRevision: header.productRevision, managerEpoch: header.managerEpoch, executionGeneration: header.executionGeneration, processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, promptDigest: context.authorization.plannerSnapshotPolicy!.promptDigest, modelRef: context.authorization.plannerSnapshotPolicy!.modelRef, solverProcessingAuthorizationRef: context.authorization.plannerSnapshotPolicy!.solverProcessingAuthorizationRef, deadlineAt: new Date(Math.min(...[plan.budgets.deadlineAt, scope.validUntil!, authorization.expiresAt, context.solver.expiresAt].map(Date.parse))).toISOString() };
   validateContract("plannerJobInput", input);
   const job = await enqueueJob(tx, principal, { engagementId: principal.engagementId, requestId: uuidv7(), kind: "planner", input, inputDigest: inputDigest(input), processingAuthorizationRef: request.processingAuthorizationRef, budget });
