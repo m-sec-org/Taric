@@ -37,7 +37,7 @@ void rates;
 // @ts-expect-error 全局创建命令禁止携带项目身份
 const invalidCreate: EbApplicationCommand = { operation: "eb.engagement.create", engagementId: "伪造项目", requestId: "请求", expectedRevision: 0, body: {} };
 `);
-    const program = ts.createProgram([filename], { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, target: ts.ScriptTarget.ES2022, strict: true, skipLibCheck: true, noEmit: true });
+    const program = ts.createProgram([filename], { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, target: ts.ScriptTarget.ES2022, strict: true, skipLibCheck: true, noEmit: true, types: [] });
     const diagnostics = ts.getPreEmitDiagnostics(program).map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
     expect(diagnostics).toEqual([]);
   } finally { await rm(directory, { recursive: true, force: true }); }
