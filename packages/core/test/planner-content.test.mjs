@@ -7,6 +7,8 @@ const assetA = "00000000-0000-7000-8000-000000000001";
 const assetB = "00000000-0000-7000-8000-000000000002";
 const itemA = "00000000-0000-7000-8000-000000000011";
 const itemB = "00000000-0000-7000-8000-000000000012";
+const itemPool = Array.from({ length: 100 }, (_, index) => `00000000-0000-7000-8000-${String(index + 100).padStart(12, "0")}`);
+const assetId = (index) => `00000000-0000-7000-8000-${String(index + 1).padStart(12, "0")}`;
 const cellId = (asset, item) => `${asset}:${item}`;
 const dispatch = (targets, reason = "等待当前证据") => ({ kind: "dispatch", targets, reason });
 const message = (value, extra = {}) => ({
@@ -63,15 +65,33 @@ test("规划解析器允许不同资产复用同一testItem", () => {
   assert.deepEqual(plannerContentFromAssistant(message(value)), value);
 });
 
-test("规划解析器拒绝0、101和10000个展开cell", () => {
+test("规划解析器拒绝0个展开cell", () => {
   assert.throws(() => plannerContentFromAssistant(message(dispatch([]))));
-  for (const count of [101, 10000]) {
-    const targets = Array.from({ length: count }, (_, index) => ({
-      assetId: `00000000-0000-7000-8000-${String(index + 1).padStart(12, "0")}`,
-      testItemIds: [itemA],
-    }));
-    assert.throws(() => plannerContentFromAssistant(message(dispatch(targets))));
-  }
+});
+
+test("规划解析器拒绝101个展开cell，即使每个target结构有效", () => {
+  const oneHundredAndOne = [
+    { assetId: assetId(0), testItemIds: itemPool },
+    { assetId: assetId(1), testItemIds: [itemPool[0]] },
+  ];
+  assert.equal(oneHundredAndOne.length, 2);
+  assert.equal(oneHundredAndOne.reduce((count, target) => count + target.testItemIds.length, 0), 101);
+  const value = dispatch(oneHundredAndOne);
+  assert.equal(validateContract("plannerDecisionContent", value), undefined);
+  assert.throws(() => plannerContentFromAssistant(message(value)), { code: "conflict", message: /展开单元数量/ });
+});
+
+test("规划解析器拒绝100个target各含100个不同testItem的10000个展开cell", () => {
+  const tenThousand = Array.from({ length: 100 }, (_, index) => ({
+    assetId: assetId(index),
+    testItemIds: itemPool,
+  }));
+  assert.equal(tenThousand.length, 100);
+  assert.ok(tenThousand.every((target) => target.testItemIds.length === 100));
+  assert.equal(tenThousand.reduce((count, target) => count + target.testItemIds.length, 0), 10000);
+  const value = dispatch(tenThousand);
+  assert.equal(validateContract("plannerDecisionContent", value), undefined);
+  assert.throws(() => plannerContentFromAssistant(message(value)), { code: "conflict", message: /展开单元数量/ });
 });
 
 test("规划说明必须trim后非空且不得超过4096个UTF-16字符", () => {
