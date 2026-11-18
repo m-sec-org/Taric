@@ -7,12 +7,23 @@ export type PlannerDecisionContent =
   | { kind: "hold" | "pause_project" | "seal_ready"; targets: []; reason: string };
 export type PlannerModelEvidence = { providerAttemptId: string; sessionId: string; inputContextRevision: number; outputContextRevision: number; assistantSequence: number };
 export type PlannerCommitRequest = { version: "eb.planner.commit/1"; engagementId: string; requestId: string; execution: EbJobExecution; decision: PlannerDecision; modelEvidence: PlannerModelEvidence };
-export type PlannerCommitResult = { version: "eb.planner.commit/1"; engagementId: string; jobId: string; decisionId: string; decisionDigest: string; kind: "dispatch" | "hold"; resultRef: string; resultDigest: string; currentControlRevision: number; effect: { kind: "none" } | { kind: "assignment"; assignmentId: string; jobId: string; workItemId: string } };
+export type PlannerAssignmentEffect = { assetId: string; testItemId: string; cellId: string; assignmentId: string; jobId: string; workItemId: string };
+type PlannerCommitResultBase = { version: "eb.planner.commit/1"; engagementId: string; jobId: string; decisionId: string; decisionDigest: string; resultRef: string; resultDigest: string; currentControlRevision: number };
+export type PlannerCommitResult = PlannerCommitResultBase & (
+  | { kind: "dispatch"; effect: { kind: "assignments"; assignments: PlannerAssignmentEffect[] } }
+  | { kind: "hold"; effect: { kind: "none" } }
+  | { kind: "pause_project"; effect: { kind: "project_paused"; revision: number; controlRevision: number } }
+  | { kind: "seal_ready"; effect: { kind: "seal_intent" } }
+);
+export type PlannerStoredCommitResult = PlannerCommitResult | (PlannerCommitResultBase & (
+  | { kind: "dispatch"; effect: { kind: "assignment"; assignmentId: string; jobId: string; workItemId: string } }
+  | { kind: "hold"; effect: { kind: "none" } }
+));
 export type PlannerProgressObservation = { reason: "input_too_large" } | { reason: "reservation_unavailable"; sessionId: string; inputContextRevision: number } | { reason: "output_invalid"; providerAttemptId: string; sessionId: string; assistantSequence: number } | { reason: "interrupted"; stage: "initialize" | "provider" | "history" | "commit" };
 export type PlannerProgressRequest = { version: "eb.planner.progress/1"; engagementId: string; requestId: string; jobId: string; fence: EbFence; observation: PlannerProgressObservation };
 export type PlannerProgressReceipt = { version: "eb.planner.progress/1"; engagementId: string; jobId: string; progressId: string; observedAt: string; principalId: string; attribution: "host_observed"; observation: PlannerProgressObservation };
 export type PlannerQueryRequest = { version: "eb.planner.query/1"; engagementId: string; jobId: string };
-export type PlannerQueryResult = { version: "eb.planner.query/1"; engagementId: string; jobId: string } & ({ state: "pending" } | { state: "host_blocked"; progress: PlannerProgressReceipt } | { state: "committed"; decision: PlannerDecision; receipt: PlannerCommitResult });
+export type PlannerQueryResult = { version: "eb.planner.query/1"; engagementId: string; jobId: string } & ({ state: "pending" } | { state: "host_blocked"; progress: PlannerProgressReceipt } | { state: "committed"; decision: PlannerDecision; receipt: PlannerStoredCommitResult });
 
 export type PlannerBudgetAmounts = { tokens: number; bytes: number; costMicros: number };
 export type PlannerBudgetLimits = { tokens: number; bytes: number; costMicros: number; currency: string };

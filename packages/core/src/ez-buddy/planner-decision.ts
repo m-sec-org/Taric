@@ -14,6 +14,7 @@ import { createAssignment, commitJobResult, validateExecution, readCurrentJob } 
 import { queryAssets, queryTestItems, queryScopeProjection } from "./engagement-scope.js";
 import { queryCoverage } from "./engagement-coverage.js";
 import { historicalExecution } from "./effects.js";
+import { changeEngagementState } from "./engagement-control.js";
 
 function reject(message: string): never { throw new DomainError("conflict", message); }
 const json = (value: unknown) => value as JsonValue;
@@ -148,6 +149,7 @@ export async function queryPlannerDecision(tx: EbTransaction, principal: EbPrinc
   tx.auditSuppressed = true;
   const row = await tx.sql.get<{ decision_body: string; receipt_body: string }>("SELECT * FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, request.jobId);
   const progress = await tx.sql.get<{ receipt_body: string }>("SELECT receipt_body FROM eb_planner_progress WHERE engagement_id=? AND job_id=? ORDER BY observed_at DESC,progress_id DESC LIMIT 1", principal.engagementId, request.jobId);
+  if (row) validateContract("plannerStoredCommitResult", JSON.parse(row.receipt_body));
   return row ? { ...request, state: "committed", decision: JSON.parse(row.decision_body), receipt: JSON.parse(row.receipt_body) } : progress ? { ...request, state: "host_blocked", progress: JSON.parse(progress.receipt_body) } : { ...request, state: "pending" };
 }
 
@@ -184,7 +186,13 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
   const { job, input, control } = await plannerBasicAccess(tx, principal, request.engagementId, request.execution.jobId);
   if (request.requestId !== `planner:commit:${job.job_id}` || request.decision.requestId !== request.requestId) reject("规划决定请求号必须绑定原任务");
   const prior = await priorRequest(tx, principal, "eb.planner.commit", json(request) as JsonObject);
-  if (prior) { tx.auditSuppressed = true; return prior; }
+  if (prior) {
+    const success = await tx.sql.get<{ request_digest: string; receipt_body: string }>("SELECT request_digest,receipt_body FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
+    if (!success || success.request_digest !== digest(json(request)) || !equal(JSON.parse(success.receipt_body), prior)) reject("规划历史回执缺少匹配的唯一成功决定");
+    validateContract("plannerStoredCommitResult", prior);
+    tx.auditSuppressed = true;
+    return prior;
+  }
   if (await tx.sql.get("SELECT 1 FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id)) throw new DomainError("idempotency_conflict", "同一规划任务已经有唯一决定");
   await validateExecution(tx, principal, request.execution);
   const context = await validatePlannerJob(tx, principal, job);
@@ -200,39 +208,70 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
   let effect: JsonObject = { kind: "none" };
   const decisionId = uuidv7(), decisionDigest = digest(json(request.decision));
   if (content.kind === "dispatch") {
-    const target = content.targets[0]!, testItemId = target.testItemIds[0]!;
-    const asset = (await queryAssets(tx, principal.engagementId)).find(a => a.assetId === target.assetId);
-    const testItem = (await queryTestItems(tx, principal.engagementId, input.planRevision)).find(item => item.testItemId === testItemId);
-    const oldAsset = frozen.items.find(item => item.domain === "asset" && item.id === target.assetId);
-    const oldItem = frozen.items.find(item => item.domain === "test_item" && item.id === testItemId);
-    const assetRecord = asset ? await transactionStore(tx).get(asset.assetId) : undefined;
-    const itemRow = await tx.sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE engagement_id=? AND test_item_id=?", principal.engagementId, testItemId);
+    const assets = await queryAssets(tx, principal.engagementId);
+    const testItems = await queryTestItems(tx, principal.engagementId, input.planRevision);
     const coverage = await queryCoverage(tx, principal.engagementId, input.scopeRevision, input.planRevision);
-    const cell = coverage.bindings.find(c => c.assetId === target.assetId && c.testItemId === testItemId);
-    const oldCell = cell ? frozen.items.find(item => item.domain === "coverage" && item.id === cell.cellId) : undefined;
-    const native = cell ? await transactionStore(tx).get(cell.cellId) : undefined;
-    if (!asset || !testItem || oldAsset?.domain !== "asset" || oldItem?.domain !== "test_item" || oldCell?.domain !== "coverage" || oldAsset.value.version !== assetRecord?.version || oldItem.value.version !== itemRow?.version || oldCell.value.version !== native?.version || native?.status !== "not_tested" || frozen.header.coverageProof.manifestRef !== coverage.manifestRef || !context.scope.assetIds.includes(asset.assetId) || !testItem.applicableAssetIds.includes(asset.assetId) || !context.scope.allowedActionCategories.includes(testItem.actionCategory) || context.scope.forbiddenActions.includes(testItem.actionCategory)) reject("规划目标不属于当前可初次派发的单元或版本已变化");
     const projection = await queryScopeProjection(tx, principal.engagementId, input.scopeRevision);
-    const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
-    const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
-    if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) reject("规划目标不满足当前范围目标及协议");
     const assignments = await tx.sql.all<{ task_manifest: string; phase: string; status: string }>("SELECT a.task_manifest,a.phase,j.status FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.engagement_id=?", principal.engagementId);
-    if (assignments.some(a => JSON.parse(a.task_manifest).coverageCellRefs.includes(cell!.cellId) && (a.phase !== "completed" || a.status !== "completed"))) reject("规划单元已有未解决分派");
+    const selected: { asset: typeof assets[number]; testItem: typeof testItems[number]; cell: typeof coverage.bindings[number] }[] = [];
+    const cellIds = new Set<string>();
+    for (const target of content.targets) for (const testItemId of target.testItemIds) {
+      const asset = assets.find(a => a.assetId === target.assetId);
+      const testItem = testItems.find(item => item.testItemId === testItemId);
+      const matches = coverage.bindings.filter(c => c.assetId === target.assetId && c.testItemId === testItemId);
+      if (matches.length !== 1) reject("规划目标必须精确对应唯一真实覆盖单元");
+      const cell = matches[0]!;
+      if (cellIds.has(cell.cellId)) reject("规划批次不能重复解析同一覆盖单元");
+      cellIds.add(cell.cellId);
+      const oldAsset = frozen.items.find(item => item.domain === "asset" && item.id === target.assetId);
+      const oldItem = frozen.items.find(item => item.domain === "test_item" && item.id === testItemId);
+      const oldCell = frozen.items.find(item => item.domain === "coverage" && item.id === cell.cellId);
+      const assetRecord = asset ? await transactionStore(tx).get(asset.assetId) : undefined;
+      const itemRow = await tx.sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE engagement_id=? AND test_item_id=?", principal.engagementId, testItemId);
+      const native = await transactionStore(tx).get(cell.cellId);
+      if (!asset || !testItem || oldAsset?.domain !== "asset" || oldItem?.domain !== "test_item" || oldCell?.domain !== "coverage" || oldAsset.value.version !== assetRecord?.version || oldItem.value.version !== itemRow?.version || oldCell.value.version !== native?.version || native?.status !== "not_tested" || frozen.header.coverageProof.manifestRef !== coverage.manifestRef || !context.scope.assetIds.includes(asset.assetId) || !testItem.applicableAssetIds.includes(asset.assetId) || !context.scope.allowedActionCategories.includes(testItem.actionCategory) || context.scope.forbiddenActions.includes(testItem.actionCategory)) reject("规划目标不属于当前可初次派发的单元或版本已变化");
+      const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
+      const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
+      if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) reject("规划目标不满足当前范围目标及协议");
+      if (assignments.some(a => JSON.parse(a.task_manifest).coverageCellRefs.includes(cell.cellId) && (a.phase !== "completed" || a.status !== "completed"))) reject("规划单元已有未解决分派");
+      selected.push({ asset, testItem, cell });
+    }
+    const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+    selected.sort((a, b) => compare(a.asset.assetId, b.asset.assetId) || compare(a.testItem.testItemId, b.testItem.testItemId) || compare(a.cell.cellId, b.cell.cellId));
     const occupied = new Set(jobs.filter(j => j.kind === "solver" && ["queued", "running"].includes(j.status)).map(j => j.job_id));
     for (const run of await tx.sql.all<{ job_id: string }>("SELECT j.job_id FROM eb_jobs j JOIN work_runs w ON w.work_item_id=j.work_item_id WHERE j.engagement_id=? AND j.kind='solver' AND w.status NOT IN ('completed','failed','cancelled','lost')", principal.engagementId)) occupied.add(run.job_id);
-    if (occupied.size >= context.plan.concurrencyLimit) reject("规划派发并发容量不足");
+    if (occupied.size + selected.length > context.plan.concurrencyLimit) reject("规划派发并发容量不足");
+    if (!Number.isSafeInteger(control.revision + selected.length)) reject("规划控制修订已经超出安全整数范围");
     const root = budgets.find(b => b.accountId === principal.engagementId)!, auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`)!;
     const budget = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };
     for (const key of ["tokens", "bytes", "costMicros"] as const) budget[key] = Math.min(Number(context.solver.budget[key]), root.limits[key] - root.reserved[key] - root.consumed[key], auth.limits[key] - auth.reserved[key] - auth.consumed[key]);
     if (budget.currency !== root.limits.currency || budget.currency !== auth.limits.currency || [budget.tokens, budget.bytes, budget.costMicros].some(v => !Number.isSafeInteger(v) || v <= 0)) reject("规划派发独立Solver预算不可用");
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
-    const taskManifest = { title: `初次测试：${asset.assetId}／${testItem.testItemId}`, objective: "仅对以下宿主冻结事实执行一次初次测试。只使用本次任务已批准的工具、范围和引用；不得扩展目标或补取凭据、Artifact正文。若现有权限与材料不足以满足验收标准，记录真实阻断，不得猜测、绕过或宣称完成。冻结事实：" + canonicalJson({ version: "eb.planner.solver-task/1", assetId: asset.assetId, canonicalTarget: asset.canonicalTarget, testItemId: testItem.testItemId, actionCategory: testItem.actionCategory, requiredEvidenceKinds: testItem.requiredEvidenceKinds }), acceptanceCriteria: [...testItem.acceptanceCriteria], coverageManifestRef: coverage.manifestRef, coverageCellRefs: [cell!.cellId], sourceRefs: [], credentialRefs: [] };
-    const assignment = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:assignment:${job.job_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: input.solverProcessingAuthorizationRef, deadlineAt, budget, taskManifest });
-    effect = { kind: "assignment", assignmentId: assignment.assignmentId!, jobId: assignment.jobId!, workItemId: assignment.workItemId! };
-  }
+    let currentRevision = control.revision;
+    const effects: JsonObject[] = [];
+    for (const { asset, testItem, cell } of selected) {
+      const taskManifest = { title: `初次测试：${asset.assetId}／${testItem.testItemId}`, objective: "仅对以下宿主冻结事实执行一次初次测试。只使用本次任务已批准的工具、范围和引用；不得扩展目标或补取凭据、Artifact正文。若现有权限与材料不足以满足验收标准，记录真实阻断，不得猜测、绕过或宣称完成。冻结事实：" + canonicalJson({ version: "eb.planner.solver-task/1", assetId: asset.assetId, canonicalTarget: asset.canonicalTarget, testItemId: testItem.testItemId, actionCategory: testItem.actionCategory, requiredEvidenceKinds: testItem.requiredEvidenceKinds }), acceptanceCriteria: [...testItem.acceptanceCriteria], coverageManifestRef: coverage.manifestRef, coverageCellRefs: [cell!.cellId], sourceRefs: [], credentialRefs: [] };
+      const assignment = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:assignment:${job.job_id}:${cell.cellId}`, expectedRevision: currentRevision, scopeRevision: input.scopeRevision, processingAuthorizationRef: input.solverProcessingAuthorizationRef, deadlineAt, budget, taskManifest });
+      currentRevision = Number(assignment.revision);
+      effects.push({ assetId: asset.assetId, testItemId: testItem.testItemId, cellId: cell.cellId, assignmentId: assignment.assignmentId!, jobId: assignment.jobId!, workItemId: assignment.workItemId! });
+    }
+    effect = { kind: "assignments", assignments: effects };
+  } else if (content.kind === "pause_project") {
+    if (!Number.isSafeInteger(context.product.revision + 1) || !Number.isSafeInteger(control.revision + 1)) reject("规划暂停修订已经超出安全整数范围");
+    effect = { kind: "project_paused", revision: context.product.revision + 1, controlRevision: control.revision + 1 };
+  } else if (content.kind === "seal_ready") effect = { kind: "seal_intent" };
+
   const result = await commitJobResult(tx, principal, request.execution, { decisionId, decisionDigest, kind: content.kind, effect });
-  const receipt = { version: "eb.planner.commit/1", engagementId: principal.engagementId, jobId: job.job_id, decisionId, decisionDigest, kind: content.kind, resultRef: result.resultRef!, resultDigest: result.resultDigest!, currentControlRevision: control.revision + (effect.kind === "assignment" ? 1 : 0), effect };
+  if (content.kind === "pause_project") {
+    const state = await changeEngagementState(tx, principal, { expectedRevision: context.product.revision, expectedControlRevision: control.revision, ownerHost: control.owner_host, managerEpoch: control.manager_epoch, recoveryIncarnation: control.recovery_incarnation }, "paused", "eb.planner.commit");
+    if (!equal(effect, { kind: "project_paused", ...state })) reject("规划暂停实际修订与结果效果不符");
+  }
+  const actualControl = await requireControl(tx.sql, principal.engagementId, principal.id);
+  const expectedRevision = control.revision + (effect.kind === "assignments" ? (effect.assignments as JsonValue[]).length : Number(effect.kind === "project_paused"));
+  if (actualControl.revision !== expectedRevision) reject("规划批次实际控制修订与效果不符");
+  const receipt = { version: "eb.planner.commit/1", engagementId: principal.engagementId, jobId: job.job_id, decisionId, decisionDigest, kind: content.kind, resultRef: result.resultRef!, resultDigest: result.resultDigest!, currentControlRevision: actualControl.revision, effect };
   validateContract("plannerCommitResult", receipt);
+  tx.auditMetadata = { decision_id: decisionId, decision_digest: decisionDigest, job_id: job.job_id, model_evidence: json(request.modelEvidence) };
   await tx.sql.run("INSERT INTO eb_planner_decisions VALUES(?,?,?,?,?,?,?)", principal.engagementId, job.job_id, decisionId, request.requestId, digest(json(request)), canonicalJson(json(request.decision)), canonicalJson(receipt));
   await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL,revision=revision+1 WHERE engagement_id=? AND pending_job_id=?", principal.engagementId, job.job_id);
   return rememberRequest(tx, principal, "eb.planner.commit", json(request) as JsonObject, receipt);

@@ -1,0 +1,132 @@
+{
+  "sourceSha": "6eac726331c2b28ff4a44dcdd40cbece46a7ec31",
+  "host": {
+    "id": "主机一",
+    "role": "host",
+    "engagement_id": "01a1ec45-9dc2-7cb4-b748-7945f4650b5b",
+    "capabilities": [
+      "read",
+      "propose",
+      "work",
+      "checkpoint",
+      "action",
+      "content",
+      "provider_request",
+      "provider_settle",
+      "provider_read"
+    ],
+    "transport_verified": true
+  },
+  "request": {
+    "version": "eb.planner.commit/1",
+    "engagementId": "01a1ec45-9dc2-7cb4-b748-7945f4650b5b",
+    "requestId": "planner:commit:01a1ec45-a1fc-7284-ba99-117af06a7545",
+    "execution": {
+      "jobId": "01a1ec45-a1fc-7284-ba99-117af06a7545",
+      "workItemId": "01a1ec45-a1f9-7af5-b142-a96b23b63970",
+      "kind": "planner",
+      "fence": {
+        "workItemId": "01a1ec45-a1f9-7af5-b142-a96b23b63970",
+        "runId": "01a1ec45-a234-7182-8194-92415f7f8637",
+        "attemptId": "01a1ec45-a239-7ccc-8242-d0ac85e8abcc",
+        "generation": 1,
+        "owner": "主机一",
+        "managerEpoch": 1
+      },
+      "input": {
+        "version": "eb.planner.job-input/1",
+        "snapshotId": "01a1ec45-a18a-7cfe-963d-a284ee5daff5",
+        "snapshotDigest": "sha256:dc57ae6073bbfc25a7ff5c740de4fc3d805585c58675968d521405642f731ddc",
+        "semanticDigest": "sha256:2db41dd1103a1941a0aa7a6d3eff7483dbde686a0b971cfc4a4a92117e376776",
+        "scopeRevision": "01a1ec45-a008-7ffb-b73c-2d5f054d50c8",
+        "planRevision": "01a1ec45-a023-7ebd-8162-cfe280367c5c",
+        "controlRevision": 2,
+        "productRevision": 7,
+        "managerEpoch": 1,
+        "executionGeneration": 0,
+        "processingAuthorizationRef": "01a1ec45-a0ce-7439-97a9-78af434bdaad",
+        "policyDigest": "sha256:1186cb571f9cd48dfcb39909d8629f509af0c3d65d145b42b490449fd7ccab25",
+        "promptDigest": "sha256:74bbdf62d7a69739b72f1636f2299728800521cc08ad87be7dff03633735fd98",
+        "modelRef": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "solverProcessingAuthorizationRef": "01a1ec45-a0c8-7e27-a199-fb5a6d186bb6",
+        "deadlineAt": "2026-11-18T01:39:08.373Z"
+      }
+    },
+    "decision": {
+      "version": 1,
+      "requestId": "planner:commit:01a1ec45-a1fc-7284-ba99-117af06a7545",
+      "engagementId": "01a1ec45-9dc2-7cb4-b748-7945f4650b5b",
+      "expectedRevision": 2,
+      "snapshotDigest": "sha256:dc57ae6073bbfc25a7ff5c740de4fc3d805585c58675968d521405642f731ddc",
+      "scopeRevision": "01a1ec45-a008-7ffb-b73c-2d5f054d50c8",
+      "planRevision": "01a1ec45-a023-7ebd-8162-cfe280367c5c",
+      "kind": "dispatch",
+      "targets": [
+        {
+          "assetId": "01a1ec45-9de3-70cb-9b21-4ed3ca794030",
+          "testItemIds": [
+            "01a1ec45-9df2-7f3d-8bb8-b29af3c598c2"
+          ]
+        }
+      ],
+      "reason": "当前冻结事实允许此决定",
+      "policyDigest": "sha256:1186cb571f9cd48dfcb39909d8629f509af0c3d65d145b42b490449fd7ccab25"
+    },
+    "modelEvidence": {
+      "providerAttemptId": "01a1ec45-a260-721a-8388-048f3a090f74",
+      "sessionId": "规划模型-01a1ec45-a239-7ccc-8242-d0ac85e8abcc",
+      "inputContextRevision": 1,
+      "outputContextRevision": 2,
+      "assistantSequence": 2
+    }
+  },
+  "receipt": {
+    "version": "eb.planner.commit/1",
+    "engagementId": "01a1ec45-9dc2-7cb4-b748-7945f4650b5b",
+    "jobId": "01a1ec45-a1fc-7284-ba99-117af06a7545",
+    "decisionId": "01a1ec45-a324-77b3-9b56-40a45cb5446c",
+    "decisionDigest": "sha256:2659876e0026904cca62c64ab2f505ee3ed8d6b4bc3bead05cef8f6f891282a4",
+    "kind": "dispatch",
+    "resultRef": "01a1ec45-a32e-749f-89c2-1a63f5a2941d",
+    "resultDigest": "sha256:d3c69cf1e81335cb59fefb63db9877a19dec19422ec07b75f3400f28def236d2",
+    "currentControlRevision": 3,
+    "effect": {
+      "kind": "assignment",
+      "assignmentId": "01a1ec45-a32b-71c6-b70f-24034958301f",
+      "jobId": "01a1ec45-a32b-7266-9d5d-f43a9f6e66de",
+      "workItemId": "01a1ec45-a32a-79a8-a090-e97aa57dd64a"
+    }
+  },
+  "stored": {
+    "engagement_id": "01a1ec45-9dc2-7cb4-b748-7945f4650b5b",
+    "job_id": "01a1ec45-a1fc-7284-ba99-117af06a7545",
+    "decision_id": "01a1ec45-a324-77b3-9b56-40a45cb5446c",
+    "request_id": "planner:commit:01a1ec45-a1fc-7284-ba99-117af06a7545",
+    "request_digest": "sha256:2b564f4e6e75d66fc579f5b9edfb535b05ca2797e80c1344f3d21817cf2be878",
+    "decision_body": "{\"engagementId\":\"01a1ec45-9dc2-7cb4-b748-7945f4650b5b\",\"expectedRevision\":2,\"kind\":\"dispatch\",\"planRevision\":\"01a1ec45-a023-7ebd-8162-cfe280367c5c\",\"policyDigest\":\"sha256:1186cb571f9cd48dfcb39909d8629f509af0c3d65d145b42b490449fd7ccab25\",\"reason\":\"当前冻结事实允许此决定\",\"requestId\":\"planner:commit:01a1ec45-a1fc-7284-ba99-117af06a7545\",\"scopeRevision\":\"01a1ec45-a008-7ffb-b73c-2d5f054d50c8\",\"snapshotDigest\":\"sha256:dc57ae6073bbfc25a7ff5c740de4fc3d805585c58675968d521405642f731ddc\",\"targets\":[{\"assetId\":\"01a1ec45-9de3-70cb-9b21-4ed3ca794030\",\"testItemIds\":[\"01a1ec45-9df2-7f3d-8bb8-b29af3c598c2\"]}],\"version\":1}",
+    "receipt_body": "{\"currentControlRevision\":3,\"decisionDigest\":\"sha256:2659876e0026904cca62c64ab2f505ee3ed8d6b4bc3bead05cef8f6f891282a4\",\"decisionId\":\"01a1ec45-a324-77b3-9b56-40a45cb5446c\",\"effect\":{\"assignmentId\":\"01a1ec45-a32b-71c6-b70f-24034958301f\",\"jobId\":\"01a1ec45-a32b-7266-9d5d-f43a9f6e66de\",\"kind\":\"assignment\",\"workItemId\":\"01a1ec45-a32a-79a8-a090-e97aa57dd64a\"},\"engagementId\":\"01a1ec45-9dc2-7cb4-b748-7945f4650b5b\",\"jobId\":\"01a1ec45-a1fc-7284-ba99-117af06a7545\",\"kind\":\"dispatch\",\"resultDigest\":\"sha256:d3c69cf1e81335cb59fefb63db9877a19dec19422ec07b75f3400f28def236d2\",\"resultRef\":\"01a1ec45-a32e-749f-89c2-1a63f5a2941d\",\"version\":\"eb.planner.commit/1\"}"
+  },
+  "result": {
+    "result_ref": "01a1ec45-a32e-749f-89c2-1a63f5a2941d",
+    "job_id": "01a1ec45-a1fc-7284-ba99-117af06a7545",
+    "execution_body": "{\"jobId\":\"01a1ec45-a1fc-7284-ba99-117af06a7545\",\"workItemId\":\"01a1ec45-a1f9-7af5-b142-a96b23b63970\",\"kind\":\"planner\",\"fence\":{\"workItemId\":\"01a1ec45-a1f9-7af5-b142-a96b23b63970\",\"runId\":\"01a1ec45-a234-7182-8194-92415f7f8637\",\"attemptId\":\"01a1ec45-a239-7ccc-8242-d0ac85e8abcc\",\"generation\":1,\"owner\":\"主机一\",\"managerEpoch\":1},\"input\":{\"version\":\"eb.planner.job-input/1\",\"snapshotId\":\"01a1ec45-a18a-7cfe-963d-a284ee5daff5\",\"snapshotDigest\":\"sha256:dc57ae6073bbfc25a7ff5c740de4fc3d805585c58675968d521405642f731ddc\",\"semanticDigest\":\"sha256:2db41dd1103a1941a0aa7a6d3eff7483dbde686a0b971cfc4a4a92117e376776\",\"scopeRevision\":\"01a1ec45-a008-7ffb-b73c-2d5f054d50c8\",\"planRevision\":\"01a1ec45-a023-7ebd-8162-cfe280367c5c\",\"controlRevision\":2,\"productRevision\":7,\"managerEpoch\":1,\"executionGeneration\":0,\"processingAuthorizationRef\":\"01a1ec45-a0ce-7439-97a9-78af434bdaad\",\"policyDigest\":\"sha256:1186cb571f9cd48dfcb39909d8629f509af0c3d65d145b42b490449fd7ccab25\",\"promptDigest\":\"sha256:74bbdf62d7a69739b72f1636f2299728800521cc08ad87be7dff03633735fd98\",\"modelRef\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"solverProcessingAuthorizationRef\":\"01a1ec45-a0c8-7e27-a199-fb5a6d186bb6\",\"deadlineAt\":\"2026-11-18T01:39:08.373Z\"}}",
+    "result_body": "{\"decisionId\":\"01a1ec45-a324-77b3-9b56-40a45cb5446c\",\"decisionDigest\":\"sha256:2659876e0026904cca62c64ab2f505ee3ed8d6b4bc3bead05cef8f6f891282a4\",\"kind\":\"dispatch\",\"effect\":{\"kind\":\"assignment\",\"assignmentId\":\"01a1ec45-a32b-71c6-b70f-24034958301f\",\"jobId\":\"01a1ec45-a32b-7266-9d5d-f43a9f6e66de\",\"workItemId\":\"01a1ec45-a32a-79a8-a090-e97aa57dd64a\"}}",
+    "result_digest": "sha256:d3c69cf1e81335cb59fefb63db9877a19dec19422ec07b75f3400f28def236d2",
+    "submitted_by": "主机一"
+  },
+  "ledger": {
+    "engagement_id": "01a1ec45-9dc2-7cb4-b748-7945f4650b5b",
+    "request_id": "planner:commit:01a1ec45-a1fc-7284-ba99-117af06a7545",
+    "operation": "eb.planner.commit",
+    "principal": "host:主机一",
+    "request_hash": "sha256:2b564f4e6e75d66fc579f5b9edfb535b05ca2797e80c1344f3d21817cf2be878",
+    "result": "{\"version\":\"eb.planner.commit/1\",\"engagementId\":\"01a1ec45-9dc2-7cb4-b748-7945f4650b5b\",\"jobId\":\"01a1ec45-a1fc-7284-ba99-117af06a7545\",\"decisionId\":\"01a1ec45-a324-77b3-9b56-40a45cb5446c\",\"decisionDigest\":\"sha256:2659876e0026904cca62c64ab2f505ee3ed8d6b4bc3bead05cef8f6f891282a4\",\"kind\":\"dispatch\",\"resultRef\":\"01a1ec45-a32e-749f-89c2-1a63f5a2941d\",\"resultDigest\":\"sha256:d3c69cf1e81335cb59fefb63db9877a19dec19422ec07b75f3400f28def236d2\",\"currentControlRevision\":3,\"effect\":{\"kind\":\"assignment\",\"assignmentId\":\"01a1ec45-a32b-71c6-b70f-24034958301f\",\"jobId\":\"01a1ec45-a32b-7266-9d5d-f43a9f6e66de\",\"workItemId\":\"01a1ec45-a32a-79a8-a090-e97aa57dd64a\"}}"
+  },
+  "databaseSha256": "a3b1d2475e60b6003ba6df244bed033135167871750c079e3b7d91e86c5e7f82",
+  "bodySha256": {
+    "decision_body": "2659876e0026904cca62c64ab2f505ee3ed8d6b4bc3bead05cef8f6f891282a4",
+    "receipt_body": "98b887068654589ee536354527645abc92d79c354bcd0363d4a90c0ae616906b",
+    "result_body": "f515a3de1b47d31b05fdceb712f55b0b0256d79f584f81446620192ab5c3b9c1",
+    "result": "75843a3befee3d293ccdd428bba79b65557563e53fab55fd36c41916c44838f4"
+  }
+}

@@ -2,17 +2,16 @@ import { join } from "node:path";
 import { createPrincipal, uuidv7, digest } from "../../../core/dist/index.js";
 import { uploadEbArtifact, completeEbRecovery, signedReceipt } from "../../../core/test/helpers/ez-buddy.mjs";
 
-export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1, options: { promptDigest?: string } = {}) {
+export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1, options: { promptDigest?: string; assetCount?: number } = {}) {
   const engagement = await f.dispatch("eb.engagement.create", f.operator, { requestId: uuidv7(), expectedRevision: 0, name: "覆盖项目", clientProjectId: "客户一", testWindow: { startsAt: new Date(Date.now()-60000).toISOString(), endsAt: new Date(Date.now()+3600000).toISOString() }, authorizationMaterialRefs: [], roeRefs: [] });
   const engagementId = engagement.engagementId;
   const actor = createPrincipal("operator", f.operator.id, engagementId);
   const host = createPrincipal("host", f.host.id, engagementId);
   const call = (op, body) => f.dispatch(op, actor, { engagementId, ...body });
   const query = () => call("eb.engagement.query", {});
-  const assets = await call("eb.asset.put", { requestId: uuidv7(), expectedRevision: 1, assets: [{ kind: "url", canonicalTarget: "http://127.0.0.1/", tags: [] }] });
-  const assetId = assets.assets[0].assetId;
-  const items = await call("eb.test-item.put", { requestId: uuidv7(), expectedRevision: assets.revision, testItems: Array.from({ length: count }, (_, index) => ({ actionCategory: "读取", applicableAssetIds: [assetId], acceptanceCriteria: [`保留响应${index}`], requiredEvidenceKinds: ["http"], riskTags: [] })) });
-  const scopeInput = { assetIds: [assetId], excludedTargets: [], allowedActionCategories: ["读取"], forbiddenActions: ["destructive"], allowedProtocols: ["http"], allowedPorts: [80], validFrom: engagement.testWindow.startsAt, validUntil: null, credentialUseRule: { mode: "none", allowedRefs: [] }, sourceRefs: [], transportPolicy: { methods: ["GET", "POST"], dns: { require_pinned_addresses: true, reject_private_addresses: false, max_addresses: 1 }, redirects: { max_hops: 0, same_scope_only: true } } };
+  const assets = await call("eb.asset.put", { requestId: uuidv7(), expectedRevision: 1, assets: Array.from({ length: options.assetCount ?? 1 }, (_, i) => ({ kind: "url", canonicalTarget: `http://127.0.0.1/${i}`, tags: [] })) });
+  const items = await call("eb.test-item.put", { requestId: uuidv7(), expectedRevision: assets.revision, testItems: Array.from({ length: count }, (_, index) => ({ actionCategory: "读取", applicableAssetIds: assets.assets.map(a => a.assetId), acceptanceCriteria: [`保留响应${index}`], requiredEvidenceKinds: ["http"], riskTags: [] })) });
+  const scopeInput = { assetIds: assets.assets.map(a => a.assetId), excludedTargets: [], allowedActionCategories: ["读取"], forbiddenActions: ["destructive"], allowedProtocols: ["http"], allowedPorts: [80], validFrom: engagement.testWindow.startsAt, validUntil: null, credentialUseRule: { mode: "none", allowedRefs: [] }, sourceRefs: [], transportPolicy: { methods: ["GET", "POST"], dns: { require_pinned_addresses: true, reject_private_addresses: false, max_addresses: 1 }, redirects: { max_hops: 0, same_scope_only: true } } };
   const request = { engagementId, requestId: uuidv7(), expectedRevision: items.revision, revision: scopeInput };
   const { buildScopeArtifact } = await import("../../../core/dist/index.js");
   const bytes = buildScopeArtifact(engagement, assets.assets, request, actor.id);

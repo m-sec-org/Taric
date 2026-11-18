@@ -66,16 +66,27 @@ export async function controlEngagement(tx: EbTransaction, actor: EbPrincipal, r
     if (!["paused", "running"].includes(product.status)) throw new DomainError("conflict", "只有暂停项目或已运行项目可以恢复");
     await resumeAdmission(tx, actor, request as EngagementResumeRequest, control, config);
   }
-  const changed = resume ? product.status === "paused" : product.status !== "paused";
+  const state = await changeEngagementState(tx, actor, request, resume ? "running" : "paused", operation);
+  const receipt: EngagementControlReceipt = { version: request.version, engagementId: actor.engagementId, requestId: request.requestId, status: resume ? "running" : "paused", revision: state.revision, controlRevision: state.controlRevision, managerEpoch: control.manager_epoch, recoveryIncarnation: control.recovery_incarnation, executionGeneration: control.execution_generation, ownerHost: control.owner_host };
+  return rememberRequest(tx, actor, operation, business, receipt);
+}
+
+/** 已完成调用方准入的事务内状态转换；不建立公共操作或请求账本。 */
+export async function changeEngagementState(tx: EbTransaction, actor: EbPrincipal, expected: { expectedRevision: number; expectedControlRevision: number; ownerHost: string; managerEpoch: number; recoveryIncarnation: string }, status: "running" | "paused", operation: string): Promise<{ revision: number; controlRevision: number }> {
+  const store = transactionStore(tx), product = await productEngagement(store, tx.sql, actor.engagementId);
+  const control = await requireControl(tx.sql, actor.engagementId);
+  if (control.owner_host !== expected.ownerHost || control.manager_epoch !== expected.managerEpoch || control.recovery_incarnation !== expected.recoveryIncarnation || product.revision !== expected.expectedRevision || control.revision !== expected.expectedControlRevision) throw new DomainError("stale_version", "当前项目归属或双控制修订已经过期");
+  const record = (await store.get(actor.engagementId))!;
+  if (!product.active || record.sealed || ["sealing", "published", "closed", "archived"].includes(product.status)) throw new DomainError("conflict", "控制仅允许当前活动且未封存的项目");
+  const changed = product.status !== status;
   if (changed) {
     if (!Number.isSafeInteger(product.revision + 1) || !Number.isSafeInteger(control.revision + 1)) throw new DomainError("conflict", "控制修订已经超出安全整数范围");
     const metadata = structuredClone(record.eb_workbench) as unknown as EngagementMetadata;
-    metadata.status = resume ? "ready" : "paused";
+    metadata.status = status === "running" ? "ready" : "paused";
     metadata.revision++;
     await updateEngagement(store, record, metadata, operation, actor.id);
     const updated = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND recovery_incarnation=? AND owner_host=?", actor.engagementId, control.revision, control.manager_epoch, control.recovery_incarnation, control.owner_host);
     if (updated.changes !== 1) throw new DomainError("stale_version", "控制修订 CAS 失败");
   }
-  const receipt: EngagementControlReceipt = { version: request.version, engagementId: actor.engagementId, requestId: request.requestId, status: resume ? "running" : "paused", revision: product.revision + Number(changed), controlRevision: control.revision + Number(changed), managerEpoch: control.manager_epoch, recoveryIncarnation: control.recovery_incarnation, executionGeneration: control.execution_generation, ownerHost: control.owner_host };
-  return rememberRequest(tx, actor, operation, business, receipt);
+  return { revision: product.revision + Number(changed), controlRevision: control.revision + Number(changed) };
 }

@@ -80,14 +80,18 @@ test("同内容新快照只改变证据摘要，权限和策略负例不改变�
   });
 });
 
-test("唯一决定合同接受所有种类并拒绝重复业务目标", async () => {
+test("唯一决定合同接受四类内容且唯一解析器拒绝重复业务目标", async () => {
   const { validateContract } = await import("../../core/dist/index.js");
+  const { plannerContentFromAssistant } = await import("../../core/dist/ez-buddy/planner-decision.js");
   const base = { version: 1, requestId: "决定一", engagementId: uuidv7(), expectedRevision: 0, snapshotDigest: digest({}), scopeRevision: uuidv7(), planRevision: uuidv7(), policyDigest: digest({}), reason: "等待真实前提" };
-  for (const kind of ["dispatch", "continue", "stop", "hold", "pause_project", "seal_ready"]) {
-    const targets = ["dispatch", "continue", "stop"].includes(kind) ? [{ assetId: "资产一", testItemIds: ["测试一"], ...(kind === "dispatch" ? {} : { assignmentId: "分派一" }) }] : [];
+  const assetId = uuidv7(), testItemId = uuidv7();
+  for (const kind of ["dispatch", "hold", "pause_project", "seal_ready"]) {
+    const targets = kind === "dispatch" ? [{ assetId, testItemIds: [testItemId] }] : [];
     expect(() => validateContract("plannerDecision", { ...base, kind, targets })).not.toThrow();
   }
-  expect(() => validateContract("plannerDecision", { ...base, kind: "dispatch", targets: [{ assetId: "资产一", testItemIds: ["测试一"] }, { assetId: "资产一", testItemIds: ["测试二"] }] })).toThrow();
+  for (const kind of ["continue", "stop"]) expect(() => validateContract("plannerDecision", { ...base, kind, targets: [] })).toThrow();
+  const content = { kind: "dispatch", reason: base.reason, targets: [{ assetId, testItemIds: [testItemId] }, { assetId, testItemIds: [uuidv7()] }] };
+  expect(() => plannerContentFromAssistant({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: JSON.stringify(content) }] })).toThrow();
 });
 
 test("Planner 自身惰性预算与使用量不自触发，真实超支和未知状态仍可见", async () => {

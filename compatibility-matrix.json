@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:c2cc42dd02addd378bbbd5d81c12e92e2dde69000e34338aee6aabe641611570",
+      "implementation_digest": "sha256:06a12543a13c944fc895d406e515ab689fec5f94464e5cb63032f08cd59deba2",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/12",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -90,6 +90,7 @@
         "plannerModelEvidence",
         "plannerCommitRequest",
         "plannerCommitResult",
+        "plannerStoredCommitResult",
         "plannerProgressObservation",
         "plannerProgressRequest",
         "plannerProgressReceipt",
@@ -928,7 +929,7 @@
         "host"
       ],
       "request_schema": "plannerCommitRequest",
-      "response_schema": "plannerCommitResult",
+      "response_schema": "plannerStoredCommitResult",
       "errors": [
         "validation_error",
         "authorization_error",
