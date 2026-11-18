@@ -209,7 +209,8 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
   const plannerAuthorizationBudget = budgets.find(value => value.accountId === `authorization:${input.processingAuthorizationRef}`);
   const plannerJobBudget = budgets.find(value => value.accountId === `job:${job.job_id}`);
   const requiredBudgets = [rootBudget, plannerAuthorizationBudget, plannerJobBudget];
-  if (requiredBudgets.some(value => !value || value.overdrawn)) reject("规划提交遇到超额或缺失的当前预算账户");
+  if (budgets.some(value => value.overdrawn)) reject("规划提交遇到超额账户");
+  if (requiredBudgets.some(value => !value)) reject("规划提交遇到缺失的当前预算账户");
   if (content.kind === "pause_project" && requiredBudgets.some(value =>
     (["tokens", "bytes", "costMicros"] as const).some(key => value!.limits[key] - value!.reserved[key] - value!.consumed[key] <= 0)
   )) reject("规划暂停遇到零余额账户");

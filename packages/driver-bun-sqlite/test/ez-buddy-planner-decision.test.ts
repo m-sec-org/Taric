@@ -74,23 +74,30 @@ test("两条SQLite连接争用同一规划决定仅建立一个效果", async ()
   });
 });
 
-test("规划余额归零时模型暂停拒绝且事务无副作用", async () => {
+for (const dimension of ["tokens", "bytes", "costMicros"] as const) test(`规划${dimension}三层余额归零时模型暂停拒绝且事务无副作用`, async () => {
   await withEbAuthority(async f => {
     const dispatch = f.dispatch;
-    f.dispatch = (op, principal, request) => dispatch(op, principal, op === "eb.provider.begin" ? { ...request, reserve: { ...request.reserve, tokens: 1 } } : request);
-    const { p, request } = await prepareDecision(f, "pause_project", {
-      beforeTick: async (_f, planner) => { planner.authorizationInput = { ...planner.authorizationInput, budget: { ...planner.budget, tokens: 1 } }; }
-    });
-    const facts = await f.driver.all("SELECT account_id,token_limit,reserved_tokens,consumed_tokens,overdrawn FROM eb_provider_budget_accounts WHERE engagement_id=? ORDER BY account_id", p.engagementId);
-    const relevant = facts.filter(row => row.account_id === `authorization:${request.execution.input.processingAuthorizationRef}` || row.account_id === `job:${request.execution.jobId}`);
-    expect(relevant).toHaveLength(2);
-    expect(relevant.every(row => row.token_limit === 1 && row.reserved_tokens === 0 && row.consumed_tokens === 1 && row.overdrawn === 0)).toBe(true);
+    const planKey = { tokens: "tokenLimit", bytes: "bytesLimit", costMicros: "costLimitMicros" }[dimension];
+    const accountKey = { tokens: "tokens", bytes: "bytes", costMicros: "cost_micros" }[dimension];
+    const limitKey = { tokens: "token_limit", bytes: "byte_limit", costMicros: "cost_limit_micros" }[dimension];
+    f.dispatch = (op, principal, request) => dispatch(op, principal,
+      op === "eb.provider.begin" ? { ...request, reserve: { ...request.reserve, [dimension]: 1 } } :
+      op === "eb.processing.authorize" ? { ...request, budget: { ...request.budget, [dimension]: 1 } } :
+      op === "eb.plan.commit" ? { ...request, revision: { ...request.revision, budgets: { ...request.revision.budgets, [planKey]: 1 } } } : request);
+    const { p, request } = await prepareDecision(f, "pause_project");
+    const facts = await f.driver.all("SELECT * FROM eb_provider_budget_accounts WHERE engagement_id=? ORDER BY account_id", p.engagementId);
+    const relevant = facts.filter(row => row.account_id === p.engagementId || row.account_id === `authorization:${request.execution.input.processingAuthorizationRef}` || row.account_id === `job:${request.execution.jobId}`);
+    expect(relevant).toHaveLength(3);
+    expect(relevant.every(row => row[limitKey] === 1 && row[`reserved_${accountKey}`] === 0 && row[`consumed_${accountKey}`] === 1 && row.overdrawn === 0)).toBe(true);
     expect((await p.query()).status).toBe("running");
     const tables = ["eb_planner_decisions", "eb_job_results", "eb_runtime_effects", "eb_authority_requests"];
     const before = await Promise.all(tables.map(table => f.driver.get(`SELECT COUNT(*) AS count FROM ${table}`)));
+    const providers = await f.driver.all("SELECT * FROM eb_provider_requests WHERE engagement_id=? ORDER BY provider_attempt_id", p.engagementId);
     await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toBeDefined();
     expect((await p.query()).status).toBe("running");
     for (const [index, table] of tables.entries()) expect(await f.driver.get(`SELECT COUNT(*) AS count FROM ${table}`)).toEqual(before[index]);
+    expect(await f.driver.all("SELECT * FROM eb_provider_budget_accounts WHERE engagement_id=? ORDER BY account_id", p.engagementId)).toEqual(facts);
+    expect(await f.driver.all("SELECT * FROM eb_provider_requests WHERE engagement_id=? ORDER BY provider_attempt_id", p.engagementId)).toEqual(providers);
   });
 });
 
