@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { AuthorityStore, PostgresAuthorityStore, ContractValidationError, POSTGRES_MIGRATIONS, AUTHORITY_BACKEND_METHODS, AUTHORITY_SQL_SCHEMA_VERSION, uuidv7 } from "../dist/index.js";
+import { selectionPrimaryKey, invalidSelectionPrimaryKeys } from "./helpers/postgres-selection-layout.mjs";
 
 test("PostgreSQL uses the shared complete Core method surface without startup queries", async () => {
   let queries = 0;
@@ -123,3 +124,43 @@ test("PostgreSQL 禁用迁移且缺少授权选择布局时在执行前拒绝", 
     assert.equal(statements.some(sql => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(sql)), false);
   } finally { await store.close(); }
 });
+
+for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectionPrimaryKeys]) {
+  test(`PostgreSQL 禁用迁移检查授权选择主键：${label}`, async () => {
+    const statements = [];
+    const schema = "isolated_selection";
+    const store = new PostgresAuthorityStore({ async query(sql, values = []) {
+      statements.push({ sql, values });
+      if (sql.includes("information_schema.columns")) return { rows: [
+        { table_name: "metadata", column_name: "value", data_type: "text" },
+        { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
+        ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
+      ] };
+      if (sql.includes("pg_catalog.pg_constraint")) return { rows: overrides === null ? [] : [selectionPrimaryKey(schema, overrides)] };
+      if (sql.includes("key='schema_version'")) return { rows: [{ value: SCHEMA_VERSION }] };
+      if (sql.includes("key='storage_format'")) return { rows: [{ value: AUTHORITY_SQL_SCHEMA_VERSION }] };
+      if (sql.includes("key='authority_id'")) return { rows: [{ value: uuidv7() }] };
+      assert.ok(["BEGIN ISOLATION LEVEL READ COMMITTED", "COMMIT", "ROLLBACK"].includes(sql), "只允许目录读取与原有事务命令");
+      return { rows: [] };
+    } }, { schema, migrate: false });
+    try {
+      if (label === "合法单列主键") {
+        await store.migrate();
+        assert.equal(store.manifest().primitive_state, "ready");
+        assert.equal(statements.at(-1).sql, "COMMIT");
+      } else {
+        await assert.rejects(store.migrate(), error => {
+          assert.equal(error.code, "unsupported_schema_version");
+          assert.equal(error.details.failed_marker, "authority.layout");
+          assert.deepEqual(error.details.missing, ["<redacted>"]);
+          return true;
+        });
+        assert.equal(store.manifest().primitive_state, "uninitialized");
+        assert.equal(statements.at(-1).sql, "ROLLBACK");
+      }
+      const catalog = statements.find(({ sql }) => sql.includes("pg_catalog.pg_constraint"));
+      assert.deepEqual(catalog?.values, [schema, "eb_planner_authorization_selections"]);
+      assert.equal(statements.some(({ sql }) => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(sql)), false);
+    } finally { await store.close(); }
+  });
+}

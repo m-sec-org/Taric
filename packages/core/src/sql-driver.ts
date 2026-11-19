@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { uuidv7 } from "./identity.js";
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { compatibilityDiagnosticDetails, ContractValidationError } from "./validation.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingPlannerAuthorizationSelectionColumns } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingPlannerAuthorizationSelectionLayout } from "./sql-schema.js";
 
 /** Bun 运行时没有 node:sqlite 内置模块：延迟到构造 node 驱动时才加载，
  * 让本模块（以及整个 core barrel）可在注入第三方驱动的宿主中被导入。 */
@@ -263,7 +263,7 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         const missing = [
           ...(metadata ? [] : ["metadata.value"]),
           ...(proposals ? [] : ["proposals.expected_version"]),
-          ...missingPlannerAuthorizationSelectionColumns(prior.rows),
+          ...await missingPlannerAuthorizationSelectionLayout(client, this.schema, prior.rows),
         ];
         if (missing.length) throw new ContractValidationError("unsupported_schema_version", "PostgreSQL authority storage format is incompatible", compatibilityDiagnosticDetails({ backend: "postgresql", expected: { storage_format: AUTHORITY_SQL_SCHEMA_VERSION, proposal_identity: "v1" }, failed_marker: "authority.layout", missing }));
         const schema = (await client.query<{ value: string }>(`SELECT value FROM ${this.quotedSchema}.metadata WHERE key='schema_version'`)).rows[0]?.value;

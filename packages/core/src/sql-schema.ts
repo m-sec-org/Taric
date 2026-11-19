@@ -1,13 +1,36 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
+import type { PostgresQueryable } from "./sql-driver.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
 export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/12";
-/** 存储格式标记保持兼容。禁用迁移的 PostgreSQL 应检查新增关系。 */
-export function missingPlannerAuthorizationSelectionColumns(columns: readonly { table_name: string; column_name: string; data_type?: string }[]): string[] {
+/** 两条 PostgreSQL 布局门共享只读检查；不创建或修复关系。 */
+export async function missingPlannerAuthorizationSelectionLayout(client: PostgresQueryable, schema: string, columns: readonly { table_name: string; column_name: string; data_type?: string }[]): Promise<string[]> {
   const table = "eb_planner_authorization_selections";
-  return ["engagement_id", "processing_authorization_ref", "policy_digest"]
+  const missing = ["engagement_id", "processing_authorization_ref", "policy_digest"]
     .filter((column) => !columns.some((row) => row.table_name === table && row.column_name === column && row.data_type === "text"))
     .map((column) => `${table}.${column}`);
+  if (missing.length) return missing;
+  const keys = await client.query<{
+    table_schema: string; table_name: string; contype: string;
+    condeferrable: boolean; condeferred: boolean; convalidated: boolean;
+    indisprimary: boolean; indisunique: boolean; indisvalid: boolean;
+    indisready: boolean; indislive: boolean; indimmediate: boolean;
+    indnkeyatts: number; key_column: string;
+  }>(`SELECT n.nspname AS table_schema,t.relname AS table_name,c.contype,c.condeferrable,c.condeferred,c.convalidated,
+      i.indisprimary,i.indisunique,i.indisvalid,i.indisready,i.indislive,i.indimmediate,i.indnkeyatts,a.attname AS key_column
+    FROM pg_catalog.pg_constraint c
+    JOIN pg_catalog.pg_class t ON t.oid=c.conrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+    JOIN pg_catalog.pg_index i ON i.indexrelid=c.conindid AND i.indrelid=t.oid
+    JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[0] AND NOT a.attisdropped
+    WHERE n.nspname=$1 AND t.relname=$2 AND c.contype='p'`, [schema, table]);
+  // indnkeyatts 只计键列，INCLUDE 列不影响主键语义；indkey 的下标从 0 开始。
+  const valid = keys.rows.some((key) => key.table_schema === schema && key.table_name === table && key.contype === "p"
+    && key.condeferrable === false && key.condeferred === false && key.convalidated === true
+    && key.indisprimary === true && key.indisunique === true && key.indisvalid === true
+    && key.indisready === true && key.indislive === true && key.indimmediate === true
+    && key.indnkeyatts === 1 && key.key_column === "engagement_id");
+  return valid ? [] : [`${table}.primary_key`];
 }
 
 export const AUTHORITY_SQL_TABLES = `      CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);

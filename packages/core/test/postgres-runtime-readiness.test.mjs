@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PostgresAuthorityStore, POSTGRES_MIGRATIONS, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_RUNTIME_SCENARIOS, AUTHORITY_RUNTIME_CONFORMANCE_VERSION, uuidv7 } from "../dist/index.js";
+import { selectionPrimaryKey, invalidSelectionPrimaryKeys } from "./helpers/postgres-selection-layout.mjs";
 
 /** Read-only catalog fixture derived from the actual shared SQL migrations. */
 function runtimeColumns() {
@@ -25,6 +26,7 @@ const passingReport = () => ({
 class ReadOnlyProbe {
   statements = [];
   columns = runtimeColumns();
+  primaryKeys;
   schemaVersion = "1.0.0";
   storageFormat = AUTHORITY_SQL_SCHEMA_VERSION;
   authorityId = uuidv7();
@@ -44,6 +46,7 @@ class ReadOnlyProbe {
     assert.match(text.trim(), /^SELECT\b/, "runtime readiness cannot execute DDL or writes");
     if (this.unavailable) throw new Error("database password=__PRIVATE__ /srv/private/authority connection failed");
     if (text.includes("information_schema.columns")) return { rows: this.columns };
+    if (text.includes("pg_catalog.pg_constraint")) return { rows: this.primaryKeys ?? [selectionPrimaryKey(values[0])] };
     if (text.includes("key IN ('schema_version'")) return { rows: [
       { key: "schema_version", value: this.schemaVersion }, { key: "storage_format", value: this.storageFormat }, { key: "authority_id", value: this.authorityId },
     ] };
@@ -153,3 +156,29 @@ test("PostgreSQL 授权选择布局缺失时只读就绪检查拒绝启用", asy
     assert.equal(probe.statements.some(({ text }) => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(text)), false);
   } finally { await store.close(); }
 });
+
+for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectionPrimaryKeys]) {
+  test(`PostgreSQL 只读就绪检查授权选择主键：${label}`, async () => {
+    const probe = new ReadOnlyProbe();
+    const schema = "isolated_selection";
+    probe.primaryKeys = overrides === null ? [] : [selectionPrimaryKey(schema, overrides)];
+    const store = new PostgresAuthorityStore(probe, { profile: "multi_host_authority", schema, migrate: false });
+    try {
+      const report = await store.runtimeReadiness(passingReport());
+      assert.equal(report.health.available, true);
+      assert.equal(report.health.schema_valid, true);
+      assert.equal(report.runtime_state, label === "合法单列主键" ? "enabled" : "disabled");
+      if (label !== "合法单列主键") {
+        assert.equal(report.compatibility?.failed_marker, "authority.layout");
+        assert.deepEqual(report.compatibility?.missing, ["<redacted>"]);
+        assert.equal(report.conformance.passed, false);
+      }
+      const catalog = probe.statements.find(({ text }) => text.includes("pg_catalog.pg_constraint"));
+      assert.deepEqual(catalog?.values, [schema, "eb_planner_authorization_selections"]);
+      assert.equal(probe.statements[0].text, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      assert.equal(probe.statements.at(-1).text, "COMMIT");
+      assert.equal(probe.statements.some(({ text }) => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(text)), false);
+      assert.equal(store.manifest().primitive_state, "uninitialized");
+    } finally { await store.close(); }
+  });
+}
