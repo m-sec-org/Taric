@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { withEbAuthority, physicalProof, signEbPhysical, currentEbManager, claimEbStop } from "../../core/test/helpers/ez-buddy.mjs";
 import { preparePlannerWorkbench, createPlannerAssignment } from "./helpers/planner.js";
 import { createHmac } from "node:crypto";
-import { createPrincipal, uuidv7, digest } from "../../core/dist/index.js";
+import { createPrincipal, registerTransportPrincipal, uuidv7, digest } from "../../core/dist/index.js";
 import { canonicalJson } from "../../core/dist/ez-buddy/digest.js";
 
 async function setup(f) {
@@ -285,5 +285,145 @@ test("暂停拒绝新启动和Provider发送且保留原请求与未知事实", 
     await expect(f.dispatch("eb.engagement.resume", p.actor, await signed(f, p, await request(f, p, true)))).rejects.toMatchObject({ code: "engagement_not_quiescent" });
     expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_provider_requests")).toEqual({ count: 1 });
     expect((await f.driver.get("SELECT reserved_tokens FROM eb_provider_budget_accounts WHERE account_id=?", p.engagementId)).reserved_tokens).toBe(100);
+  });
+});
+
+const selectionOperation = "eb.planner.authorization.query";
+const selectionTable = "eb_planner_authorization_selections";
+
+async function authorizeSecondPlanner(p) {
+  const { plannerSnapshotPolicy: _policy, ...base } = p.authorizationInput;
+  const solver = await p.call("eb.processing.authorize", { ...base, requestId: uuidv7(), roles: ["solver"], policyDigest: digest({ purpose: "独立的第二份 Solver 授权" }) });
+  const policy = { ...p.policy, solverProcessingAuthorizationRef: solver.processingAuthorizationRef };
+  const input = { ...p.authorizationInput, requestId: uuidv7(), plannerSnapshotPolicy: policy, policyDigest: digest(policy) };
+  const receipt = await p.call("eb.processing.authorize", input);
+  return { input, receipt, value: { processingAuthorizationRef: receipt.processingAuthorizationRef, policyDigest: input.policyDigest } };
+}
+
+async function executionTables(f) {
+  const tables = ["eb_jobs", "work_runs", "attempts", "eb_runtime_effects", "eb_processing_bindings", "eb_provider_job_bindings", "eb_provider_requests"];
+  const counts = await Promise.all(tables.map(table => f.driver.get(`SELECT COUNT(*) AS count FROM ${table}`)));
+  return Object.fromEntries(tables.map((table, index) => [table, counts[index].count]));
+}
+
+test("授权选择仅由新动态授权更新，精确重放与失败保持现值并经冷开保留", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const query = () => p.call(selectionOperation, {});
+    const executionBefore = await executionTables(f);
+    expect(await query()).toEqual({ selection: null });
+    const aReceipt = await p.call("eb.processing.authorize", p.authorizationInput);
+    const a = { processingAuthorizationRef: aReceipt.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest };
+    expect(await query()).toEqual({ selection: a });
+    const aRow = await f.driver.get("SELECT * FROM eb_processing_authorizations WHERE authorization_ref=?", a.processingAuthorizationRef);
+    const b = await authorizeSecondPlanner(p);
+    expect(b.value.processingAuthorizationRef).not.toBe(a.processingAuthorizationRef);
+    expect(b.value.policyDigest).not.toBe(a.policyDigest);
+    expect(await query()).toEqual({ selection: b.value });
+    expect(await f.driver.get("SELECT * FROM eb_processing_authorizations WHERE authorization_ref=?", a.processingAuthorizationRef)).toEqual(aRow);
+    const { plannerSnapshotPolicy: _policy, ...base } = p.authorizationInput;
+    await p.call("eb.processing.authorize", { ...base, requestId: uuidv7(), roles: ["solver"] });
+    expect(await query()).toEqual({ selection: b.value });
+    await p.call("eb.processing.authorize", { ...base, requestId: uuidv7() });
+    expect(await query()).toEqual({ selection: b.value });
+    await expect(p.call("eb.processing.authorize", { ...p.authorizationInput, requestId: uuidv7(), expiresAt: "2000-01-01T00:00:00.000Z" })).rejects.toMatchObject({ code: "validation_error" });
+    await expect(p.call("eb.processing.authorize", { ...p.authorizationInput, policyDigest: b.value.policyDigest })).rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect(await p.call("eb.processing.authorize", p.authorizationInput)).toEqual(aReceipt);
+    expect(await query()).toEqual({ selection: b.value });
+    const events = await f.driver.get("SELECT COUNT(*) AS count FROM events");
+    expect(await query()).toEqual({ selection: b.value });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM events")).toEqual(events);
+    await f.closeAndReopen();
+    f.setClock("2100-01-01T00:00:00.000Z");
+    expect(await query()).toEqual({ selection: b.value });
+    expect(await executionTables(f)).toEqual(executionBefore);
+  });
+});
+
+test("授权选择冷开旧 SQLite 布局不从授权或恢复回执推断", async () => {
+  await withEbAuthority(async f => {
+    const p = await setup(f);
+    const business = await request(f, p, true);
+    const input = await signed(f, p, business);
+    const receipt = await f.dispatch("eb.engagement.resume", p.actor, input);
+    await f.driver.exec(`DROP TABLE IF EXISTS ${selectionTable}`);
+    expect(await f.driver.get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", selectionTable)).toBeNull();
+    await f.closeAndReopen();
+    expect(await f.driver.get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", selectionTable)).toEqual({ name: selectionTable });
+    const query = () => p.call(selectionOperation, {});
+    expect(await query()).toEqual({ selection: null });
+    expect(await p.call("eb.processing.authorize", p.authorizationInput)).toEqual(p.auth);
+    expect(await f.dispatch("eb.engagement.resume", p.actor, input)).toEqual(receipt);
+    expect(await query()).toEqual({ selection: null });
+  });
+});
+
+test("授权选择查询严格验证同项目操作员与能力并拒绝额外请求字段", async () => {
+  await withEbAuthority(async f => {
+    const p = await setup(f);
+    const input = { engagementId: p.engagementId };
+    const withExactGrant = (capabilities: string[]) => registerTransportPrincipal({ id: p.actor.id, role: "operator", engagement_id: p.engagementId, capabilities, transport_verified: true });
+    const result = { selection: { processingAuthorizationRef: p.auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest } };
+    expect(await f.dispatch(selectionOperation, withExactGrant(["operator"]), input)).toEqual(result);
+    for (const principal of [withExactGrant([]), f.operator, createPrincipal("operator", p.actor.id, f.engagementId), createPrincipal("host", p.host.id, p.engagementId, ["operator"]), { ...p.actor }]) {
+      await expect(f.dispatch(selectionOperation, principal, input)).rejects.toMatchObject({ code: "authorization_error" });
+    }
+    for (const patch of [{}, { engagementId: "格式错误" }, { ...input, requestId: uuidv7() }, { ...input, policyDigest: p.authorizationInput.policyDigest }]) {
+      await expect(f.dispatch(selectionOperation, p.actor, patch)).rejects.toMatchObject({ code: "validation_error" });
+    }
+  });
+});
+
+test("授权选择随真实新恢复提交，历史重放与失败回滚不改选择", async () => {
+  await withEbAuthority(async f => {
+    const p = await setup(f), query = () => p.call(selectionOperation, {});
+    const executionBefore = await executionTables(f);
+    const a = { processingAuthorizationRef: p.auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest };
+    const b = await authorizeSecondPlanner(p);
+    expect(await query()).toEqual({ selection: b.value });
+    const paused = await pause(f, p);
+    expect(await query()).toEqual({ selection: b.value });
+    const aBusiness = await request(f, p, true);
+    const aInput = await signed(f, p, aBusiness);
+    await expect(f.dispatch("eb.engagement.resume", p.actor, { ...aInput, reconciliationReceipt: { ...aInput.reconciliationReceipt, signature: "f".repeat(64) } })).rejects.toMatchObject({ code: "invalid_receipt" });
+    expect(await query()).toEqual({ selection: b.value });
+    const eventsBefore = await f.driver.get("SELECT COUNT(*) AS count FROM events");
+    await f.driver.exec("CREATE TRIGGER 恢复回执故障 BEFORE INSERT ON eb_authority_requests WHEN NEW.operation='eb.engagement.resume' BEGIN SELECT RAISE(ABORT,'恢复回执测试故障'); END");
+    await expect(f.dispatch("eb.engagement.resume", p.actor, aInput)).rejects.toBeDefined();
+    expect(await query()).toEqual({ selection: b.value });
+    expect(await p.query()).toMatchObject({ status: "paused", revision: paused.receipt.revision });
+    expect((await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId })).revision).toBe(paused.receipt.controlRevision);
+    expect(await f.dispatch("eb.engagement.resume-query", p.actor, aBusiness)).toEqual({ receipt: null });
+    expect(await f.driver.get("SELECT signature FROM eb_reconciliation_receipts WHERE signature=?", aInput.reconciliationReceipt.signature)).toBeNull();
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM events")).toEqual(eventsBefore);
+    await f.driver.exec("DROP TRIGGER 恢复回执故障");
+    const aReceipt = await f.dispatch("eb.engagement.resume", p.actor, aInput);
+    expect(aReceipt).toMatchObject({ status: "running", revision: paused.receipt.revision + 1, controlRevision: paused.receipt.controlRevision + 1 });
+    expect(await query()).toEqual({ selection: a });
+    const bBusiness = { ...await request(f, p, true), ...b.value };
+    const bInput = await signed(f, p, bBusiness);
+    expect(await f.dispatch("eb.engagement.resume", p.actor, bInput)).toMatchObject({ status: "running", revision: aReceipt.revision, controlRevision: aReceipt.controlRevision });
+    expect(await query()).toEqual({ selection: b.value });
+    await expect(f.dispatch("eb.engagement.resume", p.actor, await signed(f, p, { ...aBusiness, reason: "复用请求号" }))).rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect(await f.dispatch("eb.engagement.resume", p.actor, aInput)).toEqual(aReceipt);
+    expect(await query()).toEqual({ selection: b.value });
+    expect(await executionTables(f)).toEqual(executionBefore);
+  });
+});
+
+test("授权选择与新动态授权及其回执在同一事务回滚", async () => {
+  await withEbAuthority(async f => {
+    const p = await setup(f), before = await p.call(selectionOperation, {});
+    const next = { ...p.authorizationInput, requestId: uuidv7() };
+    const authorizationsBefore = await f.driver.get("SELECT COUNT(*) AS count FROM eb_processing_authorizations");
+    const eventsBefore = await f.driver.get("SELECT COUNT(*) AS count FROM events");
+    await f.driver.exec("CREATE TRIGGER 授权回执故障 BEFORE INSERT ON eb_authority_requests WHEN NEW.operation='eb.processing.authorize' BEGIN SELECT RAISE(ABORT,'授权回执测试故障'); END");
+    await expect(p.call("eb.processing.authorize", next)).rejects.toBeDefined();
+    expect(await p.call(selectionOperation, {})).toEqual(before);
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_processing_authorizations")).toEqual(authorizationsBefore);
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM events")).toEqual(eventsBefore);
+    await f.driver.exec("DROP TRIGGER 授权回执故障");
+    const receipt = await p.call("eb.processing.authorize", next);
+    expect(await p.call(selectionOperation, {})).toEqual({ selection: { processingAuthorizationRef: receipt.processingAuthorizationRef, policyDigest: next.policyDigest } });
   });
 });

@@ -7,7 +7,7 @@ import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import type { JobRow } from "./processing-authorization.js";
 import { transactionStore } from "./transaction.js";
 import { productEngagement, updateEngagement } from "./engagement.js";
-import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
+import { priorRequest, rememberRequest, requireControl, selectPlannerAuthorization } from "./processing-authorization.js";
 import { plannerAuthorizationContext, plannerBudgetItems, plannerCoverage } from "./planner-snapshot.js";
 import { currentRecoveryBlockers } from "./manager-snapshot.js";
 import { canonicalJson, digest } from "./digest.js";
@@ -68,6 +68,7 @@ export async function controlEngagement(tx: EbTransaction, actor: EbPrincipal, r
   }
   const state = await changeEngagementState(tx, actor, request, resume ? "running" : "paused", operation);
   const receipt: EngagementControlReceipt = { version: request.version, engagementId: actor.engagementId, requestId: request.requestId, status: resume ? "running" : "paused", revision: state.revision, controlRevision: state.controlRevision, managerEpoch: control.manager_epoch, recoveryIncarnation: control.recovery_incarnation, executionGeneration: control.execution_generation, ownerHost: control.owner_host };
+  if (request.version === "eb.engagement.resume/1") await selectPlannerAuthorization(tx, actor.engagementId, request);
   return rememberRequest(tx, actor, operation, business, receipt);
 }
 

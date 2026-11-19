@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SCHEMA_VERSION } from "@taric/schemas";
 import { AuthorityStore, PostgresAuthorityStore, ContractValidationError, POSTGRES_MIGRATIONS, AUTHORITY_BACKEND_METHODS, AUTHORITY_SQL_SCHEMA_VERSION, uuidv7 } from "../dist/index.js";
 
 test("PostgreSQL uses the shared complete Core method surface without startup queries", async () => {
@@ -97,3 +98,28 @@ test("closing a PostgreSQL adapter preserves its operator-owned pool", async () 
   assert.equal(ended, false);
 });
 
+
+test("PostgreSQL 禁用迁移且缺少授权选择布局时在执行前拒绝", async () => {
+  const statements = [];
+  const store = new PostgresAuthorityStore({ async query(sql) {
+    statements.push(sql);
+    if (sql.includes("information_schema.columns")) return { rows: [
+      { table_name: "metadata", column_name: "value", data_type: "text" },
+      { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
+    ] };
+    if (sql.includes("key='schema_version'")) return { rows: [{ value: SCHEMA_VERSION }] };
+    if (sql.includes("key='storage_format'")) return { rows: [{ value: AUTHORITY_SQL_SCHEMA_VERSION }] };
+    if (sql.includes("key='authority_id'")) return { rows: [{ value: uuidv7() }] };
+    return { rows: [] };
+  } }, { schema: "isolated_selection", migrate: false });
+  try {
+    await assert.rejects(store.migrate(), (error) => {
+      assert.equal(error.code, "unsupported_schema_version");
+      assert.equal(error.details.failed_marker, "authority.layout");
+      assert.deepEqual(error.details.missing, ["<redacted>", "<redacted>", "<redacted>"]);
+      return true;
+    });
+    assert.equal(statements.at(-1), "ROLLBACK");
+    assert.equal(statements.some(sql => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(sql)), false);
+  } finally { await store.close(); }
+});

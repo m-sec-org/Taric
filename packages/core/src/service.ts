@@ -1866,6 +1866,10 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 const engagement = await store.get(requestedEngagement);
                 if (engagement?.status === "archived") return error("conflict", "归档项目只读，旧会话不能继续写入");
             }
+            if (operation === "eb.planner.authorization.query") {
+                if (principal.engagement_id !== requestedEngagement) return error("authorization_error", "principal is not authorized for this engagement");
+                return safe(async () => ({ ok: true as const, data: await store.queryPlannerAuthorizationSelection(requestedEngagement!) }));
+            }
             if (operation === "eb.engagement.create" || operation === "eb.engagement.query" || operation === "eb.engagement.activate" || operation === "eb.engagement.archive-query") {
                 if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || ["eb.engagement.create", "eb.engagement.activate"].includes(operation) && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");
                 return safe(async () => ({ ok: true as const, data: await store.withEngagementBootstrapTransaction(principal.id, operation, async (sql) => operation === "eb.engagement.create" ? createEngagement(store, sql, principal.id, request as unknown as CreateEngagementInput) : operation === "eb.engagement.activate" ? activateEngagement(store, sql, principal.id, request as unknown as Parameters<typeof activateEngagement>[3]) : operation === "eb.engagement.archive-query" ? queryArchiveReceipt(sql, principal.id, request as unknown as Parameters<typeof queryArchiveReceipt>[2]) : requestedEngagement ? productEngagement(store, sql, requestedEngagement) : engagementSlot(sql)) }));

@@ -1,6 +1,10 @@
 import type { TransportPolicy, ProviderApproval } from "./engagement.js";
 import type { EbJobExecution, EbFence } from "../types.js";
 
+export type PlannerAuthorizationSelection = { processingAuthorizationRef: string; policyDigest: string };
+export type PlannerAuthorizationQueryRequest = { engagementId: string };
+export type PlannerAuthorizationQueryResult = { selection: PlannerAuthorizationSelection | null };
+
 export type PlannerDecisionTarget = { assetId: string; testItemIds: string[] };
 export type PlannerDecisionContent =
   | { kind: "dispatch"; targets: PlannerDecisionTarget[]; reason: string }

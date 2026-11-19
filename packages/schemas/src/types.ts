@@ -1503,6 +1503,8 @@ export type ApiResponse<T = unknown> = ApiSuccess<T> | ApiErrorEnvelope;
 /** 合同名 -> 记录类型。Core/CLI/MCP/Pi 都从这一份映射取类型。 */
 export interface ContractTypeMap {
   ebEngagementPauseRequest: import("./ez-buddy/engagement.js").EngagementPauseRequest;
+  plannerAuthorizationQueryRequest: import("./ez-buddy/planner.js").PlannerAuthorizationQueryRequest;
+  plannerAuthorizationQueryResult: import("./ez-buddy/planner.js").PlannerAuthorizationQueryResult;
   ebEngagementResumeBusinessRequest: import("./ez-buddy/engagement.js").EngagementResumeBusinessRequest;
   ebEngagementResumeRequest: import("./ez-buddy/engagement.js").EngagementResumeRequest;
   ebEngagementControlReceipt: import("./ez-buddy/engagement.js").EngagementControlReceipt;

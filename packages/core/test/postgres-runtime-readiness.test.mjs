@@ -139,3 +139,17 @@ test("failed or incomplete runtime evidence stays disabled on a healthy database
     { ...passingReport(), scenarios: passingReport().scenarios.map((entry) => entry.id === "lease" ? { ...entry, passed: false } : entry) },
   ]) assert.equal((await store.runtimeReadiness(report)).runtime_state, "disabled");
 });
+
+test("PostgreSQL 授权选择布局缺失时只读就绪检查拒绝启用", async () => {
+  const probe = new ReadOnlyProbe();
+  probe.columns = probe.columns.filter(({ table_name }) => table_name !== "eb_planner_authorization_selections");
+  const store = new PostgresAuthorityStore(probe, { profile: "multi_host_authority", migrate: false });
+  try {
+    const report = await store.runtimeReadiness(passingReport());
+    assert.equal(report.health.schema_valid, true);
+    assert.equal(report.runtime_state, "disabled");
+    assert.equal(report.compatibility?.failed_marker, "authority.layout");
+    assert.deepEqual(report.compatibility?.missing, ["<redacted>", "<redacted>", "<redacted>"]);
+    assert.equal(probe.statements.some(({ text }) => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(text)), false);
+  } finally { await store.close(); }
+});

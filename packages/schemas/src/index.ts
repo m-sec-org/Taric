@@ -13,6 +13,7 @@ export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
 export const contractNames = [
   "ebEngagementPauseRequest", "ebEngagementResumeBusinessRequest", "ebEngagementResumeRequest", "ebEngagementControlReceipt", "ebEngagementResumeQueryResult",
+  "plannerAuthorizationQueryRequest", "plannerAuthorizationQueryResult",
   "plannerDecisionContent", "plannerModelEvidence", "plannerCommitRequest", "plannerCommitResult", "plannerStoredCommitResult", "plannerProgressObservation", "plannerProgressRequest", "plannerProgressReceipt", "plannerQueryRequest", "plannerQueryResult",
   "plannerSnapshotPolicy", "plannerBudgetAmounts", "plannerBudgetLimits", "plannerSnapshotScope", "plannerSnapshotPlan", "plannerSnapshotAsset", "plannerSnapshotTestItem", "plannerSnapshotCoverage", "plannerSnapshotAssignment", "plannerSnapshotJob", "plannerSnapshotRun", "plannerSnapshotEffect", "plannerSnapshotAction", "plannerSnapshotProvider", "plannerSnapshotReview", "plannerSnapshotBudget", "plannerSnapshotHistory", "plannerSnapshotItem", "plannerCoverageProof", "plannerSnapshotHeader", "ebPlannerSnapshotRequest", "ebPlannerSnapshotResult", "plannerDecision", "ebPlannerTickRequest", "plannerTickHoldReason", "ebPlannerTickResult", "plannerJobInput",
   "ebScopePermitInput", "ebScopeAdmission", "ebScopeValidation", "ebToolEffectPermit", "ebToolEffectReceipt", "ebActionEntry", "ebActionBeginRequest", "ebActionResultRequest", "ebActionUnknownRequest", "ebActionQueryRequest", "ebActionWriteResult", "ebActionQueryResult",

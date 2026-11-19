@@ -3,7 +3,7 @@ import { assertWorkbenchActive, productEngagement, assertCurrentProductPlan } fr
 import { budgetWithin, providerLimits } from "./provider-budget.js";
 import { queryPlan, queryScope } from "./engagement-scope.js";
 import { transactionStore } from "./transaction.js";
-import type { EbPrincipal, JsonObject, EbProcessingAuthorizeRequest } from "@taric/schemas";
+import type { EbPrincipal, JsonObject, EbProcessingAuthorizeRequest, PlannerAuthorizationSelection } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
@@ -45,6 +45,13 @@ export async function rememberRequest(tx: EbTransaction, principal: EbPrincipal,
   await tx.sql.run("INSERT INTO eb_authority_requests(engagement_id,request_id,operation,principal,request_hash,result) VALUES(?,?,?,?,?,?)", principal.engagementId, request.requestId, operation, `${principal.role}:${principal.id}`, digest(request), JSON.stringify(result));
   return result;
 }
+export async function selectPlannerAuthorization(tx: EbTransaction, engagementId: string, selection: PlannerAuthorizationSelection): Promise<void> {
+  await tx.sql.run(
+    "INSERT INTO eb_planner_authorization_selections(engagement_id,processing_authorization_ref,policy_digest) VALUES(?,?,?) ON CONFLICT(engagement_id) DO UPDATE SET processing_authorization_ref=excluded.processing_authorization_ref,policy_digest=excluded.policy_digest",
+    engagementId, selection.processingAuthorizationRef, selection.policyDigest,
+  );
+}
+
 export async function authorizeProcessing(tx: EbTransaction, principal: EbPrincipal, request: EbProcessingAuthorizeRequest): Promise<JsonObject> {
   if (principal.role !== "operator") throw new DomainError("authorization_error", "只有操作员可以批准行政处理");
   const prior = await priorRequest(tx, principal, "eb.processing.authorize", request);
@@ -57,6 +64,9 @@ export async function authorizeProcessing(tx: EbTransaction, principal: EbPrinci
   for (const ref of request.sourceRefs) hashes[ref] = (await requireProcessingSource(tx.sql, principal.engagementId, ref)).content_hash;
   const ref = uuidv7();
   await tx.sql.run("INSERT INTO eb_processing_authorizations(authorization_ref,engagement_id,body,approved_by,source_hashes) VALUES(?,?,?,?,?)", ref, principal.engagementId, JSON.stringify(request), principal.id, JSON.stringify(hashes));
+  if (request.plannerSnapshotPolicy) {
+    await selectPlannerAuthorization(tx, principal.engagementId, { processingAuthorizationRef: ref, policyDigest: request.policyDigest });
+  }
   return rememberRequest(tx, principal, "eb.processing.authorize", request, { processingAuthorizationRef: ref });
 }
 /** 动态输入批准独立于任务创建，并在每次使用时重新核对当前前提。 */

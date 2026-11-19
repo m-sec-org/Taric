@@ -1,7 +1,7 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { AuthorityStore, type ReadSnapshot, type TrustLevel } from "./store.js";
 import { PostgresAuthorityDriver, quotePostgresSchema, type PostgresQueryable, type PostgresQueryResult } from "./sql-driver.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingPlannerAuthorizationSelectionColumns } from "./sql-schema.js";
 import { compatibilityDiagnosticDetails, ContractValidationError, type CompatibilityDiagnosticDetails } from "./validation.js";
 import { uuidv7 } from "./identity.js";
 import { AUTHORITY_RUNTIME_SCENARIOS, runAuthorityRuntimeConformance, runtimeConformancePassed, type AuthorityBackendMethod, type AuthorityRuntimeConformance, type AuthorityRuntimeScenario } from "./storage-contract.js";
@@ -125,10 +125,12 @@ export class PostgresAuthorityStore extends AuthorityStore {
     let unavailable = false;
     const columns = new Map<string, Set<string>>();
     const observedMetadata: Record<string, string> = {};
+    let missingSelectionColumns: string[] = [];
     let health: PostgresRuntimeReadiness["health"] = { available: false, schema_valid: false, fencing: false };
     try {
       await this.driver.inspect(async (client) => {
         const shape = await client.query<{ table_name: string; column_name: string; data_type?: string }>("SELECT table_name,column_name,data_type FROM information_schema.columns WHERE table_schema=$1", [this.driver.schema]);
+        missingSelectionColumns = missingPlannerAuthorizationSelectionColumns(shape.rows);
         for (const row of shape.rows) { const entry = columns.get(row.table_name) ?? new Set<string>(); entry.add(row.column_name); columns.set(row.table_name, entry); }
         const schema = quotePostgresSchema(this.driver.schema);
         const metadataText = shape.rows.some((row) => row.table_name === "metadata" && row.column_name === "value" && row.data_type === "text");
@@ -159,8 +161,8 @@ export class PostgresAuthorityStore extends AuthorityStore {
       const evidence = conformance.scenarios.find((scenario) => scenario.id === id);
       return { id, missing_methods, missing_tables, missing_columns, persistence_shape: missing_methods.length || missing_tables.length || missing_columns.length ? "missing" as const : "available" as const, runtime_evidence: evidence?.passed ? "passed" as const : report ? "failed" as const : "missing" as const };
     });
-    const healthy = health.available && health.schema_valid && health.fencing && domains.every((domain) => domain.persistence_shape === "available");
-    const missingRuntimeColumns = domains.flatMap((domain) => domain.missing_columns).slice(0, 32);
+    const healthy = health.available && health.schema_valid && health.fencing && !missingSelectionColumns.length && domains.every((domain) => domain.persistence_shape === "available");
+    const missingRuntimeColumns = [...missingSelectionColumns, ...domains.flatMap((domain) => domain.missing_columns)].slice(0, 32);
     const compatibility = !health.available ? undefined : !health.schema_valid
       ? compatibilityDiagnosticDetails({ backend: "postgresql", expected: { schema_version: SCHEMA_VERSION, storage_format: AUTHORITY_SQL_SCHEMA_VERSION, authority_id: "uuidv7" }, observed: observedMetadata, failed_marker: observedMetadata.schema_version !== SCHEMA_VERSION ? "metadata.schema_version" : observedMetadata.storage_format !== AUTHORITY_SQL_SCHEMA_VERSION ? "metadata.storage_format" : "metadata.authority_id" })
       : !health.fencing
@@ -176,7 +178,7 @@ export class PostgresAuthorityStore extends AuthorityStore {
   async health(): Promise<{ available: true; backend: "postgresql"; schema_version: string; fencing: boolean; committed_seq: number; projected_seq: number; indexed_seq: number }> {
     await this.migrate();
     const report = await this.runtimeReadiness(this.readiness?.conformance);
-    if (!report.health.available || !report.health.schema_valid || !report.health.fencing || report.domains.some((domain) => domain.persistence_shape !== "available") || !report.health.watermarks) throw new ContractValidationError("conflict", "PostgreSQL authority health checks failed", report.compatibility);
+    if (!report.health.available || !report.health.schema_valid || !report.health.fencing || report.compatibility?.failed_marker === "authority.layout" || report.domains.some((domain) => domain.persistence_shape !== "available") || !report.health.watermarks) throw new ContractValidationError("conflict", "PostgreSQL authority health checks failed", report.compatibility);
     return { available: true, backend: "postgresql", schema_version: POSTGRES_SCHEMA_VERSION, fencing: true, ...report.health.watermarks };
   }
   async pinSnapshot(engagementId: string, options: SnapshotOptions & { ttlMs?: number } = {}): Promise<PostgresPinnedSnapshot> {

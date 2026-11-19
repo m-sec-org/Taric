@@ -451,6 +451,14 @@ export class AuthorityStore {
             return output;
         });
     }
+    async queryPlannerAuthorizationSelection(engagementId: string): Promise<import("@taric/schemas").PlannerAuthorizationQueryResult> {
+        return this.readTransaction(async () => {
+            const row = await this.sql.get<{ processing_authorization_ref: string; policy_digest: string }>(
+                "SELECT processing_authorization_ref,policy_digest FROM eb_planner_authorization_selections WHERE engagement_id=?", engagementId,
+            );
+            return { selection: row ? { processingAuthorizationRef: row.processing_authorization_ref, policyDigest: row.policy_digest } : null };
+        });
+    }
     async close(): Promise<void> { await this.sql.close(); }
     /** The authority path is exposed only for Core-owned key/run-root binding. */
     get filename(): string { return this.#filename; }
