@@ -1,5 +1,7 @@
 import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
+import { claimCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
+import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
 import { beginToolAction, unknownToolAction, queryToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
@@ -2003,6 +2005,16 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.planner.progress") return recordPlannerProgress(tx, actor, request as unknown as import("@taric/schemas").PlannerProgressRequest);
                         if (operation === "eb.planner.tick") return plannerTick(tx, actor, request as unknown as import("@taric/schemas").EbPlannerTickRequest, ezBuddy!);
                         if (operation === "eb.planner.snapshot") return plannerSnapshot(tx, actor, request as unknown as import("@taric/schemas").EbPlannerSnapshotRequest, ezBuddy!);
+                        if (operation === "eb.candidate.intake") return intakeCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateIntakeRequest) as unknown as JsonObject;
+                        if (operation === "eb.candidate.manifest") return readCandidateManifest(tx, actor, request as unknown as import("@taric/schemas").EbCandidateManifestRequest) as unknown as JsonObject;
+                        if (operation === "eb.candidate.barrier") return readCandidateBarrier(tx, actor, request as unknown as import("@taric/schemas").EbCandidateBarrierRequest) as unknown as JsonObject;
+                        if (operation === "eb.candidate.get") return getCandidateState(tx, actor, request as unknown as import("@taric/schemas").EbCandidateGetRequest) as unknown as JsonObject;
+                        if (operation === "eb.candidate.claim") return claimCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateClaimInput) as unknown as JsonObject;
+                        if (operation === "eb.candidate.stage") return stageCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateStageRequest) as unknown as JsonObject;
+                        if (operation === "eb.candidate.resolve") return resolveCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateResolution) as unknown as JsonObject;
+                        if (operation === "eb.board.open") return openBoard(tx, actor, request as unknown as import("@taric/schemas").EbBoardScope) as unknown as JsonObject;
+                        if (operation === "eb.board.get") return readBoardSnapshot(tx, actor, request as unknown as import("@taric/schemas").EbBoardScope) as unknown as JsonObject;
+                        if (operation === "eb.board.patch") return commitBoard(tx, actor, request as unknown as import("@taric/schemas").EbBoardCommitInput) as unknown as JsonObject;
                         if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);
                         if (operation === "eb.assignment.create") return createAssignment(tx, actor, request as unknown as EbAssignmentCreateRequest);
                         if (operation === "eb.job.enqueue") return enqueueJob(tx, actor, request as unknown as EbJobEnqueueRequest);

@@ -73,25 +73,14 @@ test("新结果严格约束四类效果并只由存证Reader接受C成功格式"
   for (const kind of ["hold", "pause_project", "seal_ready"]) expect(() => validateContract("plannerStoredCommitResult", { ...old.receipt, kind })).toThrow();
 });
 
-test("固定旧writer成功存证冷读与精确重放保留原字节及当前身份ACL", async () => {
+test("旧存储版本固定存证只可字节核对且新运行时拒绝打开", async () => {
   const old = JSON.parse(await readFile(new URL("./fixtures/planner-c-history.json", import.meta.url), "utf8"));
   const bytes = gunzipSync(await readFile(new URL("./fixtures/planner-c-history.sqlite.gz", import.meta.url)));
   expect(createHash("sha256").update(bytes).digest("hex")).toBe(old.databaseSha256);
-  await withEbAuthority(async f => {
-    await f.closeAndReopen();
-    const { createPrincipal } = await import("../../core/dist/index.js");
-    const host = createPrincipal("host", old.host.id, old.request.engagementId);
-    f.setClock("2099-01-01T00:00:00.000Z");
-    await f.driver.run("UPDATE eb_engagement_control SET revision=revision+7,launch_gate='closed' WHERE engagement_id=?", old.request.engagementId);
-    const query = { version: "eb.planner.query/1", engagementId: old.request.engagementId, jobId: old.request.execution.jobId };
-    expect(await f.dispatch("eb.planner.commit", host, old.request)).toEqual(old.receipt);
-    expect(await f.dispatch("eb.planner.query", host, query)).toMatchObject({ state: "committed", receipt: old.receipt });
-    expect(await f.driver.get("SELECT * FROM eb_planner_decisions WHERE job_id=?", query.jobId)).toEqual(old.stored);
-    expect(await f.driver.get("SELECT * FROM eb_job_results WHERE job_id=?", query.jobId)).toEqual(old.result);
-    expect(await f.driver.get("SELECT * FROM eb_authority_requests WHERE request_id=? AND engagement_id=?", old.request.requestId, old.request.engagementId)).toEqual(old.ledger);
-    await expect(f.dispatch("eb.planner.commit", host, { ...old.request, decision: { ...old.request.decision, reason: "修改历史请求" } })).rejects.toMatchObject({ code: "idempotency_conflict" });
-    await expect(f.dispatch("eb.planner.query", createPrincipal("host", "另一宿主", old.request.engagementId), query)).rejects.toMatchObject({ code: "authorization_error" });
-  }, {}, bytes);
+  await expect(withEbAuthority(async () => {}, {}, bytes)).rejects.toMatchObject({
+    code: "unsupported_schema_version",
+    details: { failed_marker: "metadata.storage_format" },
+  });
 });
 
 async function transactionState(f) {

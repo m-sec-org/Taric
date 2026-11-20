@@ -12,9 +12,11 @@ import type { ProviderAccount, ProviderBinding, ProviderLimits } from "./provide
 import { queryTestItems, queryPlan } from "./engagement-scope.js";
 import { encodeCursor, decodeCursor } from "./manager-snapshot.js";
 import { digest, canonicalJson } from "./digest.js";
+import { boardSnapshot, type BoardRow } from "./board.js";
+import { candidateManifestItem, type CandidateRow } from "./candidates.js";
 import type { EzBuddyConfiguration } from "./types.js";
 
-export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history"] as const;
+export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate"] as const;
 const OPERATION = "eb.planner.snapshot";
 const ORDER = "domain-id/1";
 type HeaderBody = Omit<PlannerSnapshotHeader, "snapshotDigest" | "semanticDigest">;
@@ -156,6 +158,14 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
     if (segments.length !== head.sequence || previous !== head.head_hash) throw new DomainError("conflict", "Planner 历史头不对应连续水位");
     add("history", head.session_id, { sessionId: head.session_id, jobId: head.job_id, sequence: head.sequence, headHash: head.head_hash });
   }
+  for (const board of await tx.sql.all<BoardRow>(
+    "SELECT * FROM eb_boards WHERE engagement_id=? ORDER BY scope_id",
+    principal.engagementId,
+  )) add("board", board.scope_id, boardSnapshot(board));
+  for (const candidate of await tx.sql.all<CandidateRow>(
+    "SELECT * FROM eb_candidates WHERE engagement_id=? ORDER BY intake_sequence",
+    principal.engagementId,
+  )) add("candidate", candidate.candidate_id, candidateManifestItem(candidate));
   items.sort((a, b) => PLANNER_SNAPSHOT_DOMAINS.indexOf(a.domain) - PLANNER_SNAPSHOT_DOMAINS.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { items, proof: observed.proof };
 }
@@ -225,7 +235,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];
-  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: ["observer", "board", "candidate"] };
+  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: ["observer"] };
   const header = { ...body, ...plannerSnapshotDigests(body, items) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));
   for (const [ordinal, item] of items.entries()) await tx.sql.run("INSERT INTO eb_planner_snapshot_items(snapshot_id,ordinal,domain,item_id,body) VALUES(?,?,?,?,?)", header.snapshotId, ordinal, item.domain, item.id, canonicalJson(item));
