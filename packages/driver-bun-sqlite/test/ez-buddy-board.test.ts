@@ -78,3 +78,21 @@ test("看板开放、CAS 提交与来源 ACL 使用真实 Authority", async () =
     await expect(fixture.dispatch("eb.board.get", workbench.host, scope)).resolves.toMatchObject({ revision: 1 });
   });
 });
+
+test("项目暂停后看板开放和提交失败关闭", async () => {
+  await withEbAuthority(async (fixture) => {
+    const workbench = await preparePlannerWorkbench(fixture);
+    const control = await fixture.dispatch("eb.authority.query", workbench.host, { engagementId: workbench.engagementId });
+    const scope = { engagementId: workbench.engagementId, scopeId: "暂停看板", assignmentId: null, executionGeneration: control.executionGeneration };
+    await fixture.dispatch("eb.board.open", workbench.host, scope);
+    const product = await workbench.query();
+    await workbench.call("eb.engagement.pause", {
+      version: "eb.engagement.pause/1", engagementId: workbench.engagementId, requestId: uuidv7(),
+      expectedRevision: product.revision, expectedControlRevision: control.revision,
+      managerEpoch: control.managerEpoch, recoveryIncarnation: control.recoveryIncarnation,
+      ownerHost: control.ownerHost, reason: "验证看板暂停门",
+    });
+    await expect(fixture.dispatch("eb.board.get", workbench.host, scope)).resolves.toMatchObject({ revision: 0 });
+    await expect(fixture.dispatch("eb.board.open", workbench.host, { ...scope, scopeId: "暂停后新看板" })).rejects.toMatchObject({ code: "conflict" });
+  });
+});

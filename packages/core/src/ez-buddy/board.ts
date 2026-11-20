@@ -12,7 +12,7 @@ import type {
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
 import { digest } from "./digest.js";
-import { rememberRequest, priorRequest } from "./processing-authorization.js";
+import { rememberRequest, priorRequest, requireControl, requireNewExecution } from "./processing-authorization.js";
 import { validateArtifactSource, validatePrivateAssignment } from "./source-acl.js";
 import { commitJobResult } from "./jobs.js";
 
@@ -56,11 +56,10 @@ async function readBoard(tx: EbTransaction, input: EbBoardScope): Promise<BoardR
   return row;
 }
 
-async function validateScope(tx: EbTransaction, principal: EbPrincipal, input: EbBoardScope): Promise<void> {
-  const control = await tx.sql.get<{ execution_generation: number; owner_host: string }>(
-    "SELECT execution_generation,owner_host FROM eb_engagement_control WHERE engagement_id=?",
-    principal.engagementId,
-  );
+async function validateScope(tx: EbTransaction, principal: EbPrincipal, input: EbBoardScope, mode: "read" | "mutate" | "execute" = "read"): Promise<void> {
+  const control = mode === "read"
+    ? await requireControl(tx.sql, principal.engagementId, principal.id)
+    : await requireNewExecution(tx.sql, principal.engagementId, principal.id, mode === "execute");
   if (!control || control.execution_generation !== input.executionGeneration || control.owner_host !== principal.id) {
     throw new DomainError("stale_version", "看板代际或监管主机不一致");
   }
@@ -74,7 +73,7 @@ async function validateScope(tx: EbTransaction, principal: EbPrincipal, input: E
 }
 
 export async function openBoard(tx: EbTransaction, principal: EbPrincipal, input: EbBoardScope): Promise<EbBoardSnapshot> {
-  await validateScope(tx, principal, input);
+  await validateScope(tx, principal, input, "mutate");
   const existing = await tx.sql.get<BoardRow>(
     "SELECT * FROM eb_boards WHERE engagement_id=? AND scope_id=?",
     input.engagementId,
@@ -172,7 +171,7 @@ async function validateProposal(tx: EbTransaction, input: EbBoardCommitInput, pr
 export async function commitBoard(tx: EbTransaction, principal: EbPrincipal, input: EbBoardCommitInput): Promise<EbBoardSnapshot> {
   const prior = await priorRequest(tx, principal, "eb.board.patch", input as unknown as JsonObject);
   if (prior) return prior as unknown as EbBoardSnapshot;
-  await validateScope(tx, principal, input);
+  await validateScope(tx, principal, input, "execute");
   const row = await readBoard(tx, input);
   if (!row) throw new DomainError("validation_error", "看板尚未开放");
   if (row.assignment_id !== input.assignmentId || row.execution_generation !== input.executionGeneration) throw new DomainError("source_acl_denied", "看板归属不一致");
