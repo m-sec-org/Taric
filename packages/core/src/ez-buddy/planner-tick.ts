@@ -16,6 +16,7 @@ import { requireReclaimCleanup } from "./effects.js";
 export const PLANNER_TICK_INTERVAL_MS = 30000;
 type Schedule = { engagement_id: string; owner_host: string; manager_epoch: number; recovery_incarnation: string; execution_generation: number; lease_until: string; next_tick_at: string; pending_job_id: string | null; last_tick_id: string | null; revision: number };
 type Semantic = { semantic_digest: string; snapshot_id: string; snapshot_digest: string; job_id: string };
+type Retry = { root_job_id: string; successor_job_id: string | null; retry_ordinal: number; failed_at: string; next_attempt_at: string };
 
 /** 运行时仅阻断真实风险事实；恢复盘点的健康活动执行不是全局停机条件。 */
 export async function unresolvedExecution(tx: EbTransaction, engagementId: string, control: EbControlRow, now: string): Promise<boolean> {
@@ -81,6 +82,26 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     if (!job || job.kind !== "planner" || !["queued", "running", "completed"].includes(job.status)) throw new DomainError("conflict", "Planner 语义索引缺少真实任务");
     return finish({ outcome: "existing", semanticDigest: semantic.semantic_digest, snapshotId: semantic.snapshot_id, snapshotDigest: semantic.snapshot_digest, jobId: job.job_id, workItemId: job.work_item_id, jobState: job.status });
   };
+  const failPending = async (job: JobRow, semantic: Semantic): Promise<JsonObject> => {
+    const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
+    const stop = await tx.sql.get<{ status: string }>("SELECT e.status FROM eb_runtime_effects e JOIN work_runs w ON e.run_id=w.run_id AND e.attempt_id=json_extract(w.body,'$.attempt_ref') WHERE e.engagement_id=? AND e.run_id=? AND e.kind='stop'", principal.engagementId, job.active_run_ref);
+    const providerCount = await tx.sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM eb_provider_requests WHERE job_id=?", job.job_id);
+    if (job.status === "running" && (!run || !["failed", "cancelled", "lost"].includes(run.status) || stop?.status !== "applied" || Number(providerCount?.count) !== 0)) return existing(semantic);
+    const used = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id=?", principal.engagementId, job.job_id);
+    const due = new Date(Date.parse(now) + PLANNER_TICK_INTERVAL_MS).toISOString();
+    await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=? WHERE job_id=? AND status<>'completed'", due, job.job_id);
+    if (used) {
+      await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL,next_tick_at=? WHERE engagement_id=? AND revision=?", due, principal.engagementId, state!.revision);
+      state!.pending_job_id = null;
+      state!.next_tick_at = due;
+      return hold("retry_exhausted");
+    }
+    await tx.sql.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?) ON CONFLICT(engagement_id,root_job_id) DO UPDATE SET failed_at=excluded.failed_at,next_attempt_at=excluded.next_attempt_at", principal.engagementId, job.job_id, now, due);
+    await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL,next_tick_at=? WHERE engagement_id=? AND revision=?", due, principal.engagementId, state!.revision);
+    state!.pending_job_id = null;
+    state!.next_tick_at = due;
+    return hold("not_due");
+  };
   await assertActiveEngagement(tx.sql, principal.engagementId);
   const product = await productEngagement(transactionStore(tx), tx.sql, principal.engagementId);
   if (product.status === "paused") return earlyHold("paused");
@@ -113,7 +134,14 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     const job = jobs.find(job => job.job_id === state!.pending_job_id);
     const semantic = await tx.sql.get<Semantic>("SELECT * FROM eb_planner_semantics WHERE engagement_id=? AND job_id=?", principal.engagementId, state.pending_job_id);
     if (!job || !semantic) throw new DomainError("conflict", "Planner pending 任务或语义绑定损坏");
-    if (["queued", "running"].includes(job.status)) return existing(semantic);
+    if (job.status === "failed") return failPending(job, semantic);
+    if (["queued", "running"].includes(job.status)) {
+      if (job.status === "running") {
+        const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
+        if (run && ["failed", "cancelled", "lost"].includes(run.status)) return failPending(job, semantic);
+      }
+      return existing(semantic);
+    }
     if (job.status !== "completed") throw new DomainError("conflict", "Planner pending 状态损坏");
     await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL WHERE engagement_id=? AND revision=?", principal.engagementId, state.revision);
     state.pending_job_id = null;
@@ -143,6 +171,7 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   validateContract("plannerJobInput", input);
   const job = await enqueueJob(tx, principal, { engagementId: principal.engagementId, requestId: uuidv7(), kind: "planner", input, inputDigest: inputDigest(input), processingAuthorizationRef: request.processingAuthorizationRef, budget });
   await tx.sql.run("INSERT INTO eb_planner_semantics(engagement_id,semantic_digest,snapshot_id,snapshot_digest,job_id) VALUES(?,?,?,?,?)", principal.engagementId, header.semanticDigest, header.snapshotId, header.snapshotDigest, job.jobId);
+  await tx.sql.run("UPDATE eb_planner_retries SET successor_job_id=? WHERE engagement_id=? AND successor_job_id IS NULL AND next_attempt_at<=?", job.jobId, principal.engagementId, now);
   await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=? WHERE engagement_id=? AND revision=?", job.jobId, principal.engagementId, state.revision);
   return finish({ outcome: "queued", semanticDigest: header.semanticDigest, snapshotId: header.snapshotId, snapshotDigest: header.snapshotDigest, jobId: job.jobId!, workItemId: job.workItemId! });
 }

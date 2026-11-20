@@ -2,7 +2,7 @@ import { SCHEMA_VERSION } from "@taric/schemas";
 import type { PostgresQueryable } from "./sql-driver.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/12";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/13";
 /** 两条 PostgreSQL 布局门共享只读检查；不创建或修复关系。 */
 export async function missingPlannerAuthorizationSelectionLayout(client: PostgresQueryable, schema: string, columns: readonly { table_name: string; column_name: string; data_type?: string }[]): Promise<string[]> {
   const table = "eb_planner_authorization_selections";
@@ -101,6 +101,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS eb_final_stop ON eb_runtime_effects(run_id,att
       CREATE TABLE IF NOT EXISTS eb_planner_progress (engagement_id TEXT NOT NULL, job_id TEXT NOT NULL, progress_id TEXT NOT NULL UNIQUE, observed_at TEXT NOT NULL, receipt_body TEXT NOT NULL, PRIMARY KEY(engagement_id,progress_id));
       CREATE TABLE IF NOT EXISTS eb_planner_schedule (engagement_id TEXT PRIMARY KEY, owner_host TEXT NOT NULL, manager_epoch INTEGER NOT NULL, recovery_incarnation TEXT NOT NULL, execution_generation INTEGER NOT NULL, lease_until TEXT NOT NULL, next_tick_at TEXT NOT NULL, pending_job_id TEXT, last_tick_id TEXT, revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS eb_planner_semantics (engagement_id TEXT NOT NULL, semantic_digest TEXT NOT NULL, snapshot_id TEXT NOT NULL, snapshot_digest TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE, PRIMARY KEY(engagement_id,semantic_digest));
+      CREATE TABLE IF NOT EXISTS eb_planner_retries (engagement_id TEXT NOT NULL, root_job_id TEXT NOT NULL, successor_job_id TEXT UNIQUE, retry_ordinal INTEGER NOT NULL, failed_at TEXT NOT NULL, next_attempt_at TEXT NOT NULL, PRIMARY KEY(engagement_id,root_job_id));
       CREATE TABLE IF NOT EXISTS eb_authority_requests (engagement_id TEXT NOT NULL, request_id TEXT NOT NULL, operation TEXT NOT NULL, principal TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(engagement_id,request_id));
       CREATE UNIQUE INDEX IF NOT EXISTS eb_archive_business_request ON eb_authority_requests(request_id) WHERE operation='eb.engagement.archive';
       CREATE TABLE IF NOT EXISTS eb_history_segments (engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, sequence INTEGER NOT NULL, branch_id TEXT NOT NULL CHECK(branch_id='main'), content_ref TEXT NOT NULL, content_hash TEXT NOT NULL, previous_hash TEXT, body TEXT NOT NULL, PRIMARY KEY(engagement_id,session_id,branch_id,sequence));

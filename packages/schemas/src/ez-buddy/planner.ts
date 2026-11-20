@@ -62,7 +62,7 @@ export type EbPlannerTickRequest = {
   processingAuthorizationRef: string;
   policyDigest: string;
 };
-export type PlannerTickHoldReason = "not_ready" | "paused" | "auto_dispatch_disabled" | "scope_window" | "authorization_expired" | "budget_unavailable" | "capacity_full" | "unresolved_execution" | "not_due" | "lease_busy";
+export type PlannerTickHoldReason = "not_ready" | "paused" | "auto_dispatch_disabled" | "scope_window" | "authorization_expired" | "budget_unavailable" | "capacity_full" | "unresolved_execution" | "not_due" | "lease_busy" | "retry_exhausted";
 export type EbPlannerTickResultBase = {
   version: "eb.planner.tick/1";
   engagementId: string;
