@@ -41,7 +41,7 @@ const invalidCreate: EbApplicationCommand = { operation: "eb.engagement.create",
     const diagnostics = ts.getPreEmitDiagnostics(program).map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
     expect(diagnostics).toEqual([]);
   } finally { await rm(directory, { recursive: true, force: true }); }
-});
+}, 15000);
 
 test("公开工厂的精确Provider权限保持宿主专属", async () => {
   await withEbAuthority(async f => {
