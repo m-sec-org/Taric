@@ -117,3 +117,18 @@ test("未触达Provider的Reviewer取消保持cancelled且不伪装完成", asyn
     await expect(f.dispatch("eb.job.commit", f.host, { engagementId: f.engagementId, requestId: uuidv7(), execution: r.execution, result: { outcome: "cancelled" } })).rejects.toMatchObject({ code: "stale_version" });
   });
 }, 30_000);
+
+test("物理停止未知时hold决策只能进入manual_review", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const r = await ready(f);
+    await f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.input.executionId, execution: r.execution });
+    await f.dispatch("eb.review.execution.result", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.input.executionId, expectedRevision: 0, result: r.result });
+    const assignment = await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId });
+    const decision = { version: 1, decisionId: uuidv7(), revision: 1, kind: "hold" as const, assignmentId: r.snapshot.assignmentId, reviewCaseId: r.query.reviewCaseId, snapshotHash: r.frozen.snapshotHash, reason: "物理停止未知" };
+    const result = await f.dispatch("eb.assignment.decision.apply", f.host, {
+      engagementId: f.engagementId, requestId: uuidv7(), expectedAssignmentRevision: assignment.revision, decision,
+      physicalStop: { assignmentId: r.snapshot.assignmentId, decisionId: decision.decisionId, runId: r.snapshot.solverFence.runId, attemptId: r.snapshot.solverFence.attemptId, generation: r.snapshot.solverFence.generation, managerEpoch: r.snapshot.solverFence.managerEpoch, identity: { state: "unbound" }, outcome: "unknown", treeExited: false, channelsClosed: false, ownedJobsReconciled: false, ownedActionIds: [], unresolvedActionIds: [r.snapshot.solverFence.runId], inventoryDigest: null },
+    });
+    expect(result).toMatchObject({ phase: "manual_review", assignmentRevision: assignment.revision + 1 });
+  });
+}, 30_000);

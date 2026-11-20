@@ -4002,7 +4002,11 @@
         "phase": {
           "enum": [
             "awaiting_evidence",
-            "awaiting_audit"
+            "awaiting_audit",
+            "audit_running",
+            "awaiting_planner",
+            "manual_review",
+            "cancelled"
           ]
         },
         "currentSnapshot": {
@@ -4049,7 +4053,14 @@
           "enum": [
             "executing",
             "awaiting_evidence",
-            "awaiting_audit"
+            "awaiting_audit",
+            "audit_running",
+            "awaiting_planner",
+            "continuing",
+            "verified_complete",
+            "verified_blocked",
+            "manual_review",
+            "cancelled"
           ]
         },
         "revision": {
@@ -4101,7 +4112,11 @@
               "phase": {
                 "enum": [
                   "awaiting_evidence",
-                  "awaiting_audit"
+                  "awaiting_audit",
+                  "audit_running",
+                  "awaiting_planner",
+                  "manual_review",
+                  "cancelled"
                 ]
               },
               "evidenceAssemblyId": {
@@ -4117,10 +4132,14 @@
             ],
             "additionalProperties": false
           }
+        },
+        "jobId": {
+          "$ref": "#/$defs/uuidV7"
         }
       },
       "required": [
         "assignmentId",
+        "jobId",
         "phase",
         "revision",
         "activeRunRef",

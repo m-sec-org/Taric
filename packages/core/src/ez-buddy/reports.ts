@@ -98,7 +98,9 @@ export async function acceptReport(tx: EbTransaction, principal: EbPrincipal, re
   const previous = await tx.sql.get<{ revision: number }>("SELECT COALESCE(MAX(report_revision),0) AS revision FROM eb_reports WHERE assignment_id=? AND engagement_id=?", request.assignmentId, principal.engagementId);
   const reportRevision = previous!.revision + 1;
   const final = request.submissionKind === "final";
-  const phase = final ? "awaiting_evidence" : "executing";
+  const manifest = final ? JSON.parse((await readAssignment(tx, principal, request.assignmentId)).task_manifest) as EbTaskManifest : undefined;
+  const missingChecklistItems = manifest?.acceptanceCriteria.map((_, index) => `criterion:${index + 1}`).filter((id) => !request.checklistResults.some((item) => item.itemId === id)) ?? [];
+  const phase = final ? verified.pendingRefs!.length > 0 || missingChecklistItems.length > 0 ? "awaiting_evidence" : "awaiting_audit" : "executing";
   await tx.sql.run("INSERT INTO eb_reports(report_id,engagement_id,request_id,assignment_id,report_revision,submission_kind,payload_hash,report_artifact_ref,run_id,attempt_id,session_id,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", request.reportId, principal.engagementId, request.requestId, request.assignmentId, reportRevision, request.submissionKind, request.payloadHash, request.reportArtifactRef, request.fence.runId, request.fence.attemptId, request.historyWatermark.sessionId, JSON.stringify(request));
   hooks?.fault?.("report.after-insert");
   let reviewCaseId: string | null = null;
@@ -107,10 +109,9 @@ export async function acceptReport(tx: EbTransaction, principal: EbPrincipal, re
     const assemblyId = uuidv7();
     reviewCaseId = uuidv7();
     stopEffectId = uuidv7();
-    const manifest = JSON.parse((await readAssignment(tx, principal, request.assignmentId)).task_manifest) as EbTaskManifest;
-    const assembly = { historyWatermark: request.historyWatermark, historyStatus: "pending", evidenceDeclarations: request.evidenceRefs.map((item) => ({ ...item, status: verified.pendingRefs!.includes(item.ref) ? "pending" : "verified_bytes", trust: "untrusted" })), missingChecklistItems: manifest.acceptanceCriteria.map((_, index) => `criterion:${index + 1}`).filter((id) => !request.checklistResults.some((item) => item.itemId === id)), coverageCellRefs: manifest.coverageCellRefs };
+    const assembly = { historyWatermark: request.historyWatermark, historyStatus: "pending", evidenceDeclarations: request.evidenceRefs.map((item) => ({ ...item, status: verified.pendingRefs!.includes(item.ref) ? "pending" : "verified_bytes", trust: "untrusted" })), missingChecklistItems, coverageCellRefs: manifest!.coverageCellRefs };
     await tx.sql.run("INSERT INTO eb_evidence_assemblies(assembly_id,engagement_id,report_id,report_revision,status,body) VALUES(?,?,?,?,'pending',?)", assemblyId, principal.engagementId, request.reportId, reportRevision, JSON.stringify(assembly));
-    await tx.sql.run("INSERT INTO eb_review_cases(review_case_id,engagement_id,assignment_id,report_id,report_revision,assembly_id,phase) VALUES(?,?,?,?,?,?,'awaiting_evidence')", reviewCaseId, principal.engagementId, request.assignmentId, request.reportId, reportRevision, assemblyId);
+    await tx.sql.run("INSERT INTO eb_review_cases(review_case_id,engagement_id,assignment_id,report_id,report_revision,assembly_id,phase) VALUES(?,?,?,?,?,?,?)", reviewCaseId, principal.engagementId, request.assignmentId, request.reportId, reportRevision, assemblyId, phase);
     const launch = await tx.sql.get<{ identity_body: string }>("SELECT identity_body FROM eb_runtime_effects WHERE engagement_id=? AND assignment_id=? AND run_id=? AND attempt_id=? AND kind='launch'", principal.engagementId, request.assignmentId, request.fence.runId, request.fence.attemptId);
     if (!launch) throw new DomainError("conflict", "执行缺少稳定启动意图");
     await insertEffect(tx.sql, { effectId: stopEffectId, engagementId: principal.engagementId, assignmentId: request.assignmentId, fence: request.fence, kind: "stop", revision: request.expectedRevision + 1, identity: JSON.parse(launch.identity_body), idempotencyKey: `final:${request.reportId}:${reportRevision}` });

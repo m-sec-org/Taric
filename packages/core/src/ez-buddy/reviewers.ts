@@ -213,10 +213,10 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   const stop = request.physicalStop;
   const sourceFence = snapshot.solverFence;
   if (stop.assignmentId !== decision.assignmentId || stop.decisionId !== decision.decisionId || stop.runId !== active?.active_run_ref || stop.runId !== sourceFence.runId || stop.attemptId !== sourceFence.attemptId || stop.generation !== sourceFence.generation || stop.managerEpoch !== sourceFence.managerEpoch) throw new DomainError("authorization_error", "物理停止证明未绑定当前决策和旧 Run");
-  if (stop.outcome === "unknown" || !stop.treeExited || !stop.channelsClosed || !stop.ownedJobsReconciled || stop.unresolvedActionIds.length > 0) throw new DomainError("physical_stop_unknown", "旧 Run 物理停止状态未知");
-  if ((stop.outcome === "absent") !== (stop.identity.state === "unbound")) throw new DomainError("invalid_input", "物理身份与停止结果不符");
-  if (stop.outcome === "absent" && stop.inventoryDigest === null) throw new DomainError("invalid_input", "absent 停止缺少完整盘点摘要");
   const phase = decision.kind === "continue" ? "continuing" : decision.kind === "stop" ? reviewerItems.some(item => item.verdict === "blocked") ? "verified_blocked" : "verified_complete" : "manual_review";
+  if ((decision.kind === "continue" || decision.kind === "stop") && (stop.outcome === "unknown" || !stop.treeExited || !stop.channelsClosed || !stop.ownedJobsReconciled || stop.unresolvedActionIds.length > 0)) throw new DomainError("physical_stop_unknown", "旧 Run 物理停止状态未知");
+  if (stop.outcome === "absent" && stop.identity.state !== "unbound") throw new DomainError("invalid_input", "物理身份与停止结果不符");
+  if (stop.outcome === "absent" && stop.inventoryDigest === null) throw new DomainError("invalid_input", "absent 停止缺少完整盘点摘要");
   const existing = await tx.sql.get<{ decision_digest: string; receipt_body: string }>("SELECT decision_digest,receipt_body FROM eb_assignment_decisions WHERE engagement_id=? AND assignment_id=?", principal.engagementId, decision.assignmentId);
   const decisionDigest = digest(decision);
   if (existing) {

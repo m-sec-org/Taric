@@ -108,7 +108,7 @@ for (const kind of ["水位", "缺段", "坏链", "错fence", "错epoch", "错ha
    const code = kind === "故障回滚" ? "internal_error" : kind === "非管理者" || kind === "执行会话" ? "authorization_error" : kind === "错epoch" ? "stale_version" : "conflict";
    await expect(f.dispatch("eb.review.freeze", principal, r.freeze)).rejects.toMatchObject({ code });
    expect((await f.driver.get("SELECT count(*) AS total FROM eb_review_snapshot_revisions")).total).toBe(0);
-   expect(await f.dispatch("eb.review.query", f.host, r.query)).toMatchObject({ phase: "awaiting_evidence", currentSnapshot: null });
+    expect(await f.dispatch("eb.review.query", f.host, r.query)).toMatchObject({ phase: "awaiting_audit", currentSnapshot: null });
    if (kind === "非管理者" || kind === "执行会话") await expect(f.dispatch("eb.review.query", principal, r.query)).rejects.toMatchObject({ code: "authorization_error" });
   });
  });
