@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { operationContract } from "@taric/schemas";
 import { validateContract } from "@taric/core";
 import { createHash } from "node:crypto";
-import { digest } from "../../core/dist/index.js";
+import { digest, uuidv7 } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { prepareDecision } from "./helpers/planner-decision.js";
 
@@ -27,7 +27,9 @@ test("最终化、来源与残余操作注册为当前严格合同", () => {
   }
   expect(operationContract("eb.finalization.seal")).toMatchObject({ roles: ["host"], mutates_authority: true });
   expect(operationContract("eb.finalization.reopen")).toMatchObject({ roles: ["operator"], mutates_authority: true });
+  expect(operationContract("eb.source.open")).toMatchObject({ roles: ["host"], mutates_authority: false });
   expect(operationContract("eb.source.page")).toMatchObject({ roles: ["host"], mutates_authority: false });
+  expect(operationContract("eb.source.freeze")).toMatchObject({ roles: ["host"], mutates_authority: false });
   expect(operationContract("eb.residual.disposition")).toMatchObject({ roles: ["operator"], mutates_authority: true });
 });
 
@@ -83,9 +85,6 @@ test("封板完整校验候选未知停止与残余后冻结来源", async () =>
       requestId: "候选处置:缺口", engagementId: p.engagementId, candidateId: "候选:缺口", expectedRevision: 1,
       disposition: { kind: "excluded", reason: "补齐候选处置缺口", authorizationRef: "测试授权", limitationRef: "限制:缺口" },
     });
-    await f.driver.run("DELETE FROM action_intents WHERE action_id='动作:残余'");
-    await f.driver.run("DELETE FROM eb_residual_dispositions WHERE subject_id='动作:残余'");
-
     for (let index = 1; index <= 401; index += 1) {
       await f.dispatch("eb.candidate.intake", p.host, {
         requestId: `候选请求:${index}`, engagementId: p.engagementId, executionGeneration: control.executionGeneration,
@@ -98,7 +97,7 @@ test("封板完整校验候选未知停止与残余后冻结来源", async () =>
       });
     }
     const beforeSeal = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
-    const intent = { ...baseIntent, expectedRevision: beforeSeal.revision, candidateIntakeWatermark: 402, dispositionWatermark: 402, residualManifestDigest: digest([]) };
+    const intent = { ...baseIntent, expectedRevision: beforeSeal.revision, candidateIntakeWatermark: 402, dispositionWatermark: 402, residualManifestDigest: residualManifest };
     const sealed = await f.dispatch("eb.finalization.seal", p.host, intent);
     expect(sealed).toMatchObject({ phase: "source_set_frozen", launchGate: "closed", executionGeneration: control.executionGeneration });
     expect(String(sealed.sourceManifestDigest)).toMatch(/^sha256:/);
@@ -117,6 +116,10 @@ test("封板完整校验候选未知停止与残余后冻结来源", async () =>
     expect(frozen.digest).toBe(sealed.sourceManifestDigest);
     const corruptCursor = (pages[0].nextCursor ?? "").replace(/^./, value => value === "A" ? "B" : "A");
     await expect(f.dispatch("eb.source.page", p.host, { engagementId: p.engagementId, snapshotId: opened.snapshotId, cursor: corruptCursor, limit: 2 })).rejects.toMatchObject({ code: "invalid_cursor" });
+    const skipCursorBody = JSON.parse(Buffer.from(pages[0].nextCursor ?? "", "base64url").toString("utf8")) as { scanned: number };
+    skipCursorBody.scanned = opened.total - 200;
+    const skipCursor = Buffer.from(JSON.stringify(skipCursorBody)).toString("base64url");
+    await expect(f.dispatch("eb.source.page", p.host, { engagementId: p.engagementId, snapshotId: opened.snapshotId, cursor: skipCursor, limit: 200 })).rejects.toMatchObject({ code: "invalid_cursor" });
 
     await f.dispatch("eb.candidate.intake", p.host, {
       requestId: "候选请求:迟到", engagementId: p.engagementId, executionGeneration: control.executionGeneration,
@@ -155,3 +158,46 @@ test("来源分页合同允许字符串状态水位", () => {
   })).not.toThrow();
 });
 
+test("资产重写清空当前范围计划指针后旧意图不能封板", async () => {
+  await withEbAuthority(async f => {
+    const { p, request } = await prepareDecision(f, "seal_ready");
+    const receipt = await f.dispatch("eb.planner.commit", p.host, request);
+    const local = { ...f, engagementId: p.engagementId, host: p.host };
+    const stop = await claimEbStop(local, { execution: request.execution });
+    await ackEbEffect(local, stop.target, stop.claim);
+    const product = await p.query();
+    await p.call("eb.asset.put", { requestId: uuidv7(), expectedRevision: product.revision, assets: [{ kind: "url", canonicalTarget: "http://127.0.0.1/", tags: [] }] });
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    await expect(f.dispatch("eb.finalization.seal", p.host, {
+      requestId: "封板请求:旧指针", expectedRevision: control.revision, engagementId: p.engagementId,
+      executionGeneration: control.executionGeneration, scopeRevision: request.decision.scopeRevision,
+      taskManifestRevision: request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0,
+      residualManifestDigest: digest([]), plannerDecisionRef: receipt.decisionId,
+    })).rejects.toMatchObject({ code: "stale_version" });
+  });
+}, 60_000);
+
+test("封板要求全部Job完成且没有活动执行或待重试", async () => {
+  await withEbAuthority(async f => {
+    const { p, request } = await prepareDecision(f, "seal_ready");
+    const receipt = await f.dispatch("eb.planner.commit", p.host, request);
+    const local = { ...f, engagementId: p.engagementId, host: p.host };
+    const stop = await claimEbStop(local, { execution: request.execution });
+    await ackEbEffect(local, stop.target, stop.claim);
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const intent = {
+      requestId: "封板请求:任务收敛", expectedRevision: control.revision, engagementId: p.engagementId,
+      executionGeneration: control.executionGeneration, scopeRevision: request.decision.scopeRevision,
+      taskManifestRevision: request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0,
+      residualManifestDigest: digest([]), plannerDecisionRef: receipt.decisionId,
+    };
+    await f.driver.run("UPDATE eb_jobs SET status='failed' WHERE job_id=?", request.execution.jobId);
+    await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
+    await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", request.execution.jobId);
+    await f.driver.run("UPDATE eb_jobs SET active_run_ref=? WHERE job_id=?", request.execution.fence.runId, request.execution.jobId);
+    await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
+    await f.driver.run("UPDATE eb_jobs SET active_run_ref=NULL WHERE job_id=?", request.execution.jobId);
+    await f.driver.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?)", p.engagementId, request.execution.jobId, new Date().toISOString(), new Date(Date.now() + 60000).toISOString());
+    await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
+  });
+}, 60_000);

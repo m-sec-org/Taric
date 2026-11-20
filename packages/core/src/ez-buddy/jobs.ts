@@ -150,7 +150,7 @@ export async function commitJobResult(tx: EbTransaction, principal: EbPrincipal,
   const resultRef = uuidv7();
   await tx.sql.run("INSERT INTO eb_job_results(result_ref,job_id,execution_body,result_body,result_digest,submitted_by) VALUES(?,?,?,?,?,?)", resultRef, job.job_id, JSON.stringify(execution), JSON.stringify(result), resultDigest, principal.id);
   await transactionStore(tx).transitionWorkRun(execution.fence.runId, execution.fence.generation, principal.id, "completed", { engagement_id: principal.engagementId });
-  await tx.sql.run("UPDATE eb_jobs SET status='completed',result_ref=? WHERE job_id=? AND active_run_ref=?", resultRef, job.job_id, execution.fence.runId);
+  await tx.sql.run("UPDATE eb_jobs SET status='completed',result_ref=?,active_run_ref=CASE WHEN kind='planner' THEN NULL ELSE active_run_ref END WHERE job_id=? AND active_run_ref=?", resultRef, job.job_id, execution.fence.runId);
   const item = await transactionStore(tx).get(job.work_item_id);
   await transactionStore(tx).compareAndSet(job.work_item_id, Number(item!.version), { status: "completed" }, "L2");
   return { jobId: job.job_id, resultRef, resultDigest, result };

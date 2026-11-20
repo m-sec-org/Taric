@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:a4c2eedc02b7fe13ccea92c67ba0ce372f5c7b6a52ed8b922265592f074c2d02",
+      "implementation_digest": "sha256:0067d5e288da3186a12de43e5db82e06bf14568391feb456c49c18c63853886f",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/16",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -1497,16 +1497,15 @@
       "errors": [
         "validation_error",
         "authorization_error",
-        "stale_version",
-        "conflict",
-        "unsupported_schema_version",
+        "invalid_cursor",
+        "minimum_budget_required",
         "internal_error",
-        "idempotency_conflict",
         "source_incomplete",
+        "source_snapshot_changed",
         "unapproved_build"
       ],
-      "idempotent": true,
-      "mutates_authority": true,
+      "idempotent": false,
+      "mutates_authority": false,
       "engagement_scoped": true
     },
     {
@@ -1541,18 +1540,15 @@
       "errors": [
         "validation_error",
         "authorization_error",
-        "stale_version",
-        "conflict",
-        "unsupported_schema_version",
+        "invalid_cursor",
+        "minimum_budget_required",
         "internal_error",
-        "idempotency_conflict",
         "source_incomplete",
         "source_snapshot_changed",
-        "source_cursor_loop",
         "unapproved_build"
       ],
-      "idempotent": true,
-      "mutates_authority": true,
+      "idempotent": false,
+      "mutates_authority": false,
       "engagement_scoped": true
     },
     {

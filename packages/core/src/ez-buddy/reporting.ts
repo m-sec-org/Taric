@@ -142,7 +142,9 @@ async function validatePhysicalAndSpool(tx: EbTransaction, engagementId: string,
   if (physical) throw new DomainError("physical_stop_unknown", "未知或未证明的物理启动/停止仍阻断封板");
   const disposed = new Set((await residualState(tx, engagementId, now)).filter(({ disposition }) => disposition !== null).map(({ subjectId }) => subjectId));
   for (const blocker of await currentRecoveryBlockers(tx, engagementId)) {
-    const [domain, id = ""] = blocker.split(":");
+    const separator = blocker.indexOf(":");
+    const domain = separator === -1 ? blocker : blocker.slice(0, separator);
+    const id = separator === -1 ? "" : blocker.slice(separator + 1);
     if (domain === "action" && disposed.has(id)) continue;
     throw new DomainError("conflict", `执行、交付或未处置副作用尚未收敛：${blocker}`);
   }
@@ -301,16 +303,16 @@ async function readSnapshot(tx: EbTransaction, engagementId: string, snapshotId:
   return snapshot;
 }
 
-function encodeCursor(input: { engagementId: string; snapshotId: string; readSeq: number; principalId: string; principalRole: string; acl: "host_all_sources"; after: string[]; scanned: number }): string {
+function encodeCursor(input: { engagementId: string; snapshotId: string; readSeq: number; principalId: string; principalRole: string; acl: "host_all_sources"; after: string[] }): string {
   return Buffer.from(JSON.stringify(input)).toString("base64url");
 }
 
-function decodeCursor(engagementId: string, snapshotId: string, readSeq: number, principal: EbPrincipal, value: string): { after: string[]; scanned: number } {
+function decodeCursor(engagementId: string, snapshotId: string, readSeq: number, principal: EbPrincipal, value: string): { after: string[] } {
   try {
     const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Record<string, unknown>;
-    const keys = ["engagementId", "snapshotId", "readSeq", "principalId", "principalRole", "acl", "after", "scanned"];
-    if (Object.keys(parsed).sort().join("\0") !== keys.sort().join("\0") || parsed.engagementId !== engagementId || parsed.snapshotId !== snapshotId || parsed.readSeq !== readSeq || parsed.principalId !== principal.id || parsed.principalRole !== principal.role || parsed.acl !== "host_all_sources" || !Array.isArray(parsed.after) || !parsed.after.every(item => typeof item === "string") || typeof parsed.scanned !== "number" || !Number.isSafeInteger(parsed.scanned) || parsed.scanned < 0) throw new Error();
-    return { after: parsed.after as string[], scanned: parsed.scanned };
+    const keys = ["engagementId", "snapshotId", "readSeq", "principalId", "principalRole", "acl", "after"];
+    if (Object.keys(parsed).sort().join("\0") !== keys.sort().join("\0") || parsed.engagementId !== engagementId || parsed.snapshotId !== snapshotId || parsed.readSeq !== readSeq || parsed.principalId !== principal.id || parsed.principalRole !== principal.role || parsed.acl !== "host_all_sources" || !Array.isArray(parsed.after) || parsed.after.some(item => typeof item !== "string")) throw new Error();
+    return { after: parsed.after as string[] };
   } catch {
     throw new DomainError("invalid_cursor", "来源分页游标无效或跨快照");
   }
@@ -329,15 +331,21 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   if (control.revision !== input.expectedRevision || control.execution_generation !== input.executionGeneration || control.launch_gate !== "open") throw new DomainError("stale_version", "封板控制修订、代际或执行门已变化");
   const intent = await plannerIntent(tx, input.engagementId, input.plannerDecisionRef);
   if (intent.scopeRevision !== input.scopeRevision || intent.taskManifestRevision !== input.taskManifestRevision) throw new DomainError("stale_version", "Planner 意图未绑定当前范围或任务清单");
-  if (!await tx.sql.get("SELECT 1 FROM eb_scope_revisions WHERE engagement_id=? AND scope_revision=?", input.engagementId, input.scopeRevision) || !await tx.sql.get("SELECT 1 FROM eb_test_plans WHERE engagement_id=? AND plan_revision=?", input.engagementId, input.taskManifestRevision)) throw new DomainError("stale_version", "范围或任务清单已经不是当前权威修订");
+  const pointer = await tx.sql.get<{ scope_revision: string | null; plan_revision: string | null }>(
+    "SELECT json_extract(body,'$.eb_workbench.currentScopeRevision') AS scope_revision,json_extract(body,'$.eb_workbench.currentPlanRevision') AS plan_revision FROM records WHERE id=? AND engagement_id=?",
+    input.engagementId, input.engagementId,
+  );
+  if (pointer?.scope_revision !== input.scopeRevision || pointer.plan_revision !== input.taskManifestRevision) throw new DomainError("stale_version", "封板范围或任务清单不是当前产品指针");
   const barrier = await readCandidateBarrier(tx, principal, { engagementId: input.engagementId, executionGeneration: input.executionGeneration, expectedIntakeWatermark: input.candidateIntakeWatermark });
   if (barrier.intakeWatermark !== input.candidateIntakeWatermark || barrier.dispositionWatermark !== input.dispositionWatermark || barrier.unresolvedCount > 0 || barrier.archiveGapCount > 0) throw new DomainError("candidate_incomplete", "候选 intake、处置水位或归档屏障不完整");
   const now = await tx.sql.now();
   if ((await residualManifestDigest(tx, input.engagementId, now)) !== input.residualManifestDigest) throw new DomainError("residual_incomplete", "残余清单摘要与当前权威事实不符");
   for (const subject of await residualState(tx, input.engagementId, now)) if (subject.disposition === null) throw new DomainError("residual_incomplete", `残余事实未获操作员处置：${subject.subjectId}`);
   await validatePhysicalAndSpool(tx, input.engagementId, control, now);
-  const pendingJob = await tx.sql.get("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND status IN ('queued','running') LIMIT 1", input.engagementId);
-  if (pendingJob) throw new DomainError("conflict", "仍有未完成任务");
+  const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status<>'completed' OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
+  if (pendingJob) throw new DomainError("conflict", `任务未完成或仍绑定活动执行：${pendingJob.job_id}`);
+  const pendingRetry = await tx.sql.get<{ root_job_id: string }>("SELECT root_job_id FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id IS NULL LIMIT 1", input.engagementId);
+  if (pendingRetry) throw new DomainError("conflict", `存在待重试规划任务：${pendingRetry.root_job_id}`);
   const snapshot = await createSourceSnapshot(tx, principal, { executionGeneration: input.executionGeneration, scopeRevision: input.scopeRevision, taskManifestRevision: input.taskManifestRevision });
   const manifest = await storeManifest(tx, snapshot);
   const changed = await tx.sql.run(
@@ -381,52 +389,37 @@ export async function queryFinalization(tx: EbTransaction, principal: EbPrincipa
 export async function openSource(tx: EbTransaction, principal: EbPrincipal, input: EbSourceOpenRequest): Promise<EbSourceOpenResult> {
   requireHost(principal, input.engagementId);
   const state = await queryFinalization(tx, principal, { engagementId: input.engagementId });
-  if (state.executionGeneration !== input.executionGeneration || !["execution_sealed", "source_set_frozen"].includes(state.phase)) throw new DomainError("source_snapshot_changed", "当前 generation 尚未执行封板");
+  if (state.executionGeneration !== input.executionGeneration || state.phase !== "source_set_frozen" || state.sourceManifestDigest === null) throw new DomainError("source_snapshot_changed", "当前 generation 尚未由封板事务冻结来源");
   const existing = await tx.sql.get<{ snapshot_id: string; read_seq: number; body: string }>(
     "SELECT snapshot_id,read_seq,body FROM eb_source_snapshots WHERE engagement_id=? AND execution_generation=? ORDER BY rowid DESC LIMIT 1",
     input.engagementId, input.executionGeneration,
   );
-  const snapshot = existing ? JSON.parse(existing.body) as EbSourceSnapshot : await createSourceSnapshot(tx, principal, { ...input, scopeRevision: (await plannerScopeRevision(tx, input.engagementId)), taskManifestRevision: await plannerTaskRevision(tx, input.engagementId) });
+  if (!existing) throw new DomainError("source_incomplete", "封板事务缺少固定来源快照");
+  const snapshot = JSON.parse(existing.body) as EbSourceSnapshot;
   return { snapshotId: snapshot.snapshotId, sourceReadSeq: snapshot.sourceReadSeq, total: snapshot.totals.total };
-}
-
-async function plannerScopeRevision(tx: EbTransaction, engagementId: string): Promise<string> {
-  const row = await tx.sql.get<{ decision_body: string }>("SELECT decision_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1", engagementId);
-  if (!row) throw new DomainError("finalization_intent_required", "缺少当前 Planner 范围");
-  return String((JSON.parse(row.decision_body) as { scopeRevision: string }).scopeRevision);
-}
-
-async function plannerTaskRevision(tx: EbTransaction, engagementId: string): Promise<string> {
-  const row = await tx.sql.get<{ decision_body: string }>("SELECT decision_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1", engagementId);
-  if (!row) throw new DomainError("finalization_intent_required", "缺少当前 Planner 任务清单");
-  return String((JSON.parse(row.decision_body) as { planRevision: string }).planRevision);
 }
 
 export async function pageSource(tx: EbTransaction, principal: EbPrincipal, input: EbSourcePageRequest): Promise<EbSourcePage> {
   requireHost(principal, input.engagementId);
   const snapshot = await readSnapshot(tx, input.engagementId, input.snapshotId);
-  const position = input.cursor === null ? { after: [], scanned: 0 } : decodeCursor(input.engagementId, input.snapshotId, snapshot.sourceReadSeq, principal, input.cursor);
+  const position = input.cursor === null ? { after: [] } : decodeCursor(input.engagementId, input.snapshotId, snapshot.sourceReadSeq, principal, input.cursor);
   const start = input.cursor === null ? 0 : snapshot.entries.findIndex(entry => compareEntry(entry, position.after) > 0);
   if (start < 0) throw new DomainError("invalid_cursor", "来源游标排序位置无效");
   const selected = snapshot.entries.slice(start, start + input.limit);
-  const complete = position.scanned + selected.length === snapshot.entries.length;
+  const complete = start + selected.length === snapshot.entries.length;
   const last = selected.at(-1);
-  const nextCursor = complete || !last ? null : encodeCursor({ engagementId: input.engagementId, snapshotId: input.snapshotId, readSeq: snapshot.sourceReadSeq, principalId: principal.id, principalRole: principal.role, acl: "host_all_sources", after: [last.kind, last.sourceId, last.revision], scanned: position.scanned + selected.length });
+  const nextCursor = complete || !last ? null : encodeCursor({ engagementId: input.engagementId, snapshotId: input.snapshotId, readSeq: snapshot.sourceReadSeq, principalId: principal.id, principalRole: principal.role, acl: "host_all_sources", after: [last.kind, last.sourceId, last.revision] });
   return { snapshotId: snapshot.snapshotId, sourceReadSeq: snapshot.sourceReadSeq, entries: selected, nextCursor, complete, incomplete: !complete, ...snapshot.watermarks };
 }
 
 export async function freezeSource(tx: EbTransaction, principal: EbPrincipal, input: EbSourceFreezeRequest): Promise<EbSourceManifest> {
   requireHost(principal, input.engagementId);
+  const state = await queryFinalization(tx, principal, { engagementId: input.engagementId });
   const snapshot = await readSnapshot(tx, input.engagementId, input.snapshotId);
   await validateSources(tx, input.engagementId);
   const existing = await tx.sql.get<{ manifest_digest: string; body: string }>("SELECT manifest_digest,body FROM eb_source_manifests WHERE engagement_id=? AND execution_generation=?", input.engagementId, snapshot.executionGeneration);
-  if (existing) {
-    if (existing.manifest_digest !== manifestDigest(snapshot)) throw new DomainError("source_snapshot_changed", "冻结来源与已固定摘要不一致");
-    return JSON.parse(existing.body) as EbSourceManifest;
-  }
-  const manifest = await storeManifest(tx, snapshot);
-  await tx.sql.run("UPDATE eb_finalizations SET phase='source_set_frozen',source_manifest_digest=?,body=json_set(body,'$.phase','source_set_frozen','$.sourceManifestDigest',?) WHERE engagement_id=? AND execution_generation=?", manifest.digest, manifest.digest, input.engagementId, snapshot.executionGeneration);
-  return manifest;
+  if (state.phase !== "source_set_frozen" || state.sourceManifestDigest === null || !existing || existing.manifest_digest !== manifestDigest(snapshot) || existing.manifest_digest !== state.sourceManifestDigest) throw new DomainError("source_snapshot_changed", "来源未被封板事务完整冻结或摘要不一致");
+  return JSON.parse(existing.body) as EbSourceManifest;
 }
 
 export async function querySource(tx: EbTransaction, principal: EbPrincipal, input: EbSourceQueryRequest): Promise<EbSourceManifest> {
