@@ -48,6 +48,7 @@ export type EbReviewSnapshot = {
   solverFence: EbFence; fenceHash: string; solverSession: string; taskManifest: EbTaskManifest; taskManifestHash: string;
   reportArtifactRef: string; payloadHash: string; contentHash: string;
   criteria: { itemId: string; text: string }[]; checklistResults: EbChecklistResult[]; missingChecklistItems: string[];
+  reviewItems: { itemId: string; redactedBytes: number; tokenCount: number; contentHash: string }[];
   evidence: { ref: string; declaredHash: string | null; hash: string; catalog: JsonObject; trust: "untrusted" }[];
   historyWatermark: EbReportHistoryWatermark; historyHeadHash: string | null;
   historySegments: { sequence: number; ref: string; hash: string; previousHash: string | null }[];

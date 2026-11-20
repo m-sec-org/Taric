@@ -3866,6 +3866,37 @@
             "$ref": "#/$defs/nonEmptyString"
           }
         },
+        "reviewItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "itemId": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "redactedBytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "tokenCount": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "contentHash": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "required": [
+              "itemId",
+              "redactedBytes",
+              "tokenCount",
+              "contentHash"
+            ],
+            "additionalProperties": false
+          }
+        },
         "evidence": {
           "type": "array",
           "items": {
@@ -3983,6 +4014,7 @@
         "criteria",
         "checklistResults",
         "missingChecklistItems",
+        "reviewItems",
         "evidence",
         "historyWatermark",
         "historyHeadHash",

@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
 import { digest, uuidv7 } from "@taric/core";
-import { withEbAuthority, prepareEbReport, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
+import { createEbAssignment, withEbAuthority, prepareEbReport, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
 
 type Fixture = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
 const sha = (value: unknown) => digest(value);
+const policyDigest = sha({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
 
-async function ready(f: Fixture) {
-  const report = await prepareEbReport(f);
+async function ready(f: Fixture, options: { criteria?: string[] } = {}) {
+  const criteria = options.criteria ?? ["只访问回环目标"];
+  const report = await prepareEbReport(f, { assignment: await createEbAssignment(f, { acceptanceCriteria: criteria }) });
   const evidence = await uploadEbArtifact(f, report.sessionId, "可审核证据正文", report.host, { chunkBytes: 4 });
   let previousHash: string | null = null;
   for (let sequence = 1; sequence <= 4; sequence += 1) {
@@ -15,7 +17,7 @@ async function ready(f: Fixture) {
   }
   const content = {
     ...report.content,
-    checklistResults: [{ itemId: "criterion:1", conclusion: "已验证", evidenceRefs: [evidence.content_ref] }],
+    checklistResults: criteria.map((_, index) => ({ itemId: `criterion:${index + 1}`, conclusion: "已验证", evidenceRefs: [evidence.content_ref] })),
     evidenceRefs: [{ ref: evidence.content_ref, hash: evidence.content_hash }],
   };
   const { reportBytesBase64: _bytes, ...fields } = content;
@@ -25,30 +27,52 @@ async function ready(f: Fixture) {
   const snapshot = (await f.dispatch("eb.review.query", f.host, query)).currentSnapshot!;
   const authorization = await f.dispatch("eb.processing.authorize", f.operator, {
     engagementId: f.engagementId, requestId: uuidv7(), roles: ["reviewer"], sourceRefs: [evidence.content_ref],
-    expiresAt: new Date(Date.now() + 600_000).toISOString(), budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" }, policyDigest: sha({ policy: "独立审核" }),
+    expiresAt: new Date(Date.now() + 600_000).toISOString(), budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" }, policyDigest: policyDigest,
   });
-  const executionId = `reviewer:${uuidv7()}`;
-  const input = {
-    version: "eb.reviewer.execution/1", executionId, reviewCaseId: query.reviewCaseId, shardId: `${report.assignmentId}:r1:shard-1`,
-    assignmentId: report.assignmentId, reviewerPrincipal: "独立审核员", snapshotRevision: frozen.snapshotRevision, snapshotHash: frozen.snapshotHash,
-    reportRevision: accepted.reportRevision, sourceWatermark: content.historyWatermark.throughSequence, attemptId: report.execution.fence.attemptId,
-    manifestHash: snapshot.taskManifestHash, policyDigest: sha({ policy: "独立审核" }), itemIds: ["criterion:1"],
-    requestDigest: sha({ input: "冻结审核输入" }), leaseExpiresAt: new Date(Date.now() + 300_000).toISOString(),
-  };
-  const { requestDigest: _digest, ...intentBody } = input;
-  input.requestDigest = sha(intentBody);
-  const job = await f.dispatch("eb.job.enqueue", f.host, {
-    engagementId: f.engagementId, requestId: `job:${executionId}`, kind: "review", input, inputDigest: sha(input),
-    processingAuthorizationRef: authorization.processingAuthorizationRef, budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" },
+  const reviewPolicy = { maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, promptTokens: 100, outputTokens: 100 };
+  const groups: string[][] = [];
+  let currentIds: string[] = [], redactedBytes = 0, inputTokens = reviewPolicy.promptTokens + reviewPolicy.outputTokens;
+  for (const item of snapshot.reviewItems) {
+    const exceeds = currentIds.length > 0 && (currentIds.length + 1 > reviewPolicy.maxItemsPerShard || redactedBytes + item.redactedBytes > reviewPolicy.maxRedactedBytesPerShard || inputTokens + item.tokenCount > reviewPolicy.maxInputTokensPerShard);
+    if (exceeds) {
+      groups.push(currentIds);
+      currentIds = [];
+      redactedBytes = 0;
+      inputTokens = reviewPolicy.promptTokens + reviewPolicy.outputTokens;
+    }
+    currentIds.push(item.itemId);
+    redactedBytes += item.redactedBytes;
+    inputTokens += item.tokenCount;
+  }
+  if (currentIds.length) groups.push(currentIds);
+  const inputs = groups.map((itemIds, index) => {
+    const executionId = `reviewer:${uuidv7()}`;
+    return {
+      version: "eb.reviewer.execution/1", executionId, reviewCaseId: query.reviewCaseId, shardId: `${report.assignmentId}:r1:shard-${index + 1}`,
+      assignmentId: report.assignmentId, reviewerPrincipal: "独立审核员", snapshotRevision: frozen.snapshotRevision, snapshotHash: frozen.snapshotHash,
+      reportRevision: accepted.reportRevision, sourceWatermark: content.historyWatermark.throughSequence, attemptId: report.execution.fence.attemptId,
+      manifestHash: snapshot.taskManifestHash, policyDigest: policyDigest, itemIds,
+      requestDigest: sha({ input: "冻结审核输入" }), leaseExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+    };
+  }).map(input => {
+    const { requestDigest: _digest, ...intentBody } = input;
+    return { ...input, requestDigest: sha(intentBody) };
   });
-  const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId });
-  const result = {
+  const executions = [];
+  for (const input of inputs) {
+    const job = await f.dispatch("eb.job.enqueue", f.host, {
+      engagementId: f.engagementId, requestId: `job:${input.executionId}`, kind: "review", input, inputDigest: sha(input),
+      processingAuthorizationRef: authorization.processingAuthorizationRef, budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" },
+    });
+    executions.push(await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId }));
+  }
+  const results = inputs.map(input => ({
     version: 1, shardId: input.shardId, assignmentId: snapshot.assignmentId, reviewerPrincipal: input.reviewerPrincipal,
     reportRevision: snapshot.reportRevision, sourceWatermark: snapshot.historyWatermark.throughSequence,
     attemptId: snapshot.solverFence.attemptId, snapshotHash: snapshot.snapshotHash, manifestHash: snapshot.taskManifestHash,
-    policyDigest: input.policyDigest, items: [{ itemId: "criterion:1", verdict: "verified" as const }],
-  };
-  return { report, query, frozen, input, execution, snapshot, result };
+    policyDigest: input.policyDigest, items: input.itemIds.map(itemId => ({ itemId, verdict: "verified" as const })),
+  }));
+  return { report, accepted, query, frozen, input: inputs[0]!, execution: executions[0]!, snapshot, result: results[0]!, inputs, executions, results, evidence };
 }
 
 test("Reviewer意图结果未知查询跨进程持久且非法结果拒绝", async () => {
@@ -68,6 +92,22 @@ test("Reviewer意图结果未知查询跨进程持久且非法结果拒绝", asy
   });
 }, 30_000);
 
+test("Reviewer意图不能把证据引用当作审核项命名空间", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const r = await ready(f);
+    const input = { ...r.input, executionId: `reviewer:${uuidv7()}`, itemIds: [r.evidence.content_ref] };
+    const { requestDigest: _digest, ...intentBody } = input;
+    input.requestDigest = sha(intentBody);
+    const authorization = await f.dispatch("eb.processing.authorize", f.operator, {
+      engagementId: f.engagementId, requestId: uuidv7(), roles: ["reviewer"], sourceRefs: [r.evidence.content_ref],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(), budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" }, policyDigest: input.policyDigest,
+    });
+    const job = await f.dispatch("eb.job.enqueue", f.host, { engagementId: f.engagementId, requestId: `job:${input.executionId}`, kind: "review", input, inputDigest: sha(input), processingAuthorizationRef: authorization.processingAuthorizationRef, budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" } });
+    const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId });
+    await expect(f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: input.executionId, execution })).rejects.toMatchObject({ code: "validation_error" });
+  });
+}, 30_000);
+
 test("Reviewer合法结果幂等提交并进入Planner阶段", async () => {
   await withEbAuthority(async (f: Fixture) => {
     const r = await ready(f);
@@ -79,6 +119,52 @@ test("Reviewer合法结果幂等提交并进入Planner阶段", async () => {
     await f.closeAndReopen();
     expect(await f.dispatch("eb.review.execution.query", f.host, { engagementId: f.engagementId, executionId: r.input.executionId })).toMatchObject({ status: "completed", result: r.result });
     expect((await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId })).phase).toBe("awaiting_planner");
+  });
+}, 30_000);
+
+test("通用Job提交不能绕过Reviewer领域结果合同", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const r = await ready(f);
+    await f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.input.executionId, execution: r.execution });
+    await expect(f.dispatch("eb.job.commit", f.host, {
+      engagementId: f.engagementId, requestId: uuidv7(), execution: r.execution, result: { outcome: "completed", items: [] },
+    })).rejects.toMatchObject({ code: "authorization_error" });
+    expect((await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId })).phase).toBe("audit_running");
+  });
+}, 30_000);
+
+test("任一Reviewer分片完成不能提前推进Assignment", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const r = await ready(f, { criteria: ["第一项审核".repeat(9000), "第二项审核".repeat(9000)] });
+    await f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.inputs[0]!.executionId, execution: r.executions[0]! });
+    await f.dispatch("eb.review.execution.result", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.inputs[0]!.executionId, expectedRevision: 0, result: r.results[0]! });
+    const partial = await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId });
+    expect(partial.phase).toBe("audit_running");
+    const decision = { version: 1, decisionId: uuidv7(), revision: 1, kind: "continue" as const, assignmentId: r.snapshot.assignmentId, reviewCaseId: r.query.reviewCaseId, snapshotHash: r.frozen.snapshotHash, reason: "不能部分审核继续" };
+    await expect(f.dispatch("eb.assignment.decision.apply", f.host, {
+      engagementId: f.engagementId, requestId: uuidv7(), expectedAssignmentRevision: partial.revision, decision,
+      physicalStop: { assignmentId: r.snapshot.assignmentId, decisionId: decision.decisionId, runId: r.snapshot.solverFence.runId, attemptId: r.snapshot.solverFence.attemptId, generation: r.snapshot.solverFence.generation, managerEpoch: r.snapshot.solverFence.managerEpoch, identity: { state: "unbound" }, outcome: "unknown", treeExited: false, channelsClosed: false, ownedJobsReconciled: false, ownedActionIds: [], unresolvedActionIds: [r.snapshot.solverFence.runId], inventoryDigest: null },
+    })).rejects.toMatchObject({ code: "conflict" });
+    await f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.inputs[1]!.executionId, execution: r.executions[1]! });
+    await f.dispatch("eb.review.execution.result", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.inputs[1]!.executionId, expectedRevision: 0, result: r.results[1]! });
+    expect((await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId })).phase).toBe("awaiting_planner");
+  });
+}, 30_000);
+
+test("Reviewer不能用单个分片吞并确定性拆分的全部审核项", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const r = await ready(f, { criteria: ["第一项审核".repeat(9000), "第二项审核".repeat(9000)] });
+    const input = { ...r.input, executionId: `reviewer:${uuidv7()}`, itemIds: ["criterion:1", "criterion:2"] };
+    const { requestDigest: _digest, ...intentBody } = input;
+    input.requestDigest = sha(intentBody);
+    const authorization = await f.dispatch("eb.processing.authorize", f.operator, {
+      engagementId: f.engagementId, requestId: uuidv7(), roles: ["reviewer"], sourceRefs: [r.evidence.content_ref],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(), budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" }, policyDigest: input.policyDigest,
+    });
+    const job = await f.dispatch("eb.job.enqueue", f.host, { engagementId: f.engagementId, requestId: `job:${input.executionId}`, kind: "review", input, inputDigest: sha(input), processingAuthorizationRef: authorization.processingAuthorizationRef, budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" } });
+    const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId });
+    await expect(f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: input.executionId, execution })).rejects.toMatchObject({ code: "conflict" });
+    expect((await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId })).phase).toBe("awaiting_audit");
   });
 }, 30_000);
 
@@ -99,7 +185,18 @@ test("Manager决策映射校验修订运行栅栏和物理停止绑定", async (
       },
     };
     await expect(f.dispatch("eb.assignment.decision.apply", f.host, request)).rejects.toMatchObject({ code: "physical_stop_unknown" });
-    const stopped = { ...request, physicalStop: { ...request.physicalStop, outcome: "absent" as const, treeExited: true, channelsClosed: true, ownedJobsReconciled: true, unresolvedActionIds: [], inventoryDigest: sha({ inventory: "完整停止" }) } };
+    const { currentEbManager, physicalProof, signEbPhysical } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const manager = await currentEbManager(f);
+    const target = { ...manager, effectId: String(r.accepted.stopEffectId), runId: r.snapshot.solverFence.runId, fence: r.snapshot.solverFence, kind: "stop" as const };
+    const claim = await f.dispatch("eb.effect.claim", f.host, { ...target, requestId: uuidv7() });
+    const proof = await physicalProof(f, { state: "unbound" }, "absent");
+    await f.dispatch("eb.effect.ack", f.host, signEbPhysical("eb.effect.ack", { ...target, requestId: uuidv7(), claimRef: claim.claimRef, physicalIdentity: { state: "unbound" }, status: "applied" as const, proof }));
+    const observation = { ...proof.observation };
+    const stopped = { ...request, physicalStop: { ...request.physicalStop, ...observation } };
+    await expect(f.dispatch("eb.assignment.decision.apply", f.host, {
+      ...stopped, requestId: uuidv7(),
+      physicalStop: { ...stopped.physicalStop, inventoryDigest: sha({ inventory: "无关完整观察" }) },
+    })).rejects.toMatchObject({ code: "invalid_receipt" });
     expect(await f.dispatch("eb.assignment.decision.apply", f.host, stopped)).toMatchObject({ phase: "continuing", assignmentRevision: assignment.revision + 1 });
     await expect(f.dispatch("eb.assignment.decision.apply", f.host, { ...stopped, requestId: uuidv7(), expectedAssignmentRevision: assignment.revision })).rejects.toMatchObject({ code: "stale_version" });
   });
@@ -114,7 +211,7 @@ test("未触达Provider的Reviewer取消保持cancelled且不伪装完成", asyn
     expect((await f.driver.get("SELECT status FROM eb_jobs WHERE job_id=?", r.execution.jobId)).status).toBe("cancelled");
     expect((await f.driver.get("SELECT status FROM work_runs WHERE run_id=?", r.execution.fence.runId)).status).toBe("cancelled");
     expect((await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId })).phase).toBe("manual_review");
-    await expect(f.dispatch("eb.job.commit", f.host, { engagementId: f.engagementId, requestId: uuidv7(), execution: r.execution, result: { outcome: "cancelled" } })).rejects.toMatchObject({ code: "stale_version" });
+    await expect(f.dispatch("eb.job.commit", f.host, { engagementId: f.engagementId, requestId: uuidv7(), execution: r.execution, result: { outcome: "cancelled" } })).rejects.toMatchObject({ code: "authorization_error" });
   });
 }, 30_000);
 

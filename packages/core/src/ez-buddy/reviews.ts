@@ -11,12 +11,68 @@ import type { EbTransaction } from "./transaction.js";
 import { canonicalJson, digest } from "./digest.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { historicalExecution } from "./effects.js";
-import { catalogSource, verifyReportBytes, type CatalogSource, type ReportTestHooks } from "./reports.js";
+import { catalogSource, type CatalogSource, type ReportTestHooks } from "./reports.js";
+import { createHash } from "node:crypto";
 
 type CaseRow = { review_case_id: string; assignment_id: string; report_id: string; report_revision: number; assembly_id: string; phase: string; snapshot_revision: number; snapshot_body: string | null; snapshot_hash: string | null };
 type ReportRow = { body: string; submission_kind: string; session_id: string; report_id: string; report_revision: number; report_artifact_ref: string; payload_hash: string; assignment_id: string; run_id: string; attempt_id: string };
 type SourceBody = Omit<EbReviewSnapshot, "snapshotRevision" | "snapshotHash">;
-export type ReviewPreparation = { prior?: JsonObject; source?: SourceBody; sourceDigest?: string; report?: EbReportAcceptRequest; sources?: CatalogSource[] };
+export type ReviewPreparation = { prior?: JsonObject; source?: SourceBody; sourceDigest?: string; report?: EbReportAcceptRequest; sources?: CatalogSource[]; materials?: Map<string, string> };
+export const EB_REVIEW_POLICY = { version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 } as const;
+
+function redactText(value: string): string {
+  return value.replace(/((?:["']?)(authorization|password|passwd|secret|token|cookie)(?:["']?)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&<>]+)/gi, "$1\"[已脱敏]\"");
+}
+
+export function reviewItemMetrics(source: SourceBody, materials: Map<string, string>): EbReviewSnapshot["reviewItems"] {
+  const report = materials.get(source.reportArtifactRef);
+  if (report === undefined) throw new DomainError("conflict", "冻结审核缺少报告完整正文");
+  const evidence = new Map<string, string>();
+  for (const item of source.evidence) {
+    const text = materials.get(item.ref);
+    if (text === undefined) throw new DomainError("conflict", "冻结审核缺少证据完整正文");
+    evidence.set(item.ref, text);
+  }
+  return source.criteria.map(criterion => {
+    const checklist = source.checklistResults.find(item => item.itemId === criterion.itemId);
+    const text = redactText(JSON.stringify({
+      version: "host-review-item/1", criterion, report,
+      evidence: source.evidence.filter(item => checklist?.evidenceRefs.includes(item.ref)).map(item => ({ ref: item.ref, text: evidence.get(item.ref) ?? "" })),
+    }));
+    const redactedBytes = Buffer.byteLength(text, "utf8");
+    return { itemId: criterion.itemId, redactedBytes, tokenCount: Math.max(1, Math.ceil(redactedBytes / 4)), contentHash: digest(text) };
+  });
+}
+
+export function expectedReviewShards(snapshot: EbReviewSnapshot): string[][] {
+  const shards: string[][] = [];
+  let current: string[] = [], bytes = 0, tokens = EB_REVIEW_POLICY.promptTokens + EB_REVIEW_POLICY.outputTokens;
+  const byId = new Map(snapshot.reviewItems.map(item => [item.itemId, item]));
+  const flush = (): void => {
+    if (current.length === 0) return;
+    shards.push(current);
+    current = [];
+    bytes = 0;
+    tokens = EB_REVIEW_POLICY.promptTokens + EB_REVIEW_POLICY.outputTokens;
+  };
+  for (const criterion of snapshot.criteria) {
+    const item = byId.get(criterion.itemId);
+    if (!item || item.redactedBytes < 1 || item.tokenCount < 1) throw new DomainError("conflict", "审核快照缺少确定性分片度量");
+    const oversized = item.redactedBytes > EB_REVIEW_POLICY.maxRedactedBytesPerShard || item.tokenCount + EB_REVIEW_POLICY.promptTokens + EB_REVIEW_POLICY.outputTokens > EB_REVIEW_POLICY.maxInputTokensPerShard || 1 > EB_REVIEW_POLICY.maxItemsPerShard;
+    if (oversized) {
+      flush();
+      shards.push([item.itemId]);
+      continue;
+    }
+    const exceeds = current.length > 0 && (current.length + 1 > EB_REVIEW_POLICY.maxItemsPerShard || bytes + item.redactedBytes > EB_REVIEW_POLICY.maxRedactedBytesPerShard || tokens + item.tokenCount > EB_REVIEW_POLICY.maxInputTokensPerShard);
+    if (exceeds) flush();
+    current.push(item.itemId);
+    bytes += item.redactedBytes;
+    tokens += item.tokenCount;
+  }
+  flush();
+  return shards;
+}
 
 export async function requireReviewManager(tx: EbTransaction, principal: EbPrincipal, engagementId: string): Promise<void> {
   if (principal.role !== "host" || principal.engagementId !== engagementId) throw new DomainError("authorization_error", "审核只接受当前项目管理主机");
@@ -92,18 +148,38 @@ export async function prepareReview(tx: EbTransaction, principal: EbPrincipal, r
     previous = segment.content_hash;
   }
   const criteria = taskManifest.acceptanceCriteria.map((text, index) => ({ itemId: `criterion:${index + 1}`, text }));
-  const source: SourceBody = { version: "eb.review.snapshot/1", reviewCaseId: row.review_case_id, assignmentId: row.assignment_id, reportId: row.report_id, reportRevision: row.report_revision, solverFence: body.fence, fenceHash: digest(body.fence), solverSession: report.session_id, taskManifest, taskManifestHash: digest(taskManifest), reportArtifactRef: report.report_artifact_ref, payloadHash: report.payload_hash, contentHash: String(reportSource.row.content_hash), criteria, checklistResults: body.checklistResults, missingChecklistItems: criteria.filter((item) => !body.checklistResults.some((result) => result.itemId === item.itemId)).map((item) => item.itemId), evidence, historyWatermark: body.historyWatermark, historyHeadHash: previous, historySegments, coverageManifestRef: taskManifest.coverageManifestRef, coverageCellRefs: taskManifest.coverageCellRefs };
+  const source: SourceBody = { version: "eb.review.snapshot/1", reviewCaseId: row.review_case_id, assignmentId: row.assignment_id, reportId: row.report_id, reportRevision: row.report_revision, solverFence: body.fence, fenceHash: digest(body.fence), solverSession: report.session_id, taskManifest, taskManifestHash: digest(taskManifest), reportArtifactRef: report.report_artifact_ref, payloadHash: report.payload_hash, contentHash: String(reportSource.row.content_hash), criteria, checklistResults: body.checklistResults, missingChecklistItems: criteria.filter((item) => !body.checklistResults.some((result) => result.itemId === item.itemId)).map((item) => item.itemId), reviewItems: [], evidence, historyWatermark: body.historyWatermark, historyHeadHash: previous, historySegments, coverageManifestRef: taskManifest.coverageManifestRef, coverageCellRefs: taskManifest.coverageCellRefs };
   return { source, sourceDigest: digest({ source, report: body, catalogs: sources.map((item) => item.catalogDigest) }), report: body, sources };
 }
 
 export async function verifyReviewBytes(preparation: ReviewPreparation, read: (source: CatalogSource, cursor?: string) => Promise<Record<string, unknown>>): Promise<ReviewPreparation> {
-  await verifyReportBytes({ sources: preparation.sources }, preparation.report!, read);
-  return preparation;
+  const materials = new Map<string, string>();
+  for (const source of preparation.sources!) {
+    const parts: Buffer[] = [];
+    const hash = createHash("sha256");
+    let cursor: string | undefined;
+    let length = 0;
+    do {
+      const page = await read(source, cursor);
+      const bytes = Buffer.from(String(page.data), "base64");
+      if (page.content_ref !== source.ref || page.content_hash !== source.row.content_hash || page.chunk_verified !== true || page.byte_offset !== length || page.byte_length !== bytes.length || bytes.length === 0 && Number(source.row.byte_length) !== 0) throw new DomainError("conflict", "审核正文分页不连续或校验失败");
+      length += bytes.length;
+      if (length > Number(source.row.byte_length)) throw new DomainError("conflict", "审核正文超出持久长度");
+      hash.update(bytes);
+      parts.push(bytes);
+      cursor = typeof page.next_cursor === "string" ? page.next_cursor : undefined;
+    } while (cursor);
+    if (length !== source.row.byte_length || `sha256:${hash.digest("hex")}` !== source.row.content_hash) throw new DomainError("conflict", "审核完整正文长度或摘要不符");
+    materials.set(source.ref, Buffer.concat(parts).toString("utf8"));
+  }
+  return { ...preparation, materials };
 }
 export async function freezeReview(tx: EbTransaction, principal: EbPrincipal, request: EbReviewFreezeRequest, verified: ReviewPreparation, hooks?: ReportTestHooks): Promise<JsonObject> {
   const current = await prepareReview(tx, principal, request);
   if (current.prior) return current.prior;
   if (current.sourceDigest !== verified.sourceDigest) throw new DomainError("stale_version", "冻结前来源目录或材料已变化");
+  if (!verified.materials) throw new DomainError("conflict", "冻结审核缺少完整正文度量");
+  current.source = { ...current.source!, reviewItems: reviewItemMetrics(current.source!, verified.materials) };
   const row = await readReviewCase(tx, principal, request.reviewCaseId);
   const snapshot = storedReviewSnapshot(row);
   const resultFor = (value: EbReviewSnapshot): JsonObject => ({ reviewCaseId: value.reviewCaseId, phase: "awaiting_audit", snapshotRevision: value.snapshotRevision, snapshotHash: value.snapshotHash });

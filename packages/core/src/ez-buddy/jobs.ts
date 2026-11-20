@@ -174,6 +174,7 @@ export async function commitRecoveredJobResult(tx: EbTransaction, principal: EbP
 }
 export async function commitJob(tx: EbTransaction, principal: EbPrincipal, request: EbJobCommitRequest): Promise<JsonObject> {
   const job = await readCurrentJob(tx.sql, request.execution.jobId);
+  if (job.kind === "review" && JSON.parse(job.input_body).version === "eb.reviewer.execution/1") throw new DomainError("authorization_error", "Reviewer 结果必须通过 eb.review.execution.result 提交");
   if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") throw new DomainError("authorization_error", "正式规划结果只能由原子决定提交");
   const prior = await priorRequest(tx, principal, "eb.job.commit", request);
   if (prior) return prior;

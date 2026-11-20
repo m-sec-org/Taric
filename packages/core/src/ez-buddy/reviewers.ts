@@ -2,6 +2,7 @@ import type {
   EbAssignmentDecisionApplyRequest,
   EbJobExecution,
   EbPrincipal,
+  EbPhysicalProof,
   EbReviewSnapshot,
   EbReviewerExecutionBeginRequest,
   EbReviewerExecutionCancelRequest,
@@ -15,7 +16,7 @@ import { canonicalJson, digest } from "./digest.js";
 import type { EbTransaction } from "./transaction.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { validateExecution } from "./jobs.js";
-import { readReviewCase, requireReviewManager, storedReviewSnapshot } from "./reviews.js";
+import { EB_REVIEW_POLICY, expectedReviewShards, readReviewCase, requireReviewManager, storedReviewSnapshot } from "./reviews.js";
 
 type ReviewerRow = {
   engagement_id: string; execution_id: string; review_case_id: string; assignment_id: string; shard_id: string;
@@ -86,14 +87,72 @@ function assertSnapshot(intent: JsonObject, snapshot: EbReviewSnapshot): void {
     intent.reportRevision !== snapshot.reportRevision || intent.sourceWatermark !== snapshot.historyWatermark.throughSequence ||
     intent.attemptId !== snapshot.solverFence.attemptId || intent.snapshotRevision !== snapshot.snapshotRevision ||
     intent.snapshotHash !== snapshot.snapshotHash || intent.manifestHash !== snapshot.taskManifestHash) throw new DomainError("conflict", "Reviewer 意图与权威审核快照不符");
-  const allowed = new Set([...snapshot.criteria.map(item => item.itemId), ...snapshot.evidence.map(item => item.ref)]);
+  const allowed = new Set(snapshot.criteria.map(item => item.itemId));
   for (const item of intent.itemIds as string[]) if (!allowed.has(item)) throw new DomainError("validation_error", "Reviewer 分片项目不属于冻结快照");
+  const shards = expectedReviewShards(snapshot);
+  const shardIndex = shards.findIndex(items => items.join("\0") === (intent.itemIds as string[]).join("\0"));
+  if (shardIndex < 0 || intent.shardId !== `${snapshot.assignmentId}:r${snapshot.reportRevision}:shard-${shardIndex + 1}` || intent.policyDigest !== digest(EB_REVIEW_POLICY)) throw new DomainError("conflict", "Reviewer 分片不是权威快照的确定性拆分");
 }
 
 async function quarantine(tx: EbTransaction, row: ReviewerRow, phase: "manual_review"): Promise<void> {
   void phase;
   await tx.sql.run("UPDATE eb_review_cases SET phase='manual_review' WHERE review_case_id=? AND engagement_id=?", row.review_case_id, row.engagement_id);
   await tx.sql.run("UPDATE eb_assignments SET phase='manual_review',revision=revision+1 WHERE assignment_id=? AND engagement_id=?", row.assignment_id, row.engagement_id);
+}
+
+type ReviewItem = { itemId: string; verdict: string };
+type StopEffectRow = { effect_id: string; assignment_id: string | null; run_id: string; attempt_id: string; fence_body: string; kind: string; status: string; identity_body: string; identity_hash: string; claim_ref: string | null; receipt_ref: string | null };
+
+function aggregateReviewerRows(snapshot: EbReviewSnapshot, rows: ReviewerRow[]): { complete: boolean; items: ReviewItem[] } | null {
+  const expectedShards = expectedReviewShards(snapshot);
+  const expectedById = new Map(expectedShards.map((items, index) => [`${snapshot.assignmentId}:r${snapshot.reportRevision}:shard-${index + 1}`, items]));
+  const seenShards = new Set<string>();
+  let reviewerPrincipal: string | null = null, policyDigest: string | null = null;
+  const completed = new Map<string, ReviewerRow>();
+  for (const row of rows) {
+    const ids = JSON.parse(row.item_ids) as string[];
+    const expectedIds = expectedById.get(row.shard_id);
+    if (!expectedIds || ids.join("\0") !== expectedIds.join("\0")) throw new DomainError("conflict", "Reviewer 分片集合或顺序与冻结验收项不符");
+    if (seenShards.has(row.shard_id)) throw new DomainError("conflict", "Reviewer 分片重复");
+    seenShards.add(row.shard_id);
+    if (reviewerPrincipal === null) reviewerPrincipal = row.reviewer_principal;
+    else if (reviewerPrincipal !== row.reviewer_principal) throw new DomainError("conflict", "Reviewer 分片审核主体不一致");
+    if (policyDigest === null) policyDigest = row.policy_digest;
+    else if (policyDigest !== row.policy_digest || policyDigest !== digest(EB_REVIEW_POLICY)) throw new DomainError("conflict", "Reviewer 分片策略摘要不一致");
+    if (row.status === "completed") {
+      if (!row.result_body) throw new DomainError("conflict", "已完成 Reviewer 分片缺少结果");
+      completed.set(row.shard_id, row);
+    }
+  }
+  if (completed.size !== expectedShards.length) return null;
+  const items: ReviewItem[] = [];
+  expectedShards.forEach((ids, index) => {
+    const shardId = `${snapshot.assignmentId}:r${snapshot.reportRevision}:shard-${index + 1}`;
+    const row = completed.get(shardId)!;
+    const result = JSON.parse(row.result_body!) as { items?: ReviewItem[] };
+    if (!Array.isArray(result.items) || result.items.length !== ids.length || result.items.some((item, itemIndex) => item.itemId !== ids[itemIndex] || typeof item.verdict !== "string")) throw new DomainError("validation_error", "Reviewer 结果未完整覆盖冻结分片");
+    items.push(...result.items!);
+  });
+  return { complete: true, items };
+}
+
+async function requireCurrentPhysicalStop(tx: EbTransaction, principal: EbPrincipal, assignmentId: string, sourceFence: EbReviewSnapshot["solverFence"], stop: EbAssignmentDecisionApplyRequest["physicalStop"]): Promise<void> {
+  const { assignmentId: _assignmentId, decisionId: _decisionId, runId: _runId, attemptId: _attemptId, generation: _generation, managerEpoch: _managerEpoch, ...observation } = stop;
+  const rows = await tx.sql.all<StopEffectRow>("SELECT effect_id,assignment_id,run_id,attempt_id,fence_body,kind,status,identity_body,identity_hash,claim_ref,receipt_ref FROM eb_runtime_effects WHERE engagement_id=? AND run_id=? AND attempt_id=? AND kind='stop'", principal.engagementId, sourceFence.runId, sourceFence.attemptId);
+  const matched = rows.filter(row => row.assignment_id === assignmentId && digest(JSON.parse(row.fence_body)) === digest(sourceFence));
+  if (matched.length !== 1 || matched[0]!.identity_hash !== digest(observation.identity)) throw new DomainError("invalid_receipt", "物理停止观察未绑定当前 Assignment、栅栏和真实启动身份");
+  const row = matched[0]!;
+  const complete = ["exited", "never_started", "absent"].includes(observation.outcome) && observation.treeExited && observation.channelsClosed && observation.ownedJobsReconciled && observation.unresolvedActionIds.length === 0;
+  if (!complete) return;
+  if (row.status !== "applied" || !row.receipt_ref || !row.claim_ref) throw new DomainError("invalid_receipt", "完整物理停止缺少当前 Run 的已确认监管回执");
+  const control = await tx.sql.get<{ supervisor_incarnation: string }>("SELECT supervisor_incarnation FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
+  const receipts = await tx.sql.all<{ operation: string; body: string }>("SELECT operation,body FROM eb_physical_receipts WHERE effect_id=? AND claim_ref=?", row.effect_id, row.claim_ref);
+  const trusted = receipts.some(receipt => {
+    const body = JSON.parse(receipt.body) as { request?: { proof?: EbPhysicalProof; observation?: EbPhysicalProof } };
+    const proof = receipt.operation === "eb.effect.ack" ? body.request?.proof : receipt.operation === "eb.execution.reconcile" ? body.request?.observation : undefined;
+    return Boolean(control && proof && proof.observerSupervisorIncarnation === control.supervisor_incarnation && digest(proof.observation) === digest(observation) && digest(proof.observation.identity) === row.identity_hash);
+  });
+  if (!trusted) throw new DomainError("invalid_receipt", "完整物理停止观察与当前 Run 的监管回执不符");
 }
 
 export async function beginReviewerExecution(tx: EbTransaction, principal: EbPrincipal, request: EbReviewerExecutionBeginRequest): Promise<JsonObject> {
@@ -146,12 +205,16 @@ export async function commitReviewerExecutionResult(tx: EbTransaction, principal
   }
   if (row.status !== "begun") throw new DomainError("operation_unknown", "Reviewer 执行未知或已取消，不能提交结果");
   if (row.revision !== request.expectedRevision) throw new DomainError("stale_version", "Reviewer 执行 revision 已过期");
+  const rows = (await tx.sql.all<ReviewerRow>("SELECT * FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=?", principal.engagementId, row.review_case_id)).filter(item => item.execution_id !== row.execution_id);
+  const aggregate = aggregateReviewerRows(snapshot, [...rows, { ...row, status: "completed", result_body: canonicalJson(result) }]);
   const { commitJobResult } = await import("./jobs.js");
   const jobResult = await commitJobResult(tx, principal, JSON.parse(row.execution_body) as EbJobExecution, result);
   await tx.sql.run("UPDATE eb_reviewer_executions SET status='completed',revision=revision+1,result_body=?,result_digest=?,updated_at=? WHERE engagement_id=? AND execution_id=? AND revision=?",
     canonicalJson(result), digest(result), await tx.sql.now(), principal.engagementId, request.executionId, row.revision);
-  await tx.sql.run("UPDATE eb_review_cases SET phase='awaiting_planner' WHERE review_case_id=? AND engagement_id=?", row.review_case_id, principal.engagementId);
-  await tx.sql.run("UPDATE eb_assignments SET phase='awaiting_planner',revision=revision+1 WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
+  if (aggregate?.complete) {
+    await tx.sql.run("UPDATE eb_review_cases SET phase='awaiting_planner' WHERE review_case_id=? AND engagement_id=?", row.review_case_id, principal.engagementId);
+    await tx.sql.run("UPDATE eb_assignments SET phase='awaiting_planner',revision=revision+1 WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
+  }
   tx.auditMetadata = { execution_id: request.executionId, review_case_id: row.review_case_id, snapshot_hash: row.snapshot_hash, reviewer_principal: row.reviewer_principal };
   return rememberRequest(tx, principal, "eb.review.execution.result", request as unknown as JsonObject, { created: true, ...output(await read(tx, principal, request.executionId)), job: jobResult });
 }
@@ -199,20 +262,23 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   const prior = await priorRequest(tx, principal, "eb.assignment.decision.apply", request as unknown as JsonObject);
   if (prior) return prior;
   const decision = request.decision;
-  const reviewer = await tx.sql.get<ReviewerRow>("SELECT * FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=? AND status='completed' LIMIT 1", principal.engagementId, decision.reviewCaseId);
-  if (!reviewer || reviewer.assignment_id !== decision.assignmentId || reviewer.snapshot_hash !== decision.snapshotHash) throw new DomainError("conflict", "Assignment 决策缺少匹配的独立审核结果");
-  const reviewerItems = reviewer.result_body ? JSON.parse(reviewer.result_body).items as { verdict: string }[] : [];
+  const reviewers = await tx.sql.all<ReviewerRow>("SELECT * FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=?", principal.engagementId, decision.reviewCaseId);
+  if (reviewers.some(reviewer => reviewer.assignment_id !== decision.assignmentId || reviewer.snapshot_hash !== decision.snapshotHash)) throw new DomainError("conflict", "Assignment 决策缺少匹配的独立审核结果");
   if (decision.revision !== 1) throw new DomainError("stale_version", "Assignment 决策修订无效");
-  if (decision.kind === "continue" && reviewerItems.some(item => item.verdict !== "verified")) throw new DomainError("conflict", "未全部通过的审核结果不能继续");
   const caseRow = await readReviewCase(tx, principal, decision.reviewCaseId);
   const snapshot = storedReviewSnapshot(caseRow);
   if (!snapshot) throw new DomainError("conflict", "Assignment 决策缺少权威审核快照");
+  const aggregate = aggregateReviewerRows(snapshot, reviewers);
+  if (!aggregate?.complete) throw new DomainError("conflict", "Assignment 决策缺少完整确定性 Reviewer 分片结果");
+  const reviewerItems = aggregate.items;
+  if (decision.kind === "continue" && reviewerItems.some(item => item.verdict !== "verified")) throw new DomainError("conflict", "未全部通过的审核结果不能继续");
   const assignment = await tx.sql.get<{ revision: number; phase: string; job_id: string }>("SELECT a.revision,a.phase,a.job_id FROM eb_assignments a WHERE a.assignment_id=? AND a.engagement_id=?", decision.assignmentId, principal.engagementId);
   if (!assignment) throw new DomainError("authorization_error", "Assignment 不属于当前项目");
   const active = await tx.sql.get<{ active_run_ref: string }>("SELECT active_run_ref FROM eb_jobs WHERE job_id=? AND engagement_id=?", assignment.job_id, principal.engagementId);
   const stop = request.physicalStop;
   const sourceFence = snapshot.solverFence;
   if (stop.assignmentId !== decision.assignmentId || stop.decisionId !== decision.decisionId || stop.runId !== active?.active_run_ref || stop.runId !== sourceFence.runId || stop.attemptId !== sourceFence.attemptId || stop.generation !== sourceFence.generation || stop.managerEpoch !== sourceFence.managerEpoch) throw new DomainError("authorization_error", "物理停止证明未绑定当前决策和旧 Run");
+  await requireCurrentPhysicalStop(tx, principal, decision.assignmentId, sourceFence, stop);
   const phase = decision.kind === "continue" ? "continuing" : decision.kind === "stop" ? reviewerItems.some(item => item.verdict === "blocked") ? "verified_blocked" : "verified_complete" : "manual_review";
   if ((decision.kind === "continue" || decision.kind === "stop") && (stop.outcome === "unknown" || !stop.treeExited || !stop.channelsClosed || !stop.ownedJobsReconciled || stop.unresolvedActionIds.length > 0)) throw new DomainError("physical_stop_unknown", "旧 Run 物理停止状态未知");
   if (stop.outcome === "absent" && stop.identity.state !== "unbound") throw new DomainError("invalid_input", "物理身份与停止结果不符");
