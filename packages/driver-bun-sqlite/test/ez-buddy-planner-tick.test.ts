@@ -294,6 +294,7 @@ test("完整清理且零Provider的明确失败只产生一个到期后继", asy
     const first = await tickWithControl();
     if (first.outcome !== "queued") throw new Error("首个规划任务必须排队");
     await failCleanly(first.jobId);
+    expect(await f.driver.get("SELECT status FROM eb_jobs WHERE job_id=?", first.jobId)).toEqual({ status: "failed" });
     const failure = await tickWithControl();
     expect(failure).toMatchObject({ outcome: "hold", reason: "not_due" });
     expect(await f.driver.get("SELECT status,next_attempt_at FROM eb_jobs WHERE job_id=?", first.jobId)).toMatchObject({ status: "failed" });
@@ -319,6 +320,46 @@ test("完整清理且零Provider的明确失败只产生一个到期后继", asy
   });
 });
 
+test("到期新授权语义不能消费旧责任的后继名额", async () => {
+  await withEbAuthority(async f => {
+    const helpers = await import("../../core/test/helpers/ez-buddy.mjs");
+    const { claimEbStop, ackEbEffect, physicalProof, signEbPhysical, currentEbManager, completeEbRecovery, signedReceipt } = helpers;
+    const { preparePlannerWorkbench } = await import("./helpers/planner.js");
+    const p = await preparePlannerWorkbench(f);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const request = { version: "eb.planner.tick/1", engagementId: p.engagementId, requestId: uuidv7(), managerEpoch: control.managerEpoch, recoveryIncarnation: control.recoveryIncarnation, executionGeneration: control.executionGeneration, processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest };
+    const tickWithControl = async (authorizationRef: string, policyDigest: string) => {
+      const current = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+      return f.dispatch("eb.planner.tick", p.host, { ...request, requestId: uuidv7(), managerEpoch: current.managerEpoch, recoveryIncarnation: current.recoveryIncarnation, executionGeneration: current.executionGeneration, processingAuthorizationRef: authorizationRef, policyDigest });
+    };
+    const first = await tickWithControl(String(auth.processingAuthorizationRef), p.authorizationInput.policyDigest);
+    if (first.outcome !== "queued") throw new Error("旧责任必须先排队");
+    const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: first.jobId });
+    await f.driver.run("UPDATE work_runs SET status='lost' WHERE run_id=?", execution.fence.runId);
+    const scoped = { ...f, engagementId: p.engagementId, host: p.host };
+    const stop = await claimEbStop(scoped, { execution });
+    await ackEbEffect(scoped, stop.target, stop.claim);
+    await f.dispatch("eb.execution.reconcile", p.host, signEbPhysical("eb.execution.reconcile", { ...await currentEbManager(scoped), requestId: uuidv7(), fence: execution.fence, effectId: stop.target.effectId, claimRef: stop.claim.claimRef, observation: await physicalProof(scoped), outcome: "cancelled" }));
+    const before = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const activated = await f.dispatch("eb.authority.activate", p.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: before.revision, supervisorIncarnation: "旧责任清理", recoveryIncarnation: uuidv7(), approvedBuildDigest: f.configuration.approvedBuildDigests[0] });
+    await completeEbRecovery(f, p.engagementId, p.host);
+    const context = { engagementId: p.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
+    await f.dispatch("eb.authority.ready", p.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context, { supervisorIncarnation: "旧责任清理" }) });
+    const failure = await tickWithControl(String(auth.processingAuthorizationRef), p.authorizationInput.policyDigest);
+    expect(failure).toMatchObject({ outcome: "hold", reason: "not_due" });
+
+    const changedPolicy = { ...p.authorizationInput, requestId: uuidv7(), budget: { ...p.authorizationInput.budget, tokens: p.authorizationInput.budget.tokens + 1 } };
+    const changedAuth = await p.call("eb.processing.authorize", changedPolicy);
+    f.setClock(failure.nextTickAt);
+    const changed = await tickWithControl(String(changedAuth.processingAuthorizationRef), changedPolicy.policyDigest);
+    expect(changed.outcome).toBe("queued");
+    expect(changed.jobId).not.toBe(first.jobId);
+    expect(await f.driver.get("SELECT successor_job_id FROM eb_planner_retries WHERE root_job_id=?", first.jobId)).toEqual({ successor_job_id: null });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_jobs WHERE kind='planner'")).toEqual({ count: 2 });
+  });
+});
+
 test("已完成物理清理的 lost 仍有真实 begun Provider 时不得豁免", async () => {
   await withEbAuthority(async f => {
     const { createPrincipal, digest } = await import("../../core/dist/index.js");
@@ -326,13 +367,17 @@ test("已完成物理清理的 lost 仍有真实 begun Provider 时不得豁免"
     const { p, tick } = await tickFixture(f), first = await tick();
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["work", "provider_request", "provider_settle", "provider_read"]);
     const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: first.jobId });
-    await f.dispatch("eb.provider.begin", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: uuidv7(), jobId: first.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest({ purpose: "物理清理后仍未决的外部模型" }), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 100, bytes: 100, costMicros: 100 } });
+    const providerAttemptId = uuidv7();
+    await f.dispatch("eb.provider.begin", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId, jobId: first.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest({ purpose: "物理清理后仍未决的外部模型" }), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 100, bytes: 100, costMicros: 100 } });
     await f.driver.run("UPDATE work_runs SET status='lost' WHERE run_id=?", execution.fence.runId);
     const scoped = { ...f, engagementId: p.engagementId, host: p.host }, stop = await claimEbStop(scoped, { execution });
     await ackEbEffect(scoped, stop.target, stop.claim);
     await f.dispatch("eb.execution.reconcile", p.host, signEbPhysical("eb.execution.reconcile", { ...await currentEbManager(scoped), requestId: uuidv7(), fence: execution.fence, effectId: stop.target.effectId, claimRef: stop.claim.claimRef, observation: await physicalProof(scoped), outcome: "cancelled" }));
     expect(await tick()).toMatchObject({ outcome: "hold", reason: "unresolved_execution" });
     expect((await f.driver.get("SELECT reserved_tokens FROM eb_provider_budget_accounts WHERE account_id=?", p.engagementId)).reserved_tokens).toBe(100);
+    await f.driver.run("UPDATE eb_provider_requests SET status='completed' WHERE provider_attempt_id=?", providerAttemptId);
+    expect(await tick()).toMatchObject({ outcome: "hold", reason: "unresolved_execution" });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_planner_retries")).toEqual({ count: 0 });
   });
 });
 

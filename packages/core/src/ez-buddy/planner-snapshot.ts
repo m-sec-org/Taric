@@ -166,11 +166,13 @@ export function plannerSnapshotDigests(header: HeaderBody, items: PlannerSnapsho
   const runs = items.filter((item): item is Extract<PlannerSnapshotItem, { domain: "run" }> => item.domain === "run");
   const plannerRuns = new Set(runs.filter(item => item.value.jobId !== null && plannerJobs.has(item.value.jobId)).map(item => item.id));
   const stoppedAttempts = new Set(items.filter(item => item.domain === "effect" && item.value.kind === "stop" && item.value.status === "applied").map(item => item.domain === "effect" ? item.value.attemptId : ""));
+  const cleanTerminalPlannerRuns = new Set(runs.filter(item => plannerRuns.has(item.id) && ["failed", "cancelled", "lost"].includes(item.value.status) && item.value.attemptId !== null && stoppedAttempts.has(item.value.attemptId)).map(item => item.id));
   const semanticItems: unknown[] = [];
   for (const item of items) {
     if (item.domain === "job" && plannerJobs.has(item.id)) continue;
     if (item.domain === "history" && item.value.jobId && plannerJobs.has(item.value.jobId)) continue;
     if (item.domain === "run" && plannerRuns.has(item.id)) {
+      if (cleanTerminalPlannerRuns.has(item.id)) continue;
       if (!["unknown", "lost"].includes(item.value.status) && !(item.value.leaseExpiresAt && item.value.leaseExpiresAt <= header.createdAt && !["completed", "failed", "cancelled"].includes(item.value.status))) continue;
     }
     if (item.domain === "effect" && plannerRuns.has(item.value.runId)) {
@@ -186,7 +188,7 @@ export function plannerSnapshotDigests(header: HeaderBody, items: PlannerSnapsho
       semanticItems.push({ domain: item.domain, id: item.id, value: { accountId: item.value.accountId, parentId: item.value.parentId, limits: item.value.limits, overdrawn: item.value.overdrawn } });
     } else semanticItems.push(item);
   }
-  return { snapshotDigest: digest({ header, items }), semanticDigest: digest({ engagementId: header.engagementId, managerEpoch: header.managerEpoch, executionGeneration: header.executionGeneration, controlRevision: header.controlRevision, productRevision: header.productRevision, scopeRevision: header.scopeRevision, planRevision: header.planRevision, processingAuthorizationRef: header.processingAuthorizationRef, policyDigest: header.policyDigest, items: semanticItems as import("@taric/schemas").JsonValue }) };
+  return { snapshotDigest: digest({ header, items }), semanticDigest: digest({ engagementId: header.engagementId, scopeRevision: header.scopeRevision, planRevision: header.planRevision, processingAuthorizationRef: header.processingAuthorizationRef, policyDigest: header.policyDigest, items: semanticItems as import("@taric/schemas").JsonValue }) };
 }
 
 async function page(tx: EbTransaction, principal: EbPrincipal, header: PlannerSnapshotHeader, offset: number, limit: number, config: EzBuddyConfiguration): Promise<EbPlannerSnapshotResult> {

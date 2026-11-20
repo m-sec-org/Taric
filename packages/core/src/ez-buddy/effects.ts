@@ -191,6 +191,11 @@ export async function reconcileExecution(tx: EbTransaction, principal: EbPrincip
     await tx.sql.run("UPDATE attempts SET status=?,body=?,updated_at=? WHERE attempt_id=? AND generation=?", runStatus, JSON.stringify({ ...execution.attemptBody, status: runStatus, ended_at: now }), now, request.fence.attemptId, request.fence.generation);
     await transactionStore(tx).sealExecutionSidecars(request.fence.runId, request.fence.generation, "物理恢复收敛");
   }
+  const plannerJob = await tx.sql.get<{ job_id: string; result_ref: string | null; status: string }>("SELECT job_id,result_ref,status FROM eb_jobs WHERE engagement_id=? AND active_run_ref=? AND kind='planner'", principal.engagementId, request.fence.runId);
+  if (plannerJob && plannerJob.result_ref === null && plannerJob.status !== "completed") {
+    const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=NULL WHERE job_id=? AND status IN ('running','failed')", plannerJob.job_id);
+    if (changed.changes !== 1) throw new DomainError("stale_version", "Planner 失败收口 CAS 失败");
+  }
   return rememberRequest(tx, principal, op, request, { executionTerminal: true, launchAllowed: false, receiptRef: row.receipt_ref!, runStatus });
 }
 async function hasCleanupReceipt(sql: AuthoritySqlDriver, row: EffectRow): Promise<boolean> {

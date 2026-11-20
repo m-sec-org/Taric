@@ -85,8 +85,9 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   const failPending = async (job: JobRow, semantic: Semantic): Promise<JsonObject> => {
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
     const stop = await tx.sql.get<{ status: string }>("SELECT e.status FROM eb_runtime_effects e JOIN work_runs w ON e.run_id=w.run_id AND e.attempt_id=json_extract(w.body,'$.attempt_ref') WHERE e.engagement_id=? AND e.run_id=? AND e.kind='stop'", principal.engagementId, job.active_run_ref);
-    const providerCount = await tx.sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM eb_provider_requests WHERE job_id=?", job.job_id);
-    if (job.status === "running" && (!run || !["failed", "cancelled", "lost"].includes(run.status) || stop?.status !== "applied" || Number(providerCount?.count) !== 0)) return existing(semantic);
+    const providers = await tx.sql.all<{ status: string }>("SELECT status FROM eb_provider_requests WHERE job_id=?", job.job_id);
+    const settledErrors = providers.length > 0 && providers.every(provider => provider.status === "error");
+    if (!run || !["failed", "cancelled", "lost"].includes(run.status) || stop?.status !== "applied" || providers.length !== 0 && !settledErrors) return hold("unresolved_execution");
     const used = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id=?", principal.engagementId, job.job_id);
     const due = new Date(Date.parse(now) + PLANNER_TICK_INTERVAL_MS).toISOString();
     await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=? WHERE job_id=? AND status<>'completed'", due, job.job_id);
@@ -162,6 +163,7 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   evaluated = true;
   const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200 }, config);
   const header = snapshot.header as unknown as PlannerSnapshotHeader;
+  let retryRoot: string | null = null;
   const matched = await tx.sql.get<Semantic>("SELECT * FROM eb_planner_semantics WHERE engagement_id=? AND semantic_digest=?", principal.engagementId, header.semanticDigest);
   if (matched) {
     const matchedJob = await tx.sql.get<JobRow>("SELECT * FROM eb_jobs WHERE job_id=? AND engagement_id=?", matched.job_id, principal.engagementId);
@@ -169,7 +171,9 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
       const used = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id=?", principal.engagementId, matchedJob.job_id);
       if (used) return hold("retry_exhausted");
       const open = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND root_job_id=? AND successor_job_id IS NULL", principal.engagementId, matchedJob.job_id);
-      if (!open || now < open.next_attempt_at) return hold("not_due");
+      if (!open) return hold("retry_exhausted");
+      if (now < open.next_attempt_at) return hold("not_due");
+      retryRoot = open.root_job_id;
     } else return existing(matched);
   }
   // 未完成 Solver Job 与其存活 Run 按 Job 去重；审核完成的已停 Worker 不占新执行槽。
@@ -179,7 +183,10 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   validateContract("plannerJobInput", input);
   const job = await enqueueJob(tx, principal, { engagementId: principal.engagementId, requestId: uuidv7(), kind: "planner", input, inputDigest: inputDigest(input), processingAuthorizationRef: request.processingAuthorizationRef, budget });
   await tx.sql.run("INSERT INTO eb_planner_semantics(engagement_id,semantic_digest,snapshot_id,snapshot_digest,job_id) VALUES(?,?,?,?,?) ON CONFLICT(engagement_id,semantic_digest) DO UPDATE SET snapshot_id=excluded.snapshot_id,snapshot_digest=excluded.snapshot_digest,job_id=excluded.job_id", principal.engagementId, header.semanticDigest, header.snapshotId, header.snapshotDigest, job.jobId);
-  await tx.sql.run("UPDATE eb_planner_retries SET successor_job_id=? WHERE engagement_id=? AND successor_job_id IS NULL AND next_attempt_at<=?", job.jobId, principal.engagementId, now);
+  if (retryRoot) {
+    const changed = await tx.sql.run("UPDATE eb_planner_retries SET successor_job_id=? WHERE engagement_id=? AND root_job_id=? AND successor_job_id IS NULL AND next_attempt_at<=?", job.jobId, principal.engagementId, retryRoot, now);
+    if (changed.changes !== 1) throw new DomainError("conflict", "Planner 后继责任绑定 CAS 失败");
+  }
   await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=? WHERE engagement_id=? AND revision=?", job.jobId, principal.engagementId, state.revision);
   return finish({ outcome: "queued", semanticDigest: header.semanticDigest, snapshotId: header.snapshotId, snapshotDigest: header.snapshotDigest, jobId: job.jobId!, workItemId: job.workItemId! });
 }
