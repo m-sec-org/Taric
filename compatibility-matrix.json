@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:24bc81a82e401be4ecb13359f0c5e74188a50737c1e980295a1287073c17392c",
+      "implementation_digest": "sha256:4cb9ea613a8e0ef8fbe4b30e176be4cbd28dd5005e4bef168498b2167606cb3b",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/14",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -49,6 +49,8 @@
         "eb.candidate.claim",
         "eb.candidate.stage",
         "eb.candidate.resolve",
+        "eb.candidate.expire",
+        "eb.candidate.dispose",
         "eb.board.open",
         "eb.board.get",
         "eb.board.patch",
@@ -144,6 +146,8 @@
         "ebCandidateClaimInput",
         "ebCandidateStageRequest",
         "ebCandidateResolution",
+        "ebCandidateExpireRequest",
+        "ebCandidateDisposeRequest",
         "ebCandidateManifestItem",
         "ebCandidateManifestRequest",
         "ebCandidateManifestPage",
@@ -250,6 +254,8 @@
         "eb.candidate.claim",
         "eb.candidate.stage",
         "eb.candidate.resolve",
+        "eb.candidate.expire",
+        "eb.candidate.dispose",
         "eb.board.open",
         "eb.board.get",
         "eb.board.patch"
@@ -1223,6 +1229,51 @@
       "idempotent": true,
       "mutates_authority": true,
       "engagement_scoped": true
+    },
+    {
+      "operation": "eb.candidate.expire",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebCandidateExpireRequest",
+      "response_schema": "ebCandidateState",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "candidate_incomplete",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.candidate.dispose",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebCandidateDisposeRequest",
+      "response_schema": "ebCandidateState",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "candidate_incomplete",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
     },
     {
       "operation": "eb.board.open",

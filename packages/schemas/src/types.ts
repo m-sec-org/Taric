@@ -1544,6 +1544,8 @@ export interface ContractTypeMap {
   ebCandidateClaimInput: import("./ez-buddy/candidate.js").EbCandidateClaimInput;
   ebCandidateStageRequest: import("./ez-buddy/candidate.js").EbCandidateStageRequest;
   ebCandidateResolution: import("./ez-buddy/candidate.js").EbCandidateResolution;
+  ebCandidateExpireRequest: import("./ez-buddy/candidate.js").EbCandidateExpireRequest;
+  ebCandidateDisposeRequest: import("./ez-buddy/candidate.js").EbCandidateDisposeRequest;
   ebCandidateManifestItem: import("./ez-buddy/candidate.js").EbCandidateManifestItem;
   ebCandidateManifestRequest: import("./ez-buddy/candidate.js").EbCandidateManifestRequest;
   ebCandidateManifestPage: import("./ez-buddy/candidate.js").EbCandidateManifestPage;

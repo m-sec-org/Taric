@@ -6,6 +6,8 @@ import type {
   EbCandidateClaimInput,
   EbCandidateStageRequest,
   EbCandidateResolution,
+  EbCandidateExpireRequest,
+  EbCandidateDisposeRequest,
   EbCandidateManifestItem,
   EbCandidateManifestPage,
   EbCandidateManifestRequest,
@@ -263,6 +265,36 @@ export async function resolveCandidate(tx: EbTransaction, principal: EbPrincipal
     scope_disposition: JSON.stringify(disposition),
   });
   return rememberRequest(tx, principal, "eb.candidate.resolve", input as unknown as JsonObject, next as unknown as JsonObject) as unknown as EbCandidateState;
+}
+
+export async function expireCandidate(tx: EbTransaction, principal: EbPrincipal, input: EbCandidateExpireRequest): Promise<EbCandidateState> {
+  const prior = await priorRequest(tx, principal, "eb.candidate.expire", input as unknown as JsonObject);
+  if (prior) return prior as unknown as EbCandidateState;
+  const row = await candidateRow(tx, principal.engagementId, input.candidateId);
+  if (row.revision !== input.expectedRevision) throw new DomainError("stale_version", "候选 revision 已过期");
+  if (row.trust_state === "retired_expired") return candidateState(row);
+  if (Date.parse(row.expires_at) > Date.parse(await tx.sql.now())) throw new DomainError("conflict", "候选尚未到期");
+  const next = await updateCandidate(tx, principal.engagementId, input.candidateId, row.revision, {
+    revision: row.revision + 1,
+    trust_state: "retired_expired",
+    consumer_state: "completed",
+    scope_disposition: JSON.stringify({ kind: "excluded", reason: "expires_at已到期", authorizationRef: input.requestId, limitationRef: row.policy_revision }),
+    retirement_reason: "expires_at已到期",
+  });
+  return rememberRequest(tx, principal, "eb.candidate.expire", input as unknown as JsonObject, next as unknown as JsonObject) as unknown as EbCandidateState;
+}
+
+export async function disposeCandidate(tx: EbTransaction, principal: EbPrincipal, input: EbCandidateDisposeRequest): Promise<EbCandidateState> {
+  const prior = await priorRequest(tx, principal, "eb.candidate.dispose", input as unknown as JsonObject);
+  if (prior) return prior as unknown as EbCandidateState;
+  const row = await candidateRow(tx, principal.engagementId, input.candidateId);
+  if (row.revision !== input.expectedRevision || row.consumer_state === "completed") throw new DomainError("stale_version", "候选 revision 或消费状态已变化");
+  const next = await updateCandidate(tx, principal.engagementId, input.candidateId, row.revision, {
+    revision: row.revision + 1,
+    consumer_state: "completed",
+    scope_disposition: JSON.stringify(input.disposition),
+  });
+  return rememberRequest(tx, principal, "eb.candidate.dispose", input as unknown as JsonObject, next as unknown as JsonObject) as unknown as EbCandidateState;
 }
 
 /** 按固定 intake 水位完整分页；count 始终是该水位的总数。 */

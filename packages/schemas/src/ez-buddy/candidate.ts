@@ -84,6 +84,21 @@ export type EbCandidateResolution = EbCandidateClaimInput & {
   reason: string;
 };
 
+export type EbCandidateExpireRequest = {
+  engagementId: string;
+  candidateId: string;
+  expectedRevision: number;
+  requestId: string;
+};
+
+export type EbCandidateDisposeRequest = {
+  engagementId: string;
+  candidateId: string;
+  expectedRevision: number;
+  requestId: string;
+  disposition: Exclude<EbCandidateScopeDisposition, { kind: "unresolved" }>;
+};
+
 export type EbCandidateManifestRequest = {
   engagementId: string;
   executionGeneration: number;

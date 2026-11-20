@@ -18767,6 +18767,66 @@
         "reviewRefs",
         "reason"
       ]
+    },
+    "ebCandidateExpireRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "candidateId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "candidateId",
+        "expectedRevision",
+        "requestId"
+      ]
+    },
+    "ebCandidateDisposeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "candidateId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "disposition": {
+          "$ref": "#/$defs/ebCandidateScopeDisposition"
+        }
+      },
+      "required": [
+        "engagementId",
+        "candidateId",
+        "expectedRevision",
+        "requestId",
+        "disposition"
+      ]
     }
   }
 }

@@ -1,6 +1,6 @@
 import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
-import { claimCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
+import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
@@ -2012,6 +2012,8 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.candidate.claim") return claimCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateClaimInput) as unknown as JsonObject;
                         if (operation === "eb.candidate.stage") return stageCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateStageRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.resolve") return resolveCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateResolution) as unknown as JsonObject;
+                        if (operation === "eb.candidate.expire") return expireCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateExpireRequest) as unknown as JsonObject;
+                        if (operation === "eb.candidate.dispose") return disposeCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateDisposeRequest) as unknown as JsonObject;
                         if (operation === "eb.board.open") return openBoard(tx, actor, request as unknown as import("@taric/schemas").EbBoardScope) as unknown as JsonObject;
                         if (operation === "eb.board.get") return readBoardSnapshot(tx, actor, request as unknown as import("@taric/schemas").EbBoardScope) as unknown as JsonObject;
                         if (operation === "eb.board.patch") return commitBoard(tx, actor, request as unknown as import("@taric/schemas").EbBoardCommitInput) as unknown as JsonObject;
