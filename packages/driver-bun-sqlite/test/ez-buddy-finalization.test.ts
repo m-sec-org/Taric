@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { operationContract } from "@taric/schemas";
+import { validateContract } from "@taric/core";
 import { createHash } from "node:crypto";
 import { digest } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
@@ -135,4 +136,22 @@ test("封板完整校验候选未知停止与残余后冻结来源", async () =>
     expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_source_manifests")).toEqual({ count: 1 });
   });
 }, 60_000);
+
+test("来源分页合同允许字符串状态水位", () => {
+  expect(() => validateContract("ebSourcePage", {
+    snapshotId: "019a0000-0000-7000-8000-000000000004",
+    sourceReadSeq: 10,
+    entries: [],
+    nextCursor: null,
+    complete: true,
+    incomplete: false,
+    authorityReadSeq: 10,
+    executionReadSeq: 3,
+    artifactCatalogWatermark: 4,
+    artifactIndexWatermark: 4,
+    historyDurableWatermark: 5,
+    historySidecarStatus: "complete",
+    historyIndexStatus: "complete",
+  })).not.toThrow();
+});
 

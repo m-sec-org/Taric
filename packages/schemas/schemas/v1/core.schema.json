@@ -19891,14 +19891,14 @@
           "maximum": 9007199254740991
         },
         "historySidecarStatus": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
         },
         "historyIndexStatus": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
         },
         "snapshotId": {
           "$ref": "#/$defs/uuidV7"
