@@ -60,6 +60,9 @@ export const apiErrorCodes = [
   "source_snapshot_changed",
   "source_cursor_loop",
   "residual_incomplete",
+  "artifact_integrity_failed",
+  "qa_not_independent",
+  "qa_required",
 ] as const;
 export type ApiErrorCode = (typeof apiErrorCodes)[number];
 
@@ -159,6 +162,11 @@ const builtinOperationContracts: OperationContract[] = [
   { operation: "eb.source.query", roles: ["host", "operator"], request: "ebSourceQueryRequest", response: "ebSourceManifest", errors: [...COMMON_READ_ERRORS, "source_incomplete", "source_snapshot_changed"], idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.residual.disposition", roles: ["operator"], request: "ebResidualDisposition", response: "ebResidualQueryResult", errors: [...COMMON_WRITE_ERRORS, "physical_stop_unknown", "residual_incomplete"], idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "operator" },
   { operation: "eb.residual.query", roles: ["host", "operator"], request: "ebResidualQueryRequest", response: "ebResidualQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },
+  { operation: "eb.report.ir.commit", roles: ["host"], request: "ebReportIrCommitRequest", response: "ebFinalReportRevision", errors: [...COMMON_WRITE_ERRORS, "invalid_input", "artifact_integrity_failed"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.report.artifact.commit", roles: ["host"], request: "ebReportArtifactCommitRequest", response: "ebReportArtifactRecord", errors: [...COMMON_WRITE_ERRORS, "invalid_input", "artifact_integrity_failed"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.report.qa.commit", roles: ["host"], request: "ebReportQaCommitRequest", response: "ebReportQaRecord", errors: [...COMMON_WRITE_ERRORS, "invalid_input", "artifact_integrity_failed", "qa_not_independent"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.report.publish", roles: ["operator"], request: "ebReportPublishRequest", response: "ebPublicationRecord", errors: [...COMMON_WRITE_ERRORS, "invalid_input", "artifact_integrity_failed", "qa_required"], idempotent: true, mutates_authority: true, engagement_scoped: true, capability: "operator" },
+  { operation: "eb.report.revision.query", roles: ["host", "operator"], request: "ebReportRevisionQueryRequest", response: "ebFinalReportRevision", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.processing.authorize", roles: ["operator"], request: "ebProcessingAuthorizeRequest", response: "ebProcessingAuthorizeResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.processing.read", roles: ["host"], request: "ebProcessingReadRequest", response: "apiSuccess", errors: [...COMMON_WRITE_ERRORS, "invalid_input", "unavailable_host"], idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.report.accept", roles: ["host"], request: "ebReportAcceptRequest", response: "ebReportAcceptResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },

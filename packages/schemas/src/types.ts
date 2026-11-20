@@ -1596,9 +1596,21 @@ export interface ContractTypeMap {
   ebSourcePage: import("./ez-buddy/reporting.js").EbSourcePage;
   ebSourceFreezeRequest: import("./ez-buddy/reporting.js").EbSourceFreezeRequest;
   ebSourceQueryRequest: import("./ez-buddy/reporting.js").EbSourceQueryRequest;
+  ebFinalReportRevision: import("./ez-buddy/reporting.js").EbFinalReportRevision;
   ebResidualDisposition: import("./ez-buddy/reporting.js").EbResidualDisposition;
   ebResidualQueryRequest: import("./ez-buddy/reporting.js").EbResidualQueryRequest;
   ebResidualQueryResult: import("./ez-buddy/reporting.js").EbResidualQueryResult;
+  ebFinding: import("./ez-buddy/reporting.js").EbFinding;
+  ebFinalReportIr: import("./ez-buddy/reporting.js").EbFinalReportIr;
+  ebQaIssue: import("./ez-buddy/reporting.js").EbQaIssue;
+  ebReportIrCommitRequest: import("./ez-buddy/reporting.js").EbReportIrCommitRequest;
+  ebReportArtifactCommitRequest: import("./ez-buddy/reporting.js").EbReportArtifactCommitRequest;
+  ebReportArtifactRecord: import("./ez-buddy/reporting.js").EbReportArtifactRecord;
+  ebReportQaCommitRequest: import("./ez-buddy/reporting.js").EbReportQaCommitRequest;
+  ebReportQaRecord: import("./ez-buddy/reporting.js").EbReportQaRecord;
+  ebReportPublishRequest: import("./ez-buddy/reporting.js").EbReportPublishRequest;
+  ebPublicationRecord: import("./ez-buddy/reporting.js").EbPublicationRecord;
+  ebReportRevisionQueryRequest: import("./ez-buddy/reporting.js").EbReportRevisionQueryRequest;
 
   scope: Scope;
   scopeRevision: ScopeRevision;

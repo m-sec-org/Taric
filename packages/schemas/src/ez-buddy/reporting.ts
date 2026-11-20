@@ -1,3 +1,5 @@
+import type { JsonObject } from "../types.js";
+
 type EbFinalizationPhase =
   | "open" | "sealing_requested" | "execution_sealed" | "source_set_frozen"
   | "aggregating" | "draft_ready" | "qa_running" | "ready_to_publish" | "published"
@@ -44,7 +46,7 @@ export type EbSourceEntry = {
   kind: "assignment" | "run" | "report" | "review" | "decision" | "evidence" | "admission" | "claim" | "candidate" | "history";
   revision: string;
   contentDigest: string;
-  coverageKey: string;
+  coverageCellRefs: string[];
   inclusion: "included" | "superseded" | "excluded" | "unresolved";
   reason: string;
   evidenceRefs: string[];
@@ -96,6 +98,16 @@ export type EbSourcePage = {
 export type EbSourceFreezeRequest = { engagementId: string; snapshotId: string };
 export type EbSourceQueryRequest = { engagementId: string; executionGeneration: number };
 
+export type EbFinalReportRevision = {
+  reportRevision: number;
+  engagementId: string;
+  executionGeneration: number;
+  sourceManifestDigest: string;
+  status: "draft" | "qa_running" | "qa_passed" | "qa_failed" | "ready_to_publish" | "published";
+  artifactRef: string | null;
+  artifactDigest: string | null;
+};
+
 export type EbResidualDisposition = {
   requestId: string;
   expectedRevision: number;
@@ -119,3 +131,98 @@ export type EbResidualQueryResult = {
   dispositionStatus: "accepted_with_limitations" | "not_disposed";
   disposition: EbResidualDisposition | null;
 };
+
+export type EbFinding = {
+  findingId: string;
+  title: string;
+  assetRefs: string[];
+  category: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  confidence: "unknown" | "low" | "medium" | "high";
+  impact: string;
+  reproduction: string;
+  evidenceRefs: string[];
+  reviewVerdictRefs: string[];
+  remediation: string;
+  status: "candidate" | "needs_validation" | "verified" | "rejected" | "accepted_risk";
+};
+
+export type EbFinalReportIr = {
+  engagementId: string;
+  finalReportRevision: number;
+  sourceManifestDigest: string;
+  summary: { assets: number; testItems: number; findings: number; blockers: number };
+  scopeAndAuthorization: JsonObject;
+  methodology: JsonObject;
+  coverage: JsonObject[];
+  findings: EbFinding[];
+  limitations: string[];
+  remediation: JsonObject[];
+  audit: JsonObject;
+};
+
+export type EbQaIssue = { code: string; message: string; sourceRefs: string[] };
+
+export type EbReportIrCommitRequest = {
+  engagementId: string;
+  requestId: string;
+  expectedRevision: number;
+  ir: EbFinalReportIr;
+};
+
+export type EbReportArtifactCommitRequest = {
+  engagementId: string;
+  requestId: string;
+  expectedRevision: number;
+  finalReportRevision: number;
+  markdownBase64: string;
+  markdownDigest: string;
+  createdAt: string;
+};
+
+export type EbReportArtifactRecord = {
+  engagementId: string;
+  finalReportRevision: number;
+  artifactRef: string;
+  artifactDigest: string;
+  mediaType: "text/markdown; charset=utf-8";
+  byteLength: number;
+  createdAt: string;
+};
+
+export type EbReportQaCommitRequest = {
+  engagementId: string;
+  requestId: string;
+  expectedRevision: number;
+  finalReportRevision: number;
+  executionGeneration: number;
+  sourceManifestDigest: string;
+  artifactRef: string;
+  artifactDigest: string;
+  qaPrincipalId: string;
+  reviewerApprovalId: string;
+  passed: boolean;
+  issues: EbQaIssue[];
+};
+
+export type EbReportQaRecord = EbReportQaCommitRequest & {
+  status: "qa_passed" | "qa_failed" | "ready_to_publish";
+  checkedAt: string;
+};
+
+export type EbReportPublishRequest = {
+  engagementId: string;
+  requestId: string;
+  expectedRevision: number;
+  finalReportRevision: number;
+  executionGeneration: number;
+  artifactRef: string;
+  artifactDigest: string;
+  destination: "local_download";
+  publicationId: string;
+  publishedAt: string;
+};
+
+export type EbPublicationRecord = EbReportPublishRequest & { publishedBy: string };
+
+export type EbReportRevisionQueryRequest = { engagementId: string; finalReportRevision: number };

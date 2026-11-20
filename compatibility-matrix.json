@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:da2dbb01355785e85eaa61c56ef41b3c97173ad271bb8b4b316a213365cc76c1",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/16",
+      "implementation_digest": "sha256:e995dea5168ab7e5c0ccc41a86261cb13788016f25b36a711d7f9ddc7cd9f873",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/17",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -63,6 +63,11 @@
         "eb.source.query",
         "eb.residual.disposition",
         "eb.residual.query",
+        "eb.report.ir.commit",
+        "eb.report.artifact.commit",
+        "eb.report.qa.commit",
+        "eb.report.publish",
+        "eb.report.revision.query",
         "eb.processing.authorize",
         "eb.processing.read",
         "eb.report.accept",
@@ -106,9 +111,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/16",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/16",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/16",
+      "version": "ez-buddy-workbench/17",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/17",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/17",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -355,7 +360,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/16",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/17",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -1605,6 +1610,121 @@
       ],
       "request_schema": "ebResidualQueryRequest",
       "response_schema": "ebResidualQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.report.ir.commit",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReportIrCommitRequest",
+      "response_schema": "ebFinalReportRevision",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input",
+        "artifact_integrity_failed",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.report.artifact.commit",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReportArtifactCommitRequest",
+      "response_schema": "ebReportArtifactRecord",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input",
+        "artifact_integrity_failed",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.report.qa.commit",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReportQaCommitRequest",
+      "response_schema": "ebReportQaRecord",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input",
+        "artifact_integrity_failed",
+        "qa_not_independent",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.report.publish",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebReportPublishRequest",
+      "response_schema": "ebPublicationRecord",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "invalid_input",
+        "artifact_integrity_failed",
+        "qa_required",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.report.revision.query",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebReportRevisionQueryRequest",
+      "response_schema": "ebFinalReportRevision",
       "errors": [
         "validation_error",
         "authorization_error",

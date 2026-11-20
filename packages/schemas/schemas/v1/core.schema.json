@@ -19544,11 +19544,6 @@
         "contentDigest": {
           "$ref": "#/$defs/sha256"
         },
-        "coverageKey": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
         "inclusion": {
           "type": "string",
           "enum": [
@@ -19571,6 +19566,15 @@
             "minLength": 1,
             "maxLength": 256
           }
+        },
+        "coverageCellRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
         }
       },
       "required": [
@@ -19578,7 +19582,7 @@
         "kind",
         "revision",
         "contentDigest",
-        "coverageKey",
+        "coverageCellRefs",
         "inclusion",
         "reason",
         "evidenceRefs"
@@ -20137,6 +20141,748 @@
         "originalStatus",
         "dispositionStatus",
         "disposition"
+      ]
+    },
+    "ebFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "assetRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "maxItems": 100
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low",
+            "info"
+          ]
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "impact": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "reproduction": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "maxItems": 100
+        },
+        "reviewVerdictRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "maxItems": 100
+        },
+        "remediation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "candidate",
+            "needs_validation",
+            "verified",
+            "rejected",
+            "accepted_risk"
+          ]
+        }
+      },
+      "required": [
+        "findingId",
+        "title",
+        "assetRefs",
+        "category",
+        "severity",
+        "confidence",
+        "impact",
+        "reproduction",
+        "evidenceRefs",
+        "reviewVerdictRefs",
+        "remediation",
+        "status"
+      ]
+    },
+    "ebFinalReportIr": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceManifestDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "assets": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "testItems": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "findings": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "blockers": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "assets",
+            "testItems",
+            "findings",
+            "blockers"
+          ]
+        },
+        "scopeAndAuthorization": {
+          "type": "object"
+        },
+        "methodology": {
+          "type": "object"
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebFinding"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "remediation": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "audit": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "engagementId",
+        "finalReportRevision",
+        "sourceManifestDigest",
+        "summary",
+        "scopeAndAuthorization",
+        "methodology",
+        "coverage",
+        "findings",
+        "limitations",
+        "remediation",
+        "audit"
+      ]
+    },
+    "ebQaIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sourceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "sourceRefs"
+      ]
+    },
+    "ebFinalReportRevision": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceManifestDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "draft",
+            "qa_running",
+            "qa_passed",
+            "qa_failed",
+            "ready_to_publish",
+            "published"
+          ]
+        },
+        "artifactRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "artifactDigest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "reportRevision",
+        "engagementId",
+        "executionGeneration",
+        "sourceManifestDigest",
+        "status",
+        "artifactRef",
+        "artifactDigest"
+      ]
+    },
+    "ebReportIrCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ir": {
+          "$ref": "#/$defs/ebFinalReportIr"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "ir"
+      ]
+    },
+    "ebReportArtifactCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "markdownBase64": {
+          "type": "string",
+          "minLength": 1
+        },
+        "markdownDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "finalReportRevision",
+        "markdownBase64",
+        "markdownDigest",
+        "createdAt"
+      ]
+    },
+    "ebReportArtifactRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "artifactDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "mediaType": {
+          "const": "text/markdown; charset=utf-8"
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "engagementId",
+        "finalReportRevision",
+        "artifactRef",
+        "artifactDigest",
+        "mediaType",
+        "byteLength",
+        "createdAt"
+      ]
+    },
+    "ebReportQaCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceManifestDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "artifactRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "artifactDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "qaPrincipalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "reviewerApprovalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebQaIssue"
+          }
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "finalReportRevision",
+        "executionGeneration",
+        "sourceManifestDigest",
+        "artifactRef",
+        "artifactDigest",
+        "qaPrincipalId",
+        "reviewerApprovalId",
+        "passed",
+        "issues"
+      ]
+    },
+    "ebReportQaRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceManifestDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "artifactRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "artifactDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "qaPrincipalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "reviewerApprovalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebQaIssue"
+          }
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "qa_passed",
+            "qa_failed",
+            "ready_to_publish"
+          ]
+        },
+        "checkedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "finalReportRevision",
+        "executionGeneration",
+        "sourceManifestDigest",
+        "artifactRef",
+        "artifactDigest",
+        "qaPrincipalId",
+        "reviewerApprovalId",
+        "passed",
+        "issues",
+        "status",
+        "checkedAt"
+      ]
+    },
+    "ebReportPublishRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "artifactDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "destination": {
+          "const": "local_download"
+        },
+        "publicationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "publishedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "finalReportRevision",
+        "executionGeneration",
+        "artifactRef",
+        "artifactDigest",
+        "destination",
+        "publicationId",
+        "publishedAt"
+      ]
+    },
+    "ebPublicationRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "artifactDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "destination": {
+          "const": "local_download"
+        },
+        "publicationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "publishedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "publishedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "finalReportRevision",
+        "executionGeneration",
+        "artifactRef",
+        "artifactDigest",
+        "destination",
+        "publicationId",
+        "publishedAt",
+        "publishedBy"
+      ]
+    },
+    "ebReportRevisionQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "engagementId",
+        "finalReportRevision"
       ]
     }
   }
