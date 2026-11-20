@@ -43,4 +43,5 @@ export { EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_
 
 export { buildScopeArtifact, nativeScopePolicy, DEFAULT_TRANSPORT_POLICY } from "./ez-buddy/engagement-scope.js";
 export { coverageStatus } from "./ez-buddy/engagement-coverage.js";
+export { renderAuthorityMarkdown } from "./ez-buddy/reporting.js";
 export { plannerSnapshotDigests, PLANNER_SNAPSHOT_DOMAINS } from "./ez-buddy/planner-snapshot.js";

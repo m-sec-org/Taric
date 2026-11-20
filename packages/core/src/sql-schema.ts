@@ -2,7 +2,7 @@ import { SCHEMA_VERSION } from "@taric/schemas";
 import type { PostgresQueryable } from "./sql-driver.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/17";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/18";
 /** 两条 PostgreSQL 布局门共享只读检查；不创建或修复关系。 */
 export async function missingPlannerAuthorizationSelectionLayout(client: PostgresQueryable, schema: string, columns: readonly { table_name: string; column_name: string; data_type?: string }[]): Promise<string[]> {
   const table = "eb_planner_authorization_selections";

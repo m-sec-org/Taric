@@ -2,7 +2,7 @@ import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } fr
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
-import { commitReportArtifact, commitReportIr, commitReportQa, freezeSource, openSource, pageSource, publishReport, queryFinalization, queryReportRevision, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
+import { commitReportQa, commitReportWriter, freezeSource, openSource, pageSource, publishReport, queryFinalization, queryReportRevision, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
 import { beginToolAction, unknownToolAction, queryToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
@@ -2036,8 +2036,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.source.query") return querySource(tx, actor, request as unknown as import("@taric/schemas").EbSourceQueryRequest);
                         if (operation === "eb.residual.disposition") return recordResidualDisposition(tx, actor, request as unknown as import("@taric/schemas").EbResidualDisposition);
                         if (operation === "eb.residual.query") return queryResidual(tx, actor, request as unknown as import("@taric/schemas").EbResidualQueryRequest);
-                        if (operation === "eb.report.ir.commit") return commitReportIr(tx, actor, request as unknown as import("@taric/schemas").EbReportIrCommitRequest);
-                        if (operation === "eb.report.artifact.commit") return commitReportArtifact(tx, actor, request as unknown as import("@taric/schemas").EbReportArtifactCommitRequest);
+                        if (operation === "eb.report.writer.commit") return commitReportWriter(tx, actor, request as unknown as import("@taric/schemas").EbReportWriterCommitRequest);
                         if (operation === "eb.report.qa.commit") return commitReportQa(tx, actor, request as unknown as import("@taric/schemas").EbReportQaCommitRequest);
                         if (operation === "eb.report.publish") return publishReport(tx, actor, request as unknown as import("@taric/schemas").EbReportPublishRequest);
                         if (operation === "eb.report.revision.query") return queryReportRevision(tx, actor, request as unknown as import("@taric/schemas").EbReportRevisionQueryRequest);

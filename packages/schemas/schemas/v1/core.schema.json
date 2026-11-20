@@ -2819,7 +2819,7 @@
         "aggregating",
         "draft_ready",
         "qa_running",
-        "ready_to_publish",
+        "qa_passed",
         "published",
         "reopened",
         "blocked",
@@ -19355,7 +19355,7 @@
             "aggregating",
             "draft_ready",
             "qa_running",
-            "ready_to_publish",
+            "qa_passed",
             "published",
             "reopened",
             "blocked",
@@ -19462,7 +19462,7 @@
             "aggregating",
             "draft_ready",
             "qa_running",
-            "ready_to_publish",
+            "qa_passed",
             "published",
             "reopened",
             "blocked",
@@ -20232,6 +20232,22 @@
             "rejected",
             "accepted_risk"
           ]
+        },
+        "reportRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 100
+        },
+        "coverageCellRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 100
         }
       },
       "required": [
@@ -20246,7 +20262,9 @@
         "evidenceRefs",
         "reviewVerdictRefs",
         "remediation",
-        "status"
+        "status",
+        "reportRefs",
+        "coverageCellRefs"
       ]
     },
     "ebFinalReportIr": {
@@ -20406,7 +20424,6 @@
             "qa_running",
             "qa_passed",
             "qa_failed",
-            "ready_to_publish",
             "published"
           ]
         },
@@ -20616,14 +20633,8 @@
           "minLength": 1,
           "maxLength": 4096
         },
-        "passed": {
-          "type": "boolean"
-        },
-        "issues": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ebQaIssue"
-          }
+        "execution": {
+          "$ref": "#/$defs/ebReportExecution"
         }
       },
       "required": [
@@ -20637,8 +20648,7 @@
         "artifactDigest",
         "qaPrincipalId",
         "reviewerApprovalId",
-        "passed",
-        "issues"
+        "execution"
       ]
     },
     "ebReportQaRecord": {
@@ -20691,27 +20701,23 @@
           "minLength": 1,
           "maxLength": 4096
         },
-        "passed": {
-          "type": "boolean"
-        },
-        "issues": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ebQaIssue"
-          }
-        },
         "status": {
           "type": "string",
           "enum": [
             "qa_passed",
-            "qa_failed",
-            "ready_to_publish"
+            "qa_failed"
           ]
         },
         "checkedAt": {
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebQaIssue"
+          }
         }
       },
       "required": [
@@ -20725,7 +20731,6 @@
         "artifactDigest",
         "qaPrincipalId",
         "reviewerApprovalId",
-        "passed",
         "issues",
         "status",
         "checkedAt"
@@ -20883,6 +20888,97 @@
       "required": [
         "engagementId",
         "finalReportRevision"
+      ]
+    },
+    "ebReportExecution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workItemId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "solver",
+            "planner",
+            "board",
+            "review",
+            "writer",
+            "qa"
+          ]
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "input": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "jobId",
+        "workItemId",
+        "kind",
+        "fence",
+        "input"
+      ]
+    },
+    "ebReportWriterCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "execution": {
+          "$ref": "#/$defs/ebReportExecution"
+        },
+        "ir": {
+          "$ref": "#/$defs/ebFinalReportIr"
+        },
+        "markdownBase64": {
+          "type": "string",
+          "minLength": 1
+        },
+        "markdownDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "renderDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "expectedRevision",
+        "execution",
+        "ir",
+        "markdownBase64",
+        "markdownDigest",
+        "renderDigest",
+        "createdAt"
       ]
     }
   }

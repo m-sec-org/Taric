@@ -2,7 +2,7 @@ import type { JsonObject } from "../types.js";
 
 type EbFinalizationPhase =
   | "open" | "sealing_requested" | "execution_sealed" | "source_set_frozen"
-  | "aggregating" | "draft_ready" | "qa_running" | "ready_to_publish" | "published"
+  | "aggregating" | "draft_ready" | "qa_running" | "qa_passed" | "published"
   | "reopened" | "blocked" | "manual_review";
 
 export type EbSealIntent = {
@@ -103,7 +103,7 @@ export type EbFinalReportRevision = {
   engagementId: string;
   executionGeneration: number;
   sourceManifestDigest: string;
-  status: "draft" | "qa_running" | "qa_passed" | "qa_failed" | "ready_to_publish" | "published";
+  status: "draft" | "qa_running" | "qa_passed" | "qa_failed" | "published";
   artifactRef: string | null;
   artifactDigest: string | null;
 };
@@ -143,6 +143,8 @@ export type EbFinding = {
   reproduction: string;
   evidenceRefs: string[];
   reviewVerdictRefs: string[];
+  reportRefs: string[];
+  coverageCellRefs: string[];
   remediation: string;
   status: "candidate" | "needs_validation" | "verified" | "rejected" | "accepted_risk";
 };
@@ -168,6 +170,18 @@ export type EbReportIrCommitRequest = {
   requestId: string;
   expectedRevision: number;
   ir: EbFinalReportIr;
+};
+
+export type EbReportWriterCommitRequest = {
+  engagementId: string;
+  requestId: string;
+  expectedRevision: number;
+  execution: import("../types.js").EbJobExecution;
+  ir: EbFinalReportIr;
+  markdownBase64: string;
+  markdownDigest: string;
+  renderDigest: string;
+  createdAt: string;
 };
 
 export type EbReportArtifactCommitRequest = {
@@ -201,12 +215,12 @@ export type EbReportQaCommitRequest = {
   artifactDigest: string;
   qaPrincipalId: string;
   reviewerApprovalId: string;
-  passed: boolean;
-  issues: EbQaIssue[];
+  execution: import("../types.js").EbJobExecution;
 };
 
 export type EbReportQaRecord = EbReportQaCommitRequest & {
-  status: "qa_passed" | "qa_failed" | "ready_to_publish";
+  issues: EbQaIssue[];
+  status: "qa_passed" | "qa_failed";
   checkedAt: string;
 };
 

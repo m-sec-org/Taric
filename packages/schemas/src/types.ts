@@ -13,7 +13,7 @@ export type EbCanonicalJobKind = "solver" | "planner" | "board" | "review" | "wr
 export type EbSystemJobInput = EbJobInput & { kind: EbSystemJobKind; roleBinding: "host_proxy" | "reviewer_execution" };
 export type EbScopedApplicationOperation = "eb.engagement.pause" | "eb.engagement.resume" | "eb.engagement.activate" | "eb.engagement.archive" | "eb.asset.put" | "eb.test-item.put" | "eb.scope.commit" | "eb.plan.commit" | "eb.coverage.project" | "eb.processing.authorize" | "eb.assignment.create" | "eb.job.enqueue" | "eb.job.claim" | "eb.job.commit" | "eb.planner.commit" | "eb.observer.commit" | "eb.writer.commit" | "eb.qa.commit";
 export type EbApplicationCommand = { operation: "eb.engagement.create"; requestId: string; expectedRevision: number; engagementId?: never; body: JsonObject } | { operation: EbScopedApplicationOperation; requestId: string; expectedRevision: number; engagementId: string; body: JsonObject };
-export type EbFinalizationPhase = "open" | "sealing_requested" | "execution_sealed" | "source_set_frozen" | "aggregating" | "draft_ready" | "qa_running" | "ready_to_publish" | "published" | "reopened" | "blocked" | "manual_review";
+export type EbFinalizationPhase = "open" | "sealing_requested" | "execution_sealed" | "source_set_frozen" | "aggregating" | "draft_ready" | "qa_running" | "qa_passed" | "published" | "reopened" | "blocked" | "manual_review";
 export type EbProductAssignmentState = "queued" | "running" | "submitted" | "reviewing" | "awaiting_decision" | "continuing" | "verified" | "blocked" | "manual_review" | "deadline_exceeded" | "handed_off" | "cancelled";
 export type EbAssignmentStateProjection = { product: EbProductAssignmentState; authorityPhase: "assigned" | "executing" | "report_submitted" | "awaiting_evidence" | "awaiting_audit" | "audit_running" | "awaiting_planner" | "continuing" | "verified_complete" | "verified_blocked" | "manual_review" | "deadline_exceeded" | "handed_off" | "cancelled"; activeRunRef: string | null };
 export type EbPrincipal = { role: "operator" | "host" | "model" | "reviewer" | "writer"; id: string; engagementId: string };
@@ -1604,6 +1604,7 @@ export interface ContractTypeMap {
   ebFinalReportIr: import("./ez-buddy/reporting.js").EbFinalReportIr;
   ebQaIssue: import("./ez-buddy/reporting.js").EbQaIssue;
   ebReportIrCommitRequest: import("./ez-buddy/reporting.js").EbReportIrCommitRequest;
+  ebReportWriterCommitRequest: import("./ez-buddy/reporting.js").EbReportWriterCommitRequest;
   ebReportArtifactCommitRequest: import("./ez-buddy/reporting.js").EbReportArtifactCommitRequest;
   ebReportArtifactRecord: import("./ez-buddy/reporting.js").EbReportArtifactRecord;
   ebReportQaCommitRequest: import("./ez-buddy/reporting.js").EbReportQaCommitRequest;

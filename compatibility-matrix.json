@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:e995dea5168ab7e5c0ccc41a86261cb13788016f25b36a711d7f9ddc7cd9f873",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/17",
+      "implementation_digest": "sha256:b484ff5a715c3774c8cd9484c1a4d794d33ae096122eec1f897836a3a94f561e",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/18",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -63,8 +63,7 @@
         "eb.source.query",
         "eb.residual.disposition",
         "eb.residual.query",
-        "eb.report.ir.commit",
-        "eb.report.artifact.commit",
+        "eb.report.writer.commit",
         "eb.report.qa.commit",
         "eb.report.publish",
         "eb.report.revision.query",
@@ -111,9 +110,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/17",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/17",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/17",
+      "version": "ez-buddy-workbench/18",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/18",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/18",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -360,7 +359,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/17",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/18",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -1623,11 +1622,11 @@
       "engagement_scoped": true
     },
     {
-      "operation": "eb.report.ir.commit",
+      "operation": "eb.report.writer.commit",
       "roles": [
         "host"
       ],
-      "request_schema": "ebReportIrCommitRequest",
+      "request_schema": "ebReportWriterCommitRequest",
       "response_schema": "ebFinalReportRevision",
       "errors": [
         "validation_error",
@@ -1639,29 +1638,7 @@
         "idempotency_conflict",
         "invalid_input",
         "artifact_integrity_failed",
-        "unapproved_build"
-      ],
-      "idempotent": true,
-      "mutates_authority": true,
-      "engagement_scoped": true
-    },
-    {
-      "operation": "eb.report.artifact.commit",
-      "roles": [
-        "host"
-      ],
-      "request_schema": "ebReportArtifactCommitRequest",
-      "response_schema": "ebReportArtifactRecord",
-      "errors": [
-        "validation_error",
-        "authorization_error",
-        "stale_version",
-        "conflict",
-        "unsupported_schema_version",
-        "internal_error",
-        "idempotency_conflict",
-        "invalid_input",
-        "artifact_integrity_failed",
+        "qa_not_independent",
         "unapproved_build"
       ],
       "idempotent": true,

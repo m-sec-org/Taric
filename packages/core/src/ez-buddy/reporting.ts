@@ -7,12 +7,14 @@ import type {
   EbFinalizationState,
   EbPrincipal,
   EbPublicationRecord,
+  EbQaIssue,
   EbReportArtifactCommitRequest,
   EbReportArtifactRecord,
   EbReportIrCommitRequest,
   EbReportPublishRequest,
   EbReportQaCommitRequest,
   EbReportQaRecord,
+  EbReportWriterCommitRequest,
   EbResidualDisposition,
   EbResidualQueryRequest,
   EbResidualQueryResult,
@@ -38,6 +40,8 @@ import type { EbTransaction } from "./transaction.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { readCandidateBarrier } from "./candidates.js";
 import { currentRecoveryBlockers } from "./manager-snapshot.js";
+import { commitJobResult } from "./jobs.js";
+import { queryCoverage } from "./engagement-coverage.js";
 
 type ControlRow = {
   engagement_id: string;
@@ -536,83 +540,147 @@ async function requireArtifact(tx: EbTransaction, engagementId: string, reportRe
   return bytes;
 }
 
-export async function commitReportIr(tx: EbTransaction, principal: EbPrincipal, input: EbReportIrCommitRequest): Promise<EbFinalReportRevision> {
-  requireHost(principal, input.engagementId);
-  const prior = await priorRequest(tx, principal, "eb.report.ir.commit", input as unknown as JsonObject);
-  if (prior) return prior as unknown as EbFinalReportRevision;
-  const control = await requireControl(tx.sql, input.engagementId, principal.id);
-  if (control.revision !== input.expectedRevision) throw new DomainError("stale_version", "报告IR控制修订已过期");
-  const manifest = await tx.sql.get<{ manifest_digest: string; body: string }>(
-    "SELECT manifest_digest,body FROM eb_source_manifests WHERE engagement_id=? AND execution_generation=? AND manifest_digest=?",
-    input.engagementId, control.execution_generation, input.ir.sourceManifestDigest,
+async function requireCurrentManifest(tx: EbTransaction, engagementId: string, generation: number): Promise<EbSourceManifest> {
+  const finalization = await tx.sql.get<{ source_manifest_digest: string; scope_revision: string; task_manifest_revision: string }>(
+    "SELECT source_manifest_digest,scope_revision,task_manifest_revision FROM eb_finalizations WHERE engagement_id=? AND execution_generation=?", engagementId, generation,
   );
-  const finalization = await tx.sql.get<{ source_manifest_digest: string }>(
-    "SELECT source_manifest_digest FROM eb_finalizations WHERE engagement_id=? AND execution_generation=?",
-    input.engagementId, control.execution_generation,
-  );
-  if (!manifest || !finalization || finalization.source_manifest_digest !== input.ir.sourceManifestDigest) throw new DomainError("source_snapshot_changed", "报告IR未绑定当前冻结来源");
-  if (input.ir.engagementId !== input.engagementId) throw new DomainError("invalid_input", "报告IR项目不符");
-  const latest = await tx.sql.get<{ report_revision: number }>(
-    "SELECT MAX(report_revision) AS report_revision FROM eb_report_revisions WHERE engagement_id=?",
-    input.engagementId,
-  );
-  if (input.ir.finalReportRevision !== Number(latest?.report_revision ?? 0) + 1) throw new DomainError("stale_version", "报告修订必须连续递增");
-  const irDigest = digest(input.ir as unknown as JsonObject);
-  const output: EbFinalReportRevision = {
-    reportRevision: input.ir.finalReportRevision,
-    engagementId: input.engagementId,
-    executionGeneration: control.execution_generation,
-    sourceManifestDigest: input.ir.sourceManifestDigest,
-    status: "draft",
-    artifactRef: null,
-    artifactDigest: null,
-  };
-  await tx.sql.run(
-    "INSERT INTO eb_report_revisions(engagement_id,report_revision,execution_generation,source_manifest_digest,ir_digest,ir_body,status,artifact_ref,artifact_digest,body) VALUES(?,?,?,?,?,?,?,?,?,?)",
-    input.engagementId, output.reportRevision, output.executionGeneration, output.sourceManifestDigest, irDigest, JSON.stringify(input.ir), output.status, null, null, JSON.stringify(output),
-  );
-  await tx.sql.run(
-    "UPDATE eb_finalizations SET phase='aggregating',selected_report_revision=?,body=json_set(body,'$.phase','aggregating','$.selectedReportRevision',?) WHERE engagement_id=? AND execution_generation=?",
-    output.reportRevision, output.reportRevision, input.engagementId, output.executionGeneration,
-  );
-  await advanceControl(tx, input.engagementId, input.expectedRevision);
-  return rememberRequest(tx, principal, "eb.report.ir.commit", input as unknown as JsonObject, output as unknown as JsonObject) as unknown as EbFinalReportRevision;
+  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_source_manifests WHERE engagement_id=? AND execution_generation=? AND manifest_digest=?", engagementId, generation, finalization?.source_manifest_digest ?? "");
+  if (!finalization || !row || !finalization.source_manifest_digest) throw new DomainError("source_snapshot_changed", "当前generation缺少封板来源");
+  return JSON.parse(row.body) as EbSourceManifest;
 }
 
-export async function commitReportArtifact(tx: EbTransaction, principal: EbPrincipal, input: EbReportArtifactCommitRequest): Promise<EbReportArtifactRecord> {
-  requireHost(principal, input.engagementId);
-  const prior = await priorRequest(tx, principal, "eb.report.artifact.commit", input as unknown as JsonObject);
-  if (prior) return prior as unknown as EbReportArtifactRecord;
-  const control = await requireControl(tx.sql, input.engagementId, principal.id);
-  if (control.revision !== input.expectedRevision) throw new DomainError("stale_version", "报告Artifact控制修订已过期");
-  const row = await requireReportRow(tx, input.engagementId, input.finalReportRevision);
-  if (row.execution_generation !== control.execution_generation || row.status !== "draft") throw new DomainError("stale_version", "报告修订不是当前代际草稿");
+function decodeFatalUtf8(value: string): Uint8Array {
   let bytes: Uint8Array;
-  try { bytes = new Uint8Array(Buffer.from(input.markdownBase64, "base64")); }
-  catch { throw new DomainError("invalid_input", "Markdown字节不是有效Base64"); }
-  const artifactDigest = byteDigest(bytes);
-  if (artifactDigest !== input.markdownDigest) throw new DomainError("artifact_integrity_failed", "Markdown字节摘要不符");
-  const output: EbReportArtifactRecord = {
-    engagementId: input.engagementId,
-    finalReportRevision: input.finalReportRevision,
-    artifactRef: `urn:eb-report-artifact:${artifactDigest}`,
-    artifactDigest,
-    mediaType: "text/markdown; charset=utf-8",
-    byteLength: bytes.length,
-    createdAt: input.createdAt,
+  try { bytes = new Uint8Array(Buffer.from(value, "base64")); } catch { throw new DomainError("invalid_input", "Markdown字节不是有效Base64"); }
+  try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new DomainError("invalid_input", "Markdown必须是完整UTF-8字节"); }
+  return bytes;
+}
+
+function requireUtc(value: string): void {
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || new Date(time).toISOString() !== value) throw new DomainError("invalid_input", "报告时间必须是规范UTC");
+}
+
+export function renderAuthorityMarkdown(input: EbFinalReportIr): string {
+  const canonical = (value: unknown): string => {
+    if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
+    if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key] ?? null)}`).join(",")}}`;
   };
-  await tx.sql.run(
-    "INSERT INTO eb_report_artifacts(artifact_digest,engagement_id,report_revision,body_base64,byte_length,created_at) VALUES(?,?,?,?,?,?)",
-    artifactDigest, input.engagementId, input.finalReportRevision, input.markdownBase64, bytes.length, input.createdAt,
+  const text = (value: string) => value.replaceAll("\\", "\\\\").replaceAll("\n", " ").replaceAll("`", "\\`");
+  const fenced = (value: unknown) => "```json\n" + canonical(value).replaceAll("```", "`\u200b``") + "\n```";
+  const findings = [...input.findings].sort((a, b) => a.findingId < b.findingId ? -1 : a.findingId > b.findingId ? 1 : 0);
+  const coverage = [...input.coverage].sort((a, b) => String(a.coverageCellRef) < String(b.coverageCellRef) ? -1 : 1);
+  const limitations = [...input.limitations].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  const remediation = [...input.remediation].sort((a, b) => String(a.findingId) < String(b.findingId) ? -1 : 1);
+  return [
+    "# 授权渗透测试正式报告", "", "## 摘要",
+    `- 资产数量：${input.summary.assets}`, `- 测试项目：${input.summary.testItems}`, `- 发现数量：${input.summary.findings}`, `- 阻断事项：${input.summary.blockers}`,
+    "", "## 范围与授权记录", fenced(input.scopeAndAuthorization), "", "## 测试方法与覆盖", fenced(input.methodology), "",
+    ...coverage.map(cell => `- ${text(String(cell.coverageCellRef ?? ""))}：${text(String(cell.status ?? ""))}；来源=${canonical(cell.sourceRefs ?? [])}`), "",
+    "## 发现与风险", ...findings.flatMap(finding => [
+      `### ${text(finding.findingId)} ${text(finding.title)}`, `- 严重性：${finding.severity}`, `- 置信度：${finding.confidence}`,
+      `- 资产：${canonical(finding.assetRefs)}`, `- 影响：${text(finding.impact)}`, `- 复现：${text(finding.reproduction)}`,
+      `- 证据：${canonical(finding.evidenceRefs)}`, `- 审核：${canonical(finding.reviewVerdictRefs)}`, `- 状态：${finding.status}`,
+    ]), "", "## 修复建议", ...remediation.map(item => `- ${text(String(item.findingId ?? ""))}：${text(String(item.priority ?? ""))}；${text(String(item.action ?? ""))}`),
+    "", "## 限制说明", ...limitations.map(value => `- ${text(value)}`), "", "## 审核与来源追踪",
+    `- 来源清单摘要：${input.sourceManifestDigest}`, `- 报告修订：${input.finalReportRevision}`, fenced(input.audit),
+  ].join("\n") + "\n";
+}
+
+async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFinalReportIr, manifest: EbSourceManifest): Promise<EbQaIssue[]> {
+  const issues: EbQaIssue[] = [];
+  const issue = (code: string, message: string, sourceRefs: string[]) => issues.push({ code, message, sourceRefs });
+  const finalization = (await tx.sql.get<{ scope_revision: string; task_manifest_revision: string }>("SELECT scope_revision,task_manifest_revision FROM eb_finalizations WHERE engagement_id=? AND execution_generation=?", engagementId, manifest.executionGeneration))!;
+  const coverage = await queryCoverage(tx, engagementId, finalization.scope_revision, finalization.task_manifest_revision);
+  const expected = coverage.bindings.map(cell => ({ coverageCellRef: cell.cellId, status: cell.status })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1);
+  const actual = ir.coverage.map(cell => ({ coverageCellRef: String(cell.coverageCellRef ?? ""), status: String(cell.status ?? "") })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1);
+  if (JSON.stringify(expected) !== JSON.stringify(actual)) issue("coverage_mismatch", "报告覆盖与产品Coverage manifest不一致", expected.map(cell => cell.coverageCellRef));
+  const assets = new Set(coverage.bindings.map(cell => cell.assetId)), items = new Set(coverage.bindings.map(cell => cell.testItemId));
+  const blockers = coverage.bindings.filter(cell => cell.status === "blocked").length;
+  if (ir.summary.assets !== assets.size || ir.summary.testItems !== items.size || ir.summary.findings !== ir.findings.length || ir.summary.blockers !== blockers) issue("summary_mismatch", "报告摘要必须由权威覆盖事实派生", ["summary"]);
+  const limitations = [...coverage.bindings.filter(cell => cell.status !== "tested" && cell.status !== "not_applicable").map(cell => `coverage:${cell.cellId}:${cell.status}`), ...manifest.entries.filter(entry => entry.inclusion === "excluded" || entry.inclusion === "unresolved").map(entry => `source:${entry.sourceId}:${entry.inclusion}`)].sort();
+  if (JSON.stringify(ir.limitations) !== JSON.stringify(limitations)) issue("limitation_mismatch", "限制说明必须由权威覆盖与来源状态派生", ["limitations"]);
+  const ids = new Set<string>(), evidenceIds = new Set<string>(), reviewIds = new Set<string>();
+  let originalReviewer: string | null = null;
+  for (const finding of ir.findings) {
+    if (ids.has(finding.findingId)) issue("finding_duplicate", "Finding标识重复", [finding.findingId]);
+    ids.add(finding.findingId);
+    if (finding.status !== "verified") issue("finding_not_verified", "正式Finding必须为verified", [finding.findingId]);
+    for (const reportRef of finding.reportRefs) {
+      const row = await tx.sql.get<{ report_revision: number; submission_kind: string; payload_hash: string; assignment_id: string; task_manifest: string; review_case_id: string | null; snapshot_hash: string | null; snapshot_body: string | null }>(
+        "SELECT r.report_revision,r.submission_kind,r.payload_hash,r.assignment_id,a.task_manifest,c.review_case_id,c.snapshot_hash,c.snapshot_body FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id LEFT JOIN eb_review_cases c ON c.report_id=r.report_id AND c.report_revision=r.report_revision WHERE r.engagement_id=? AND CONCAT(r.report_id,'@',r.report_revision)=?",
+        engagementId, reportRef,
+      );
+      const source = manifest.entries.find(entry => entry.kind === "report" && entry.sourceId === reportRef);
+      if (!row || row.submission_kind !== "final" || !source || source.contentDigest !== row.payload_hash) issue("finding_report_mismatch", "Finding未绑定权威final报告修订", [reportRef]);
+      if (row) {
+        const reviewSource = manifest.entries.find(entry => entry.kind === "review" && entry.sourceId === row.review_case_id);
+        if (!reviewSource || reviewSource.contentDigest !== row.snapshot_hash) issue("finding_review_source_mismatch", "审核来源摘要与冻结manifest不符", [row.review_case_id ?? reportRef]);
+        const cells = Array.isArray(JSON.parse(row.task_manifest).coverageCellRefs) ? JSON.parse(row.task_manifest).coverageCellRefs as string[] : [];
+        if (!finding.coverageCellRefs.every(cell => cells.includes(cell))) issue("finding_coverage_mismatch", "Finding覆盖不属于报告分派", [finding.findingId]);
+        const snapshot = row.snapshot_body ? JSON.parse(row.snapshot_body) as { evidence?: Array<{ ref: string; declaredHash: string | null; hash: string }>; reviewCaseId?: string; solverFence?: { runId: string } } : null;
+        for (const ref of finding.evidenceRefs) {
+          const evidence = snapshot?.evidence?.find(item => item.ref === ref);
+          const catalog = evidence ? await tx.sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", engagementId, ref) : undefined;
+          const body = catalog ? JSON.parse(catalog.body) as { content_status?: string; integrity_status?: string; content_hash?: string } : undefined;
+          const evidenceSource = manifest.entries.find(entry => entry.kind === "evidence" && entry.sourceId === ref);
+          if (!evidence || evidence.declaredHash === null || evidence.hash !== evidence.declaredHash || body?.content_status !== "available" || body?.integrity_status !== "verified" || body.content_hash !== evidence.hash) issue("finding_evidence_not_admitted", "Finding证据未准入", [ref]);
+          if (!evidenceSource || evidenceSource.contentDigest !== evidence?.hash) issue("finding_evidence_source_mismatch", "证据来源摘要与冻结manifest不符", [ref]);
+          evidenceIds.add(ref);
+        }
+        const reviewers = row.review_case_id ? await tx.sql.all<{ reviewer_principal: string; status: string; result_body: string }>(
+          "SELECT reviewer_principal,status,result_body FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=?", engagementId, row.review_case_id,
+        ) : [];
+        const completed = reviewers.filter(item => item.status === "completed" && item.result_body);
+        originalReviewer ??= reviewers[0]?.reviewer_principal ?? null;
+        if (reviewers.length === 0 || completed.length !== reviewers.length || completed.some(item => (JSON.parse(item.result_body!) as { items?: Array<{ verdict?: string }> }).items?.some(value => value.verdict !== "verified"))) issue("finding_review_incomplete", "Finding缺少完整verified Reviewer分片", [row.review_case_id ?? reportRef]);
+        if (row.review_case_id && row.snapshot_hash) reviewIds.add(row.review_case_id);
+      }
+    }
+    if (!finding.reviewVerdictRefs.every(ref => reviewIds.has(ref))) issue("finding_review_mismatch", "Finding审核引用不属于权威报告", [finding.findingId]);
+  }
+  if (ir.findings.length > 0 && String(ir.audit.reviewedBy ?? "") !== originalReviewer) issue("reviewer_identity_mismatch", "IR审核身份与权威Reviewer事实不符", [String(ir.audit.reviewedBy ?? "")]);
+  const manifestReports = manifest.entries.filter(entry => entry.kind === "report" && entry.inclusion === "included");
+  if (manifestReports.length > 0 && ir.findings.length === 0) issue("report_omitted", "权威final报告被报告IR遗漏", manifestReports.map(entry => entry.sourceId));
+  return issues.sort((a, b) => `${a.code}:${a.sourceRefs.join("\n")}` < `${b.code}:${b.sourceRefs.join("\n")}` ? -1 : 1);
+}
+
+async function requireIndependentQa(tx: EbTransaction, engagementId: string, ir: EbFinalReportIr, qaPrincipalId: string, approvalId: string): Promise<void> {
+  const original = String(ir.audit.reviewedBy ?? "");
+  if (!qaPrincipalId || !approvalId || approvalId === original) throw new DomainError("qa_not_independent", "QA必须使用不同于原Reviewer事实的批准ID");
+  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, approvalId);
+  const authorization = row ? JSON.parse(row.body) as { roles?: string[]; expiresAt?: string } : undefined;
+  if (!authorization?.roles?.includes("qa") || !authorization.expiresAt || Date.parse(authorization.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("qa_not_independent", "QA批准未绑定有效qa行政授权");
+}
+
+export async function commitReportWriter(tx: EbTransaction, principal: EbPrincipal, input: EbReportWriterCommitRequest): Promise<EbFinalReportRevision> {
+  requireHost(principal, input.engagementId);
+  const prior = await priorRequest(tx, principal, "eb.report.writer.commit", input as unknown as JsonObject);
+  if (prior) return prior as unknown as EbFinalReportRevision;
+  const control = await requireControl(tx.sql, input.engagementId, principal.id);
+  if (control.revision !== input.expectedRevision) throw new DomainError("stale_version", "报告Writer控制修订已过期");
+  const manifest = await requireCurrentManifest(tx, input.engagementId, control.execution_generation);
+  if (input.ir.sourceManifestDigest !== manifest.digest || input.ir.engagementId !== input.engagementId) throw new DomainError("source_snapshot_changed", "报告IR未绑定当前冻结来源");
+  const nextRevision = Number((await tx.sql.get<{ value: number }>("SELECT COALESCE(MAX(report_revision),0) AS value FROM eb_report_revisions WHERE engagement_id=?", input.engagementId))!.value) + 1;
+  if (input.ir.finalReportRevision !== nextRevision) throw new DomainError("stale_version", "报告修订必须连续递增");
+  const bytes = decodeFatalUtf8(input.markdownBase64);
+  const rendered = renderAuthorityMarkdown(input.ir);
+  const markdownDigest = byteDigest(bytes);
+  const irDigest = digest(input.ir as unknown as JsonObject);
+  if (input.markdownDigest !== markdownDigest || input.renderDigest !== irDigest || rendered !== Buffer.from(bytes).toString("utf8")) throw new DomainError("artifact_integrity_failed", "Markdown不是当前IR的确定性渲染结果");
+  requireUtc(input.createdAt);
+  const output: EbFinalReportRevision = { reportRevision: nextRevision, engagementId: input.engagementId, executionGeneration: control.execution_generation, sourceManifestDigest: manifest.digest, status: "qa_running", artifactRef: `urn:eb-report-artifact:${markdownDigest}`, artifactDigest: markdownDigest };
+  const changed = await tx.sql.run(
+    "INSERT INTO eb_report_revisions(engagement_id,report_revision,execution_generation,source_manifest_digest,ir_digest,ir_body,status,artifact_ref,artifact_digest,body) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    input.engagementId, nextRevision, output.executionGeneration, manifest.digest, irDigest, JSON.stringify(input.ir), output.status, output.artifactRef, markdownDigest, JSON.stringify(output),
   );
-  const body = JSON.stringify({ ...reportRevision(row, input.engagementId, input.finalReportRevision), status: "qa_running", artifactRef: output.artifactRef, artifactDigest });
-  await tx.sql.run(
-    "UPDATE eb_report_revisions SET status='qa_running',artifact_ref=?,artifact_digest=?,body=? WHERE engagement_id=? AND report_revision=?",
-    output.artifactRef, artifactDigest, body, input.engagementId, input.finalReportRevision,
-  );
-  await tx.sql.run("UPDATE eb_finalizations SET phase='draft_ready',body=json_set(body,'$.phase','draft_ready') WHERE engagement_id=? AND execution_generation=?", input.engagementId, control.execution_generation);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "报告修订并发冲突");
+  await tx.sql.run("INSERT INTO eb_report_artifacts(artifact_digest,engagement_id,report_revision,body_base64,byte_length,created_at) VALUES(?,?,?,?,?,?)", markdownDigest, input.engagementId, nextRevision, input.markdownBase64, bytes.length, input.createdAt);
+  await commitJobResult(tx, principal, input.execution, { version: "eb.report.writer-result/2", reportRevision: nextRevision, irDigest, renderDigest: irDigest, artifactDigest: markdownDigest });
+  await tx.sql.run("UPDATE eb_finalizations SET phase='draft_ready',selected_report_revision=?,body=json_set(body,'$.phase','draft_ready','$.selectedReportRevision',?) WHERE engagement_id=? AND execution_generation=?", nextRevision, nextRevision, input.engagementId, control.execution_generation);
   await advanceControl(tx, input.engagementId, input.expectedRevision);
-  return rememberRequest(tx, principal, "eb.report.artifact.commit", input as unknown as JsonObject, output as unknown as JsonObject) as unknown as EbReportArtifactRecord;
+  return rememberRequest(tx, principal, "eb.report.writer.commit", input as unknown as JsonObject, output as unknown as JsonObject) as unknown as EbFinalReportRevision;
 }
 
 export async function commitReportQa(tx: EbTransaction, principal: EbPrincipal, input: EbReportQaCommitRequest): Promise<EbReportQaRecord> {
@@ -622,33 +690,38 @@ export async function commitReportQa(tx: EbTransaction, principal: EbPrincipal, 
   const control = await requireControl(tx.sql, input.engagementId, principal.id);
   if (control.revision !== input.expectedRevision || control.execution_generation !== input.executionGeneration) throw new DomainError("stale_version", "报告QA控制修订或代际已过期");
   const row = await requireReportRow(tx, input.engagementId, input.finalReportRevision);
-  if (row.execution_generation !== input.executionGeneration || row.source_manifest_digest !== input.sourceManifestDigest) throw new DomainError("stale_version", "报告QA未绑定同一修订来源");
+  if (row.execution_generation !== input.executionGeneration || row.source_manifest_digest !== input.sourceManifestDigest || row.status !== "qa_running") throw new DomainError("stale_version", "QA必须绑定当前qa_running修订且失败后不能同修订重试");
+  if (await tx.sql.get("SELECT 1 FROM eb_report_qa_records WHERE engagement_id=? AND report_revision=?", input.engagementId, input.finalReportRevision)) throw new DomainError("stale_version", "报告修订已有QA结果，修复必须创建新修订");
   await requireArtifact(tx, input.engagementId, input.finalReportRevision, input.artifactRef, input.artifactDigest);
   const ir = JSON.parse(row.ir_body) as EbFinalReportIr;
-  const reviewedBy = String(ir.audit.reviewedBy ?? "");
-  if (!input.qaPrincipalId || !input.reviewerApprovalId || input.qaPrincipalId === reviewedBy || input.reviewerApprovalId === reviewedBy) throw new DomainError("qa_not_independent", "QA必须使用独立Reviewer批准身份");
-  const status = input.passed ? "ready_to_publish" : "qa_failed";
+  const issues = await authoritativeQa(tx, input.engagementId, ir, JSON.parse((await tx.sql.get<{body:string}>("SELECT body FROM eb_source_manifests WHERE engagement_id=? AND execution_generation=? AND manifest_digest=?", input.engagementId, input.executionGeneration, row.source_manifest_digest))!.body) as EbSourceManifest);
+  await requireIndependentQa(tx, input.engagementId, ir, input.qaPrincipalId, input.reviewerApprovalId);
+  const status = issues.length === 0 ? "qa_passed" : "qa_failed";
   const checkedAt = await tx.sql.now();
-  const output: EbReportQaRecord = { ...input, status, checkedAt };
+  requireUtc(checkedAt);
+  const output: EbReportQaRecord = { ...input, issues, status, checkedAt };
   await tx.sql.run(
     "INSERT INTO eb_report_qa_records(engagement_id,request_id,report_revision,execution_generation,source_manifest_digest,artifact_ref,artifact_digest,qa_principal_id,reviewer_approval_id,passed,issues,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-    input.engagementId, input.requestId, input.finalReportRevision, input.executionGeneration, input.sourceManifestDigest, input.artifactRef, input.artifactDigest, input.qaPrincipalId, input.reviewerApprovalId, input.passed ? 1 : 0, JSON.stringify(input.issues), JSON.stringify(output),
+    input.engagementId, input.requestId, input.finalReportRevision, input.executionGeneration, input.sourceManifestDigest, input.artifactRef, input.artifactDigest, input.qaPrincipalId, input.reviewerApprovalId, status === "qa_passed" ? 1 : 0, JSON.stringify(issues), JSON.stringify(output),
   );
   const body = JSON.stringify({ ...reportRevision(row, input.engagementId, input.finalReportRevision), status, artifactRef: input.artifactRef, artifactDigest: input.artifactDigest });
   await tx.sql.run("UPDATE eb_report_revisions SET status=?,body=? WHERE engagement_id=? AND report_revision=?", status, body, input.engagementId, input.finalReportRevision);
+  await commitJobResult(tx, principal, input.execution, { version: "eb.report.qa-result/2", status, issues, checkedManifestDigest: input.sourceManifestDigest });
   await tx.sql.run("UPDATE eb_finalizations SET phase=?,body=json_set(body,'$.phase',?) WHERE engagement_id=? AND execution_generation=?", status, status, input.engagementId, input.executionGeneration);
   await advanceControl(tx, input.engagementId, input.expectedRevision);
   return rememberRequest(tx, principal, "eb.report.qa.commit", input as unknown as JsonObject, output as unknown as JsonObject) as unknown as EbReportQaRecord;
 }
 
+
 export async function publishReport(tx: EbTransaction, principal: EbPrincipal, input: EbReportPublishRequest): Promise<EbPublicationRecord> {
   if (principal.role !== "operator" || principal.engagementId !== input.engagementId) throw new DomainError("authorization_error", "正式报告只允许同项目操作者发布");
   const prior = await priorRequest(tx, principal, "eb.report.publish", input as unknown as JsonObject);
   if (prior) return prior as unknown as EbPublicationRecord;
+  requireUtc(input.publishedAt);
   const control = await requireControl(tx.sql, input.engagementId);
   if (control.revision !== input.expectedRevision || control.execution_generation !== input.executionGeneration) throw new DomainError("stale_version", "发布控制修订或执行代际已过期");
   const row = await requireReportRow(tx, input.engagementId, input.finalReportRevision);
-  if (row.execution_generation !== input.executionGeneration || row.status !== "ready_to_publish" || row.artifact_ref !== input.artifactRef || row.artifact_digest !== input.artifactDigest) throw new DomainError("qa_required", "发布必须绑定已通过QA的当前Artifact");
+  if (row.execution_generation !== input.executionGeneration || row.status !== "qa_passed" || row.artifact_ref !== input.artifactRef || row.artifact_digest !== input.artifactDigest) throw new DomainError("qa_required", "发布必须绑定已通过QA的当前Artifact");
   await requireArtifact(tx, input.engagementId, input.finalReportRevision, input.artifactRef, input.artifactDigest);
   const output: EbPublicationRecord = { ...input, publishedBy: principal.id };
   await tx.sql.run(
