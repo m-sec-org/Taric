@@ -7790,6 +7790,9 @@
         },
         "policyDigest": {
           "$ref": "#/$defs/sha256"
+        },
+        "subjectPrincipal": {
+          "$ref": "#/$defs/nonEmptyString"
         }
       },
       "required": [

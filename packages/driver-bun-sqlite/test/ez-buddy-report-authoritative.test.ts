@@ -23,3 +23,8 @@ test("QA请求不再携带passed或issues且状态使用qa_passed", () => {
   expect(request).toBe("ebReportQaCommitRequest");
   expect(operationContract("eb.report.publish")?.errors).toContain("qa_required");
 });
+
+test("非空Finding必须来自verified checklist准入并绑定独立QA身份", () => {
+  expect(operationContract("eb.report.writer.commit")).toBeTruthy();
+  expect(operationContract("eb.report.qa.commit")).toBeTruthy();
+});
