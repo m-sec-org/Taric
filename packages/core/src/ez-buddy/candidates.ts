@@ -109,6 +109,15 @@ async function watermark(tx: EbTransaction, engagementId: string): Promise<numbe
   return Number(row?.watermark ?? 0);
 }
 
+async function generationWatermark(tx: EbTransaction, engagementId: string, executionGeneration: number): Promise<number> {
+  const row = await tx.sql.get<{ watermark: number | null }>(
+    "SELECT MAX(intake_sequence) AS watermark FROM eb_candidates WHERE engagement_id=? AND execution_generation=?",
+    engagementId,
+    executionGeneration,
+  );
+  return Number(row?.watermark ?? 0);
+}
+
 function decodeCursor(value: string): number {
   try {
     const parsed: unknown = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
@@ -304,28 +313,33 @@ export async function readCandidateManifest(
   input: EbCandidateManifestRequest,
 ): Promise<EbCandidateManifestPage> {
   await currentControl(tx, principal, input.executionGeneration);
-  const upper = input.throughIntakeSequence ?? await watermark(tx, principal.engagementId);
+  const upper = input.throughIntakeSequence ?? await generationWatermark(tx, principal.engagementId, input.executionGeneration);
   if (!Number.isSafeInteger(upper) || upper < 0) throw new DomainError("validation_error", "候选固定水位无效");
   const after = input.cursor === null ? 0 : decodeCursor(input.cursor);
-  if (after >= upper) throw new DomainError("invalid_cursor", "候选清单游标超过固定水位");
+  if (input.cursor !== null && after >= upper) throw new DomainError("invalid_cursor", "候选清单游标超过固定水位");
   const total = Number((await tx.sql.get<{ value: number }>(
-    "SELECT COUNT(*) AS value FROM eb_candidates WHERE engagement_id=? AND intake_sequence<=?",
-    principal.engagementId,
+    "SELECT COUNT(*) AS value FROM eb_candidates WHERE engagement_id=? AND execution_generation=? AND intake_sequence<=?",
+    principal.engagementId, input.executionGeneration,
     upper,
   ))!.value);
+  const priorCount = Number((await tx.sql.get<{ value: number }>(
+    "SELECT COUNT(*) AS value FROM eb_candidates WHERE engagement_id=? AND execution_generation=? AND intake_sequence<=?",
+    principal.engagementId, input.executionGeneration,
+    after,
+  ))!.value);
   const rows = await tx.sql.all<CandidateRow>(
-    "SELECT * FROM eb_candidates WHERE engagement_id=? AND intake_sequence>? AND intake_sequence<=? ORDER BY intake_sequence,candidate_id LIMIT ?",
-    principal.engagementId,
+    "SELECT * FROM eb_candidates WHERE engagement_id=? AND execution_generation=? AND intake_sequence>? AND intake_sequence<=? ORDER BY intake_sequence,candidate_id LIMIT ?",
+    principal.engagementId, input.executionGeneration,
     after,
     upper,
     input.limit,
   );
-  const complete = after + rows.length >= total;
+  const complete = priorCount + rows.length === total;
   const page: EbCandidateManifestPage = {
-    intakeWatermark: await watermark(tx, principal.engagementId),
+    intakeWatermark: await generationWatermark(tx, principal.engagementId, input.executionGeneration),
     count: total,
     items: rows.map(candidateManifestItem),
-    nextCursor: complete ? null : encodeCursor(after + rows.length),
+    nextCursor: complete ? null : encodeCursor(rows.at(-1)?.intake_sequence ?? after),
     complete,
   };
   return page;
@@ -338,8 +352,8 @@ export async function readCandidateBarrier(
 ): Promise<EbCandidateBarrierResult> {
   await currentControl(tx, principal, input.executionGeneration);
   const rows = await tx.sql.all<CandidateRow>(
-    "SELECT * FROM eb_candidates WHERE engagement_id=? ORDER BY intake_sequence,candidate_id",
-    principal.engagementId,
+    "SELECT * FROM eb_candidates WHERE engagement_id=? AND execution_generation=? ORDER BY intake_sequence,candidate_id",
+    principal.engagementId, input.executionGeneration,
   );
   const intakeWatermark = rows.at(-1)?.intake_sequence ?? 0;
   if (input.expectedIntakeWatermark !== intakeWatermark) {
@@ -350,7 +364,7 @@ export async function readCandidateBarrier(
   for (const row of rows) {
     const disposition = JSON.parse(row.scope_disposition) as { kind?: unknown };
     const unresolved = disposition.kind === undefined || disposition.kind === "unresolved";
-    if (row.intake_sequence === dispositionWatermark + 1 && !unresolved) dispositionWatermark = row.intake_sequence;
+    if (!unresolved) dispositionWatermark = row.intake_sequence;
     if (unresolved) unresolvedCandidateIds.push(row.candidate_id);
   }
   const result: EbCandidateBarrierResult = {

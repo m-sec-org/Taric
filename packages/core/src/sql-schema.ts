@@ -2,7 +2,7 @@ import { SCHEMA_VERSION } from "@taric/schemas";
 import type { PostgresQueryable } from "./sql-driver.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/15";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/16";
 /** 两条 PostgreSQL 布局门共享只读检查；不创建或修复关系。 */
 export async function missingPlannerAuthorizationSelectionLayout(client: PostgresQueryable, schema: string, columns: readonly { table_name: string; column_name: string; data_type?: string }[]): Promise<string[]> {
   const table = "eb_planner_authorization_selections";
@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS eb_candidates (engagement_id TEXT NOT NULL, candidate
 CREATE TABLE IF NOT EXISTS eb_boards (engagement_id TEXT NOT NULL, scope_id TEXT NOT NULL, assignment_id TEXT, execution_generation INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, processed_watermark INTEGER NOT NULL DEFAULT 0, items TEXT NOT NULL, freshness TEXT NOT NULL DEFAULT 'current' CHECK(freshness IN ('current','stale','gap')), gap_refs TEXT NOT NULL, tokenizer_digest TEXT NOT NULL, PRIMARY KEY(engagement_id,scope_id));
 CREATE TABLE IF NOT EXISTS eb_board_versions (engagement_id TEXT NOT NULL, scope_id TEXT NOT NULL, revision INTEGER NOT NULL, input_digest TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(engagement_id,scope_id,revision));
 CREATE TABLE IF NOT EXISTS eb_board_operations (engagement_id TEXT NOT NULL, scope_id TEXT NOT NULL, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(engagement_id,scope_id,request_id));
+CREATE TABLE IF NOT EXISTS eb_finalizations (engagement_id TEXT NOT NULL, execution_generation INTEGER NOT NULL, phase TEXT NOT NULL, scope_revision TEXT NOT NULL, task_manifest_revision TEXT NOT NULL, candidate_intake_watermark INTEGER NOT NULL, source_manifest_digest TEXT, selected_report_revision INTEGER, body TEXT NOT NULL, PRIMARY KEY(engagement_id,execution_generation));
+CREATE TABLE IF NOT EXISTS eb_source_snapshots (snapshot_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, execution_generation INTEGER NOT NULL, read_seq INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_source_manifests (manifest_digest TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, execution_generation INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_residual_dispositions (disposition_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, subject_id TEXT NOT NULL, subject_revision TEXT NOT NULL, operator_id TEXT NOT NULL, request_id TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(engagement_id,request_id));
 CREATE TABLE IF NOT EXISTS eb_processing_authorizations (authorization_ref TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL, approved_by TEXT NOT NULL, source_hashes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_jobs (job_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, work_item_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, input_digest TEXT NOT NULL, input_body TEXT NOT NULL, active_run_ref TEXT, next_attempt_at TEXT, result_ref TEXT, budget_body TEXT NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_processing_bindings (job_id TEXT PRIMARY KEY, work_item_id TEXT NOT NULL UNIQUE, authorization_ref TEXT NOT NULL, role TEXT NOT NULL);

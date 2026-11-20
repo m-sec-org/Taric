@@ -10,6 +10,7 @@ export * from "./ez-buddy/tool-effects.js";
 export * from "./ez-buddy/planner.js";
 export * from "./ez-buddy/candidate.js";
 export * from "./ez-buddy/board.js";
+export * from "./ez-buddy/reporting.js";
 
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
@@ -18,6 +19,7 @@ export const contractNames = [
   "plannerAuthorizationQueryRequest", "plannerAuthorizationQueryResult",
   "plannerDecisionContent", "plannerModelEvidence", "plannerCommitRequest", "plannerCommitResult", "plannerStoredCommitResult", "plannerProgressObservation", "plannerProgressRequest", "plannerProgressReceipt", "plannerQueryRequest", "plannerQueryResult",
   "plannerSnapshotPolicy", "plannerBudgetAmounts", "plannerBudgetLimits", "plannerSnapshotScope", "plannerSnapshotPlan", "plannerSnapshotAsset", "plannerSnapshotTestItem", "plannerSnapshotCoverage", "plannerSnapshotAssignment", "plannerSnapshotJob", "plannerSnapshotRun", "plannerSnapshotEffect", "plannerSnapshotAction", "plannerSnapshotProvider", "plannerSnapshotReview", "plannerSnapshotBudget", "plannerSnapshotHistory", "plannerSnapshotItem", "plannerCoverageProof", "plannerSnapshotHeader", "ebPlannerSnapshotRequest", "ebPlannerSnapshotResult", "plannerDecision", "ebPlannerTickRequest", "plannerTickHoldReason", "ebPlannerTickResult", "plannerJobInput", "ebCandidateSourceRef", "ebCandidateIntakeRequest", "ebCandidateIntakeResult", "ebCandidateState", "ebCandidateGetRequest", "ebCandidateClaimInput", "ebCandidateStageRequest", "ebCandidateResolution", "ebCandidateExpireRequest", "ebCandidateDisposeRequest", "ebCandidateManifestItem", "ebCandidateManifestRequest", "ebCandidateManifestPage", "ebCandidateBarrierRequest", "ebCandidateBarrierResult", "ebSourceRef", "ebBoardScope", "ebBoardItem", "ebBoardAdd", "ebBoardUpdate", "ebBoardMerge", "ebBoardRetire", "ebBoardProposal", "ebBoardSnapshot", "ebBoardCommitInput",
+  "ebSealIntent", "ebFinalizationState", "ebFinalizationReopenRequest", "ebFinalizationQueryRequest", "ebFinalizationQueryResult", "ebSourceEntry", "ebSourceTotals", "ebSourceWatermarks", "ebSourceSnapshot", "ebSourceManifest", "ebSourceOpenRequest", "ebSourceOpenResult", "ebSourcePageRequest", "ebSourcePage", "ebSourceFreezeRequest", "ebSourceQueryRequest", "ebResidualDisposition", "ebResidualQueryRequest", "ebResidualQueryResult",
   "ebScopePermitInput", "ebScopeAdmission", "ebScopeValidation", "ebToolEffectPermit", "ebToolEffectReceipt", "ebActionEntry", "ebActionBeginRequest", "ebActionResultRequest", "ebActionUnknownRequest", "ebActionQueryRequest", "ebActionWriteResult", "ebActionQueryResult",
   "ebEngagementArchiveQueryRequest", "ebEngagementArchiveQueryResult",
   "ebScopePolicyProjection",

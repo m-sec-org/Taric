@@ -1579,6 +1579,26 @@ export interface ContractTypeMap {
   ebBoardProposal: import("./ez-buddy/board.js").EbBoardProposal;
   ebBoardSnapshot: import("./ez-buddy/board.js").EbBoardSnapshot;
   ebBoardCommitInput: import("./ez-buddy/board.js").EbBoardCommitInput;
+  ebFinalizationPhase: EbFinalizationPhase;
+  ebSealIntent: import("./ez-buddy/reporting.js").EbSealIntent;
+  ebFinalizationState: import("./ez-buddy/reporting.js").EbFinalizationState;
+  ebFinalizationReopenRequest: import("./ez-buddy/reporting.js").EbFinalizationReopenRequest;
+  ebFinalizationQueryRequest: import("./ez-buddy/reporting.js").EbFinalizationQueryRequest;
+  ebFinalizationQueryResult: import("./ez-buddy/reporting.js").EbFinalizationQueryResult;
+  ebSourceEntry: import("./ez-buddy/reporting.js").EbSourceEntry;
+  ebSourceTotals: import("./ez-buddy/reporting.js").EbSourceTotals;
+  ebSourceWatermarks: import("./ez-buddy/reporting.js").EbSourceWatermarks;
+  ebSourceSnapshot: import("./ez-buddy/reporting.js").EbSourceSnapshot;
+  ebSourceManifest: import("./ez-buddy/reporting.js").EbSourceManifest;
+  ebSourceOpenRequest: import("./ez-buddy/reporting.js").EbSourceOpenRequest;
+  ebSourceOpenResult: import("./ez-buddy/reporting.js").EbSourceOpenResult;
+  ebSourcePageRequest: import("./ez-buddy/reporting.js").EbSourcePageRequest;
+  ebSourcePage: import("./ez-buddy/reporting.js").EbSourcePage;
+  ebSourceFreezeRequest: import("./ez-buddy/reporting.js").EbSourceFreezeRequest;
+  ebSourceQueryRequest: import("./ez-buddy/reporting.js").EbSourceQueryRequest;
+  ebResidualDisposition: import("./ez-buddy/reporting.js").EbResidualDisposition;
+  ebResidualQueryRequest: import("./ez-buddy/reporting.js").EbResidualQueryRequest;
+  ebResidualQueryResult: import("./ez-buddy/reporting.js").EbResidualQueryResult;
 
   scope: Scope;
   scopeRevision: ScopeRevision;

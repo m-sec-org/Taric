@@ -2,6 +2,7 @@ import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } fr
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
+import { freezeSource, openSource, pageSource, queryFinalization, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
 import { beginToolAction, unknownToolAction, queryToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
@@ -2024,6 +2025,15 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.board.open") return openBoard(tx, actor, request as unknown as import("@taric/schemas").EbBoardScope) as unknown as JsonObject;
                         if (operation === "eb.board.get") return readBoardSnapshot(tx, actor, request as unknown as import("@taric/schemas").EbBoardScope) as unknown as JsonObject;
                         if (operation === "eb.board.patch") return commitBoard(tx, actor, request as unknown as import("@taric/schemas").EbBoardCommitInput) as unknown as JsonObject;
+                        if (operation === "eb.finalization.seal") return sealFinalization(tx, actor, request as unknown as import("@taric/schemas").EbSealIntent);
+                        if (operation === "eb.finalization.reopen") return reopenFinalization(tx, actor, request as unknown as import("@taric/schemas").EbFinalizationReopenRequest);
+                        if (operation === "eb.finalization.query") return queryFinalization(tx, actor, request as unknown as import("@taric/schemas").EbFinalizationQueryRequest);
+                        if (operation === "eb.source.open") return openSource(tx, actor, request as unknown as import("@taric/schemas").EbSourceOpenRequest);
+                        if (operation === "eb.source.page") return pageSource(tx, actor, request as unknown as import("@taric/schemas").EbSourcePageRequest);
+                        if (operation === "eb.source.freeze") return freezeSource(tx, actor, request as unknown as import("@taric/schemas").EbSourceFreezeRequest);
+                        if (operation === "eb.source.query") return querySource(tx, actor, request as unknown as import("@taric/schemas").EbSourceQueryRequest);
+                        if (operation === "eb.residual.disposition") return recordResidualDisposition(tx, actor, request as unknown as import("@taric/schemas").EbResidualDisposition);
+                        if (operation === "eb.residual.query") return queryResidual(tx, actor, request as unknown as import("@taric/schemas").EbResidualQueryRequest);
                         if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);
                         if (operation === "eb.assignment.create") return createAssignment(tx, actor, request as unknown as EbAssignmentCreateRequest);
                         if (operation === "eb.job.enqueue") return enqueueJob(tx, actor, request as unknown as EbJobEnqueueRequest);

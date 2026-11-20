@@ -19271,6 +19271,873 @@
         "physicalStop"
       ],
       "additionalProperties": false
+    },
+    "ebSealIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "taskManifestRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "candidateIntakeWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "dispositionWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "residualManifestDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "plannerDecisionRef": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "requestId",
+        "expectedRevision",
+        "engagementId",
+        "executionGeneration",
+        "scopeRevision",
+        "taskManifestRevision",
+        "candidateIntakeWatermark",
+        "dispositionWatermark",
+        "residualManifestDigest",
+        "plannerDecisionRef"
+      ]
+    },
+    "ebFinalizationState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "open",
+            "sealing_requested",
+            "execution_sealed",
+            "source_set_frozen",
+            "aggregating",
+            "draft_ready",
+            "qa_running",
+            "ready_to_publish",
+            "published",
+            "reopened",
+            "blocked",
+            "manual_review"
+          ]
+        },
+        "launchGate": {
+          "type": "string",
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "sourceManifestDigest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "engagementId",
+        "revision",
+        "phase",
+        "launchGate",
+        "sourceManifestDigest",
+        "executionGeneration"
+      ]
+    },
+    "ebFinalizationReopenRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "requestId",
+        "expectedRevision",
+        "engagementId",
+        "reason",
+        "scopeRevision"
+      ]
+    },
+    "ebFinalizationQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebFinalizationQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "open",
+            "sealing_requested",
+            "execution_sealed",
+            "source_set_frozen",
+            "aggregating",
+            "draft_ready",
+            "qa_running",
+            "ready_to_publish",
+            "published",
+            "reopened",
+            "blocked",
+            "manual_review"
+          ]
+        },
+        "launchGate": {
+          "type": "string",
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "sourceManifestDigest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "historicalSourceManifestDigest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "engagementId",
+        "revision",
+        "phase",
+        "launchGate",
+        "sourceManifestDigest",
+        "executionGeneration",
+        "historicalSourceManifestDigest"
+      ]
+    },
+    "ebSourceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "assignment",
+            "run",
+            "report",
+            "review",
+            "decision",
+            "evidence",
+            "admission",
+            "claim",
+            "candidate",
+            "history"
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "contentDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "coverageKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "inclusion": {
+          "type": "string",
+          "enum": [
+            "included",
+            "superseded",
+            "excluded",
+            "unresolved"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      },
+      "required": [
+        "sourceId",
+        "kind",
+        "revision",
+        "contentDigest",
+        "coverageKey",
+        "inclusion",
+        "reason",
+        "evidenceRefs"
+      ]
+    },
+    "ebSourceTotals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "included": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "superseded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "excluded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unresolved": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "total",
+        "included",
+        "superseded",
+        "excluded",
+        "unresolved"
+      ]
+    },
+    "ebSourceWatermarks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "authorityReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactCatalogWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactIndexWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "historyDurableWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "historySidecarStatus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "historyIndexStatus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "authorityReadSeq",
+        "executionReadSeq",
+        "artifactCatalogWatermark",
+        "artifactIndexWatermark",
+        "historyDurableWatermark",
+        "historySidecarStatus",
+        "historyIndexStatus"
+      ]
+    },
+    "ebSourceSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "taskManifestRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sourceReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "watermarks": {
+          "$ref": "#/$defs/ebSourceWatermarks"
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/ebSourceEntry"
+          }
+        },
+        "totals": {
+          "$ref": "#/$defs/ebSourceTotals"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "engagementId",
+        "executionGeneration",
+        "scopeRevision",
+        "taskManifestRevision",
+        "sourceReadSeq",
+        "watermarks",
+        "entries",
+        "totals"
+      ]
+    },
+    "ebSourceManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "taskManifestRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sourceReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "watermarks": {
+          "$ref": "#/$defs/ebSourceWatermarks"
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/ebSourceEntry"
+          }
+        },
+        "totals": {
+          "$ref": "#/$defs/ebSourceTotals"
+        },
+        "digest": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "engagementId",
+        "executionGeneration",
+        "scopeRevision",
+        "taskManifestRevision",
+        "sourceReadSeq",
+        "watermarks",
+        "entries",
+        "totals",
+        "digest"
+      ]
+    },
+    "ebSourceOpenRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "engagementId",
+        "executionGeneration"
+      ]
+    },
+    "ebSourceOpenResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "sourceReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "snapshotId",
+        "sourceReadSeq",
+        "total"
+      ]
+    },
+    "ebSourcePageRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "engagementId",
+        "snapshotId",
+        "cursor",
+        "limit"
+      ]
+    },
+    "ebSourcePage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "authorityReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactCatalogWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactIndexWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "historyDurableWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "historySidecarStatus": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "historyIndexStatus": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "sourceReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ebSourceEntry"
+          }
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "authorityReadSeq",
+        "executionReadSeq",
+        "artifactCatalogWatermark",
+        "artifactIndexWatermark",
+        "historyDurableWatermark",
+        "historySidecarStatus",
+        "historyIndexStatus",
+        "snapshotId",
+        "sourceReadSeq",
+        "entries",
+        "nextCursor",
+        "complete",
+        "incomplete"
+      ]
+    },
+    "ebSourceFreezeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "engagementId",
+        "snapshotId"
+      ]
+    },
+    "ebSourceQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "engagementId",
+        "executionGeneration"
+      ]
+    },
+    "ebResidualDisposition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "subjectRevision": {
+          "$ref": "#/$defs/sha256"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "action",
+            "terminal"
+          ]
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "approvedPolicyDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "expiresAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "expectedRevision",
+        "engagementId",
+        "subjectId",
+        "subjectRevision",
+        "kind",
+        "evidenceRefs",
+        "reason",
+        "limitations",
+        "approvedPolicyDigest",
+        "expiresAt"
+      ]
+    },
+    "ebResidualQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "engagementId",
+        "subjectId"
+      ]
+    },
+    "ebResidualQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "subjectRevision": {
+          "$ref": "#/$defs/sha256"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "action",
+            "terminal"
+          ]
+        },
+        "originalStatus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "dispositionStatus": {
+          "type": "string",
+          "enum": [
+            "accepted_with_limitations",
+            "not_disposed"
+          ]
+        },
+        "disposition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ebResidualDisposition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "subjectId",
+        "subjectRevision",
+        "kind",
+        "originalStatus",
+        "dispositionStatus",
+        "disposition"
+      ]
     }
   }
 }
