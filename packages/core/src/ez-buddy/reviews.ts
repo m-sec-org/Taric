@@ -35,10 +35,11 @@ export function reviewItemMetrics(source: SourceBody, materials: Map<string, str
   }
   return source.criteria.map(criterion => {
     const checklist = source.checklistResults.find(item => item.itemId === criterion.itemId);
-    const text = redactText(JSON.stringify({
-      version: "host-review-item/1", criterion, report,
-      evidence: source.evidence.filter(item => checklist?.evidenceRefs.includes(item.ref)).map(item => ({ ref: item.ref, text: evidence.get(item.ref) ?? "" })),
-    }));
+    // 先脱敏各原文再序列化，避免 JSON 转义边界让敏感值跨越键名或漏脱敏。
+    const text = JSON.stringify({
+      version: "host-review-item/1", criterion: { ...criterion, text: redactText(criterion.text) }, report: redactText(report),
+      evidence: source.evidence.filter(item => checklist?.evidenceRefs.includes(item.ref)).map(item => ({ ref: item.ref, text: redactText(evidence.get(item.ref) ?? "") })),
+    });
     const redactedBytes = Buffer.byteLength(text, "utf8");
     return { itemId: criterion.itemId, redactedBytes, tokenCount: Math.max(1, Math.ceil(redactedBytes / 4)), contentHash: digest(text) };
   });

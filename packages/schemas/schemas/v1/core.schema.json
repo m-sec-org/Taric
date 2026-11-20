@@ -19201,6 +19201,30 @@
           ]
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "running"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "treeExited": {
+                "const": false
+              },
+              "channelsClosed": {
+                "const": false
+              },
+              "ownedJobsReconciled": {
+                "const": false
+              }
+            }
+          }
+        }
+      ],
       "required": [
         "assignmentId",
         "decisionId",

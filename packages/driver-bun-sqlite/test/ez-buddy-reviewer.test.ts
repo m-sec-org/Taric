@@ -185,6 +185,14 @@ test("Manager决策映射校验修订运行栅栏和物理停止绑定", async (
       },
     };
     await expect(f.dispatch("eb.assignment.decision.apply", f.host, request)).rejects.toMatchObject({ code: "physical_stop_unknown" });
+    await expect(f.dispatch("eb.assignment.decision.apply", f.host, {
+      ...request, requestId: uuidv7(),
+      physicalStop: { ...request.physicalStop, outcome: "running" as const, treeExited: true, channelsClosed: true, ownedJobsReconciled: true, unresolvedActionIds: [], inventoryDigest: sha({ inventory: "伪造运行中完整停止" }) },
+    })).rejects.toMatchObject({ code: "validation_error" });
+    await expect(f.dispatch("eb.assignment.decision.apply", f.host, {
+      ...request, requestId: uuidv7(),
+      physicalStop: { ...request.physicalStop, outcome: "running" as const, treeExited: false, channelsClosed: false, ownedJobsReconciled: false, unresolvedActionIds: [r.snapshot.solverFence.runId], inventoryDigest: null },
+    })).rejects.toMatchObject({ code: "physical_stop_unknown" });
     const { currentEbManager, physicalProof, signEbPhysical } = await import("../../core/test/helpers/ez-buddy.mjs");
     const manager = await currentEbManager(f);
     const target = { ...manager, effectId: String(r.accepted.stopEffectId), runId: r.snapshot.solverFence.runId, fence: r.snapshot.solverFence, kind: "stop" as const };
