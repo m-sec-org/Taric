@@ -1897,15 +1897,17 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                             } else if (operation === "eb.review.freeze" || operation === "eb.review.query") {
                                 throw new ContractValidationError("authorization_error", "执行会话不能取得审核控制或查询权限");
                             } else if (operation === "eb.assignment.query") {
-                                const job = await tx.sql.get<{ active_run_ref: string }>("SELECT j.active_run_ref FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.assignment_id=? AND a.engagement_id=?", request.assignmentId, actor.engagementId);
+                                const job = await tx.sql.get<{ active_run_ref: string | null; status: string }>("SELECT j.active_run_ref,j.status FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.assignment_id=? AND a.engagement_id=?", request.assignmentId, actor.engagementId);
                                 const run = await tx.sql.get<{ generation: number; body: string }>("SELECT generation,body FROM work_runs WHERE run_id=? AND engagement_id=?", binding.work_run_id, actor.engagementId);
-                                if (job?.active_run_ref !== binding.work_run_id || !run || run.generation !== binding.generation || JSON.parse(run.body).attempt_ref !== binding.attempt_id) throw new ContractValidationError("authorization_error", "分派不属于当前可信会话");
+                                const completedReport = job?.active_run_ref === null && job.status === "completed" ? await tx.sql.get("SELECT 1 FROM eb_reports WHERE engagement_id=? AND assignment_id=? AND run_id=? AND attempt_id=?", actor.engagementId, request.assignmentId, binding.work_run_id, binding.attempt_id) : undefined;
+                                if (!job || !run || run.generation !== binding.generation || JSON.parse(run.body).attempt_ref !== binding.attempt_id || job.active_run_ref !== binding.work_run_id && !completedReport) throw new ContractValidationError("authorization_error", "分派不属于当前可信会话");
                             } else if (operation === "eb.job.commit" || operation === "eb.processing.read") {
                                 const execution = request.execution as EbJobExecution;
                                 if (execution.fence.runId !== binding.work_run_id || execution.fence.attemptId !== binding.attempt_id || execution.fence.generation !== binding.generation || execution.fence.owner !== binding.owner_host) throw new ContractValidationError("authorization_error", "请求执行不属于当前可信会话");
                             } else if (operation === "eb.job.query") {
-                                const job = await tx.sql.get<{ active_run_ref: string }>("SELECT active_run_ref FROM eb_jobs WHERE job_id=? AND engagement_id=?", request.jobId, actor.engagementId);
-                                if (job?.active_run_ref !== binding.work_run_id) throw new ContractValidationError("authorization_error", "查询任务不属于当前可信会话");
+                                const job = await tx.sql.get<{ active_run_ref: string | null; status: string }>("SELECT active_run_ref,status FROM eb_jobs WHERE job_id=? AND engagement_id=?", request.jobId, actor.engagementId);
+                                const completedResult = job?.active_run_ref === null && job.status === "completed" ? await tx.sql.get("SELECT 1 FROM eb_job_results WHERE job_id=? AND json_extract(execution_body,'$.fence.runId')=? AND json_extract(execution_body,'$.fence.attemptId')=?", request.jobId, binding.work_run_id, binding.attempt_id) : undefined;
+                                if (!job || job.active_run_ref !== binding.work_run_id && !completedResult) throw new ContractValidationError("authorization_error", "查询任务不属于当前可信会话");
                             } else throw new ContractValidationError("authorization_error", "执行会话不能取得新的控制或执行权限");
                         }
                     }

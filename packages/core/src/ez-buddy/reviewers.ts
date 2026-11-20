@@ -272,12 +272,14 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   if (!aggregate?.complete) throw new DomainError("conflict", "Assignment 决策缺少完整确定性 Reviewer 分片结果");
   const reviewerItems = aggregate.items;
   if (decision.kind === "continue" && reviewerItems.some(item => item.verdict !== "verified")) throw new DomainError("conflict", "未全部通过的审核结果不能继续");
-  const assignment = await tx.sql.get<{ revision: number; phase: string; job_id: string }>("SELECT a.revision,a.phase,a.job_id FROM eb_assignments a WHERE a.assignment_id=? AND a.engagement_id=?", decision.assignmentId, principal.engagementId);
+  const assignment = await tx.sql.get<{ revision: number; phase: string; job_id: string; status: string }>("SELECT a.revision,a.phase,a.job_id,j.status FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.assignment_id=? AND a.engagement_id=?", decision.assignmentId, principal.engagementId);
   if (!assignment) throw new DomainError("authorization_error", "Assignment 不属于当前项目");
-  const active = await tx.sql.get<{ active_run_ref: string }>("SELECT active_run_ref FROM eb_jobs WHERE job_id=? AND engagement_id=?", assignment.job_id, principal.engagementId);
+  const active = await tx.sql.get<{ active_run_ref: string | null }>("SELECT active_run_ref FROM eb_jobs WHERE job_id=? AND engagement_id=?", assignment.job_id, principal.engagementId);
   const stop = request.physicalStop;
   const sourceFence = snapshot.solverFence;
-  if (stop.assignmentId !== decision.assignmentId || stop.decisionId !== decision.decisionId || stop.runId !== active?.active_run_ref || stop.runId !== sourceFence.runId || stop.attemptId !== sourceFence.attemptId || stop.generation !== sourceFence.generation || stop.managerEpoch !== sourceFence.managerEpoch) throw new DomainError("authorization_error", "物理停止证明未绑定当前决策和旧 Run");
+  const activeRunRef = active?.active_run_ref ?? null;
+  if (stop.assignmentId !== decision.assignmentId || stop.decisionId !== decision.decisionId || activeRunRef !== null && stop.runId !== activeRunRef || stop.runId !== sourceFence.runId || stop.attemptId !== sourceFence.attemptId || stop.generation !== sourceFence.generation || stop.managerEpoch !== sourceFence.managerEpoch) throw new DomainError("authorization_error", "物理停止证明未绑定当前决策和旧 Run");
+  if (activeRunRef === null && assignment.status !== "completed") throw new DomainError("conflict", "已完成报告才能清空活动执行指针");
   await requireCurrentPhysicalStop(tx, principal, decision.assignmentId, sourceFence, stop);
   const phase = decision.kind === "continue" ? "continuing" : decision.kind === "stop" ? reviewerItems.some(item => item.verdict === "blocked") ? "verified_blocked" : "verified_complete" : "manual_review";
   if ((decision.kind === "continue" || decision.kind === "stop") && (!["exited", "never_started", "absent"].includes(stop.outcome) || !stop.treeExited || !stop.channelsClosed || !stop.ownedJobsReconciled || stop.unresolvedActionIds.length > 0)) throw new DomainError("physical_stop_unknown", "旧 Run 物理停止状态未知或仍在运行");

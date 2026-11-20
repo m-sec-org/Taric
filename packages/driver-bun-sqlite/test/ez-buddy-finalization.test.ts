@@ -3,8 +3,9 @@ import { operationContract } from "@taric/schemas";
 import { validateContract } from "@taric/core";
 import { createHash } from "node:crypto";
 import { digest, uuidv7 } from "../../core/dist/index.js";
-import { ackEbEffect, claimEbStop, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
-import { prepareDecision } from "./helpers/planner-decision.js";
+import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
+import { PLANNER_SYSTEM, prepareDecision, prepareDecisionFor } from "./helpers/planner-decision.js";
+import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
 
 const REPORTING_OPERATIONS = [
   "eb.finalization.seal",
@@ -17,6 +18,55 @@ const REPORTING_OPERATIONS = [
   "eb.residual.disposition",
   "eb.residual.query",
 ] as const;
+const reviewPolicyDigest = digest({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
+
+async function prepareSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0]) {
+  const p = await preparePlannerWorkbench(f, 1, 1, { promptDigest: digest(PLANNER_SYSTEM) });
+  const assignment = await createPlannerAssignment(f, p);
+  const local = { ...f, engagementId: p.engagementId, host: p.host };
+  const report = await prepareEbReport(local, { assignment });
+  const evidence = await uploadEbArtifact(local, report.sessionId, "成功收敛后的可审核证据", report.host, { chunkBytes: 4 });
+  let previousHash: string | null = null;
+  for (let sequence = 1; sequence <= 4; sequence += 1) {
+    const appended = await local.dispatch("eb.history.append", local.host, { engagementId: p.engagementId, requestId: uuidv7(), sessionId: report.sessionId, branchId: "main", sequence, previousHash, event: { 内容: `审核历史${sequence}` } });
+    previousHash = appended.hash;
+  }
+  const criteria = ["只访问回环目标"];
+  const content = {
+    ...report.content,
+    checklistResults: criteria.map((_, index) => ({ itemId: `criterion:${index + 1}`, conclusion: "已验证", evidenceRefs: [evidence.content_ref] })),
+    evidenceRefs: [{ ref: evidence.content_ref, hash: evidence.content_hash }],
+  };
+  const { reportBytesBase64: _reportBytes, ...reportFields } = content;
+  const reportRequest = { ...reportFields, reportArtifactRef: report.artifact.content_ref, payloadHash: digest(content) };
+  const accepted = await local.dispatch("eb.report.accept", report.host, reportRequest);
+  const query = { engagementId: p.engagementId, reviewCaseId: String(accepted.reviewCaseId) };
+  const frozen = await local.dispatch("eb.review.freeze", local.host, { ...query, requestId: uuidv7(), expectedSnapshotRevision: 0, sourceWatermark: content.historyWatermark });
+  const snapshot = (await local.dispatch("eb.review.query", local.host, query)).currentSnapshot!;
+  const authorization = await local.dispatch("eb.processing.authorize", f.operator, {
+    engagementId: p.engagementId, requestId: uuidv7(), roles: ["reviewer"], sourceRefs: [evidence.content_ref],
+    expiresAt: new Date(Date.now() + 600_000).toISOString(), budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" }, policyDigest: reviewPolicyDigest,
+  });
+  const input = {
+    version: "eb.reviewer.execution/1", executionId: `reviewer:${uuidv7()}`, reviewCaseId: query.reviewCaseId,
+    shardId: `${assignment.assignmentId}:r1:shard-1`, assignmentId: assignment.assignmentId, reviewerPrincipal: "独立审核员",
+    snapshotRevision: frozen.snapshotRevision, snapshotHash: frozen.snapshotHash, reportRevision: accepted.reportRevision,
+    sourceWatermark: content.historyWatermark.throughSequence, attemptId: report.execution.fence.attemptId,
+    manifestHash: snapshot.taskManifestHash, policyDigest: reviewPolicyDigest, itemIds: ["criterion:1"],
+    leaseExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+  };
+  const { requestDigest: _digest, ...intentBody } = input;
+  input.requestDigest = digest(intentBody);
+  const job = await local.dispatch("eb.job.enqueue", local.host, { engagementId: p.engagementId, requestId: `job:${input.executionId}`, kind: "review", input, inputDigest: digest(input), processingAuthorizationRef: authorization.processingAuthorizationRef, budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" } });
+  const execution = await local.dispatch("eb.job.claim", local.host, { engagementId: p.engagementId, jobId: job.jobId });
+  const result = {
+    version: 1, shardId: input.shardId, assignmentId: snapshot.assignmentId, reviewerPrincipal: input.reviewerPrincipal,
+    reportRevision: snapshot.reportRevision, sourceWatermark: snapshot.historyWatermark.throughSequence,
+    attemptId: snapshot.solverFence.attemptId, snapshotHash: snapshot.snapshotHash, manifestHash: snapshot.taskManifestHash,
+    policyDigest: reviewPolicyDigest, items: [{ itemId: "criterion:1", verdict: "verified" as const }],
+  };
+  return { p, local, report, accepted, query, frozen, snapshot, input, execution, result };
+}
 
 test("最终化、来源与残余操作注册为当前严格合同", () => {
   for (const operation of REPORTING_OPERATIONS) {
@@ -193,11 +243,51 @@ test("封板要求全部Job完成且没有活动执行或待重试", async () =>
     };
     await f.driver.run("UPDATE eb_jobs SET status='failed' WHERE job_id=?", request.execution.jobId);
     await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
+    await f.driver.run("UPDATE eb_jobs SET status='cancelled' WHERE job_id=?", request.execution.jobId);
+    await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
     await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", request.execution.jobId);
     await f.driver.run("UPDATE eb_jobs SET active_run_ref=? WHERE job_id=?", request.execution.fence.runId, request.execution.jobId);
     await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
     await f.driver.run("UPDATE eb_jobs SET active_run_ref=NULL WHERE job_id=?", request.execution.jobId);
     await f.driver.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?)", p.engagementId, request.execution.jobId, new Date().toISOString(), new Date(Date.now() + 60000).toISOString());
     await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
+  });
+}, 60_000);
+
+test("成功Solver final与Reviewer Job自然清空执行指针后可以封板", async () => {
+  await withEbAuthority(async f => {
+    const ready = await prepareSuccessfulReview(f);
+    const { p, local, report, accepted, query, frozen, snapshot, input, execution, result } = ready;
+    await local.dispatch("eb.review.execution.begin", local.host, { engagementId: p.engagementId, requestId: uuidv7(), executionId: input.executionId, execution });
+    await local.dispatch("eb.review.execution.result", local.host, { engagementId: p.engagementId, requestId: uuidv7(), executionId: input.executionId, expectedRevision: 0, result });
+    const reviewerStop = await claimEbStop(local, { execution });
+    await ackEbEffect(local, reviewerStop.target, reviewerStop.claim);
+
+    const manager = await currentEbManager(local);
+    const solverTarget = { ...manager, effectId: String(accepted.stopEffectId), runId: report.execution.fence.runId, kind: "stop" as const, fence: report.execution.fence };
+    const solverClaim = await local.dispatch("eb.effect.claim", local.host, { ...solverTarget, requestId: uuidv7() });
+    const proof = await physicalProof(local);
+    await local.dispatch("eb.effect.ack", local.host, signEbPhysical("eb.effect.ack", { ...solverTarget, requestId: uuidv7(), claimRef: solverClaim.claimRef, physicalIdentity: { state: "unbound" }, status: "applied" as const, proof }));
+    const assignment = await local.dispatch("eb.assignment.query", local.host, { engagementId: p.engagementId, assignmentId: snapshot.assignmentId });
+    const decision = { version: 1, decisionId: uuidv7(), revision: 1, kind: "stop" as const, assignmentId: snapshot.assignmentId, reviewCaseId: query.reviewCaseId, snapshotHash: frozen.snapshotHash, reason: "审核通过并停止旧执行" };
+    await local.dispatch("eb.assignment.decision.apply", local.host, {
+      engagementId: p.engagementId, requestId: uuidv7(), expectedAssignmentRevision: assignment.revision, decision,
+      physicalStop: { assignmentId: snapshot.assignmentId, decisionId: decision.decisionId, runId: snapshot.solverFence.runId, attemptId: snapshot.solverFence.attemptId, generation: snapshot.solverFence.generation, managerEpoch: snapshot.solverFence.managerEpoch, ...proof.observation },
+    });
+
+    const planner = await prepareDecisionFor(f, p, "seal_ready");
+    const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
+    const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
+    await ackEbEffect(local, plannerStop.target, plannerStop.claim);
+    const control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const sealed = await local.dispatch("eb.finalization.seal", p.host, {
+      requestId: "封板请求:成功任务收敛", expectedRevision: control.revision, engagementId: p.engagementId,
+      executionGeneration: control.executionGeneration, scopeRevision: planner.request.decision.scopeRevision,
+      taskManifestRevision: planner.request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0,
+      residualManifestDigest: digest([]), plannerDecisionRef: plannerReceipt.decisionId,
+    });
+    expect(sealed).toMatchObject({ phase: "source_set_frozen", launchGate: "closed" });
+    expect(await f.driver.get("SELECT active_run_ref FROM eb_jobs WHERE job_id=?", report.execution.jobId)).toEqual({ active_run_ref: null });
+    expect(await f.driver.get("SELECT active_run_ref FROM eb_jobs WHERE job_id=?", execution.jobId)).toEqual({ active_run_ref: null });
   });
 }, 60_000);

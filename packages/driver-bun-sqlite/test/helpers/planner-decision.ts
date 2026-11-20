@@ -4,8 +4,10 @@ import { preparePlannerWorkbench, collectPlannerPages } from "./planner.js";
 import { canonicalJson } from "../../../core/dist/ez-buddy/digest.js";
 import { join } from "node:path";
 
+export const PLANNER_SYSTEM = "你是只读规划器，只返回一次受限 JSON 决定。";
+
 export async function prepareQueuedDecision(f, options = {}) {
-  const system = "你是只读规划器，只返回一次受限 JSON 决定。";
+  const system = PLANNER_SYSTEM;
   const p = await preparePlannerWorkbench(f, options.count ?? 1, options.concurrencyLimit ?? 1, { promptDigest: digest(system), assetCount: options.assetCount });
   p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
   await options.beforeTick?.(f, p);
@@ -15,8 +17,15 @@ export async function prepareQueuedDecision(f, options = {}) {
   return { p, queued, system };
 }
 
-export async function prepareDecision(f, kind = "dispatch", options = {}) {
-  const { p, queued, system } = await prepareQueuedDecision(f, options);
+export async function prepareDecisionFor(f, p, kind = "dispatch", options = {}, existing) {
+  const system = PLANNER_SYSTEM;
+  p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+  let queued = existing;
+  if (!queued) {
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const current = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    queued = await f.dispatch("eb.planner.tick", p.host, { version: "eb.planner.tick/1", engagementId: p.engagementId, requestId: uuidv7(), managerEpoch: current.managerEpoch, recoveryIncarnation: current.recoveryIncarnation, executionGeneration: current.executionGeneration, processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest });
+  }
   const first = await f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "read", snapshotId: queued.snapshotId, snapshotDigest: queued.snapshotDigest, limit: 2 });
   const frozen = await collectPlannerPages(f, p, first);
   const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: queued.jobId });
@@ -41,4 +50,9 @@ export async function prepareDecision(f, kind = "dispatch", options = {}) {
   const requestId = `planner:commit:${execution.jobId}`;
   const request = { version: "eb.planner.commit/1", engagementId: p.engagementId, requestId, execution, decision: { version: 1, requestId, engagementId: p.engagementId, expectedRevision: execution.input.controlRevision, snapshotDigest: execution.input.snapshotDigest, scopeRevision: execution.input.scopeRevision, planRevision: execution.input.planRevision, ...content, policyDigest: execution.input.policyDigest }, modelEvidence: { providerAttemptId, sessionId, inputContextRevision: 1, outputContextRevision: 2, assistantSequence: 2 } };
   return { p, request, assistant, begin, messages, artifact, usage };
+}
+
+export async function prepareDecision(f, kind = "dispatch", options = {}) {
+  const { p, queued } = await prepareQueuedDecision(f, options);
+  return await prepareDecisionFor(f, p, kind, options, queued);
 }

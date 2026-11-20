@@ -21,7 +21,7 @@ for (const submissionKind of ["final", "incremental"]) {
       expect(accepted).toMatchObject({ status: "REPORT_ACCEPTED", reportRevision: 1, phase: submissionKind === "final" ? "awaiting_evidence" : "executing" });
       expect(accepted.reviewCaseId === null).toBe(submissionKind === "incremental");
       expect(accepted.stopEffectId === null).toBe(submissionKind === "incremental");
-      expect(await a.queryAssignment()).toMatchObject({ phase: accepted.phase, revision: a.revision + 1, activeRunRef: a.execution.fence.runId, reportCount: 1, reviewCaseCount: submissionKind === "final" ? 1 : 0, stopEffectCount: submissionKind === "final" ? 1 : 0 });
+      expect(await a.queryAssignment()).toMatchObject({ phase: accepted.phase, revision: a.revision + 1, activeRunRef: submissionKind === "final" ? null : a.execution.fence.runId, reportCount: 1, reviewCaseCount: submissionKind === "final" ? 1 : 0, stopEffectCount: submissionKind === "final" ? 1 : 0 });
       expect((await f.store.getWorkRun(a.execution.fence.runId)).status).toBe(submissionKind === "final" ? "completed" : "claimed");
     });
   });

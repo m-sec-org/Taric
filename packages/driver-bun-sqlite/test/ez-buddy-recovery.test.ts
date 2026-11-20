@@ -200,6 +200,7 @@ test("未受理原报告在激活推进后专用恢复原子接受且旧普通�
     const result = await f.dispatch("eb.recovery.commit", f.host, commit);
     expect(result.disposition).toBe("report_accepted");
     expect(result.reportReceipt.status).toBe("REPORT_ACCEPTED");
+    expect(await f.driver.get("SELECT status,active_run_ref FROM eb_jobs WHERE job_id=?", a.execution.jobId)).toEqual({ status: "completed", active_run_ref: null });
     expect(await f.driver.all("SELECT * FROM attempts WHERE run_id=?", a.execution.fence.runId)).toHaveLength(1);
     await expect(f.dispatch("eb.report.accept", a.host, { ...a.acceptRequest, fence: { ...a.execution.fence, managerEpoch: 2 } })).rejects.toMatchObject({ code: "stale_version" });
     await expect(uploadEbArtifact(f,a.sessionId,"旧身份输出",a.host)).rejects.toBeDefined();
