@@ -163,14 +163,22 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200 }, config);
   const header = snapshot.header as unknown as PlannerSnapshotHeader;
   const matched = await tx.sql.get<Semantic>("SELECT * FROM eb_planner_semantics WHERE engagement_id=? AND semantic_digest=?", principal.engagementId, header.semanticDigest);
-  if (matched) return existing(matched);
+  if (matched) {
+    const matchedJob = await tx.sql.get<JobRow>("SELECT * FROM eb_jobs WHERE job_id=? AND engagement_id=?", matched.job_id, principal.engagementId);
+    if (matchedJob?.status === "failed") {
+      const used = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id=?", principal.engagementId, matchedJob.job_id);
+      if (used) return hold("retry_exhausted");
+      const open = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND root_job_id=? AND successor_job_id IS NULL", principal.engagementId, matchedJob.job_id);
+      if (!open || now < open.next_attempt_at) return hold("not_due");
+    } else return existing(matched);
+  }
   // 未完成 Solver Job 与其存活 Run 按 Job 去重；审核完成的已停 Worker 不占新执行槽。
   const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
   if (occupied >= plan.concurrencyLimit) return hold("capacity_full");
   const input = { version: "eb.planner.job-input/1", snapshotId: header.snapshotId, snapshotDigest: header.snapshotDigest, semanticDigest: header.semanticDigest, scopeRevision: header.scopeRevision, planRevision: header.planRevision, controlRevision: header.controlRevision, productRevision: header.productRevision, managerEpoch: header.managerEpoch, executionGeneration: header.executionGeneration, processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, promptDigest: context.authorization.plannerSnapshotPolicy!.promptDigest, modelRef: context.authorization.plannerSnapshotPolicy!.modelRef, solverProcessingAuthorizationRef: context.authorization.plannerSnapshotPolicy!.solverProcessingAuthorizationRef, deadlineAt: new Date(Math.min(...[plan.budgets.deadlineAt, scope.validUntil!, authorization.expiresAt, context.solver.expiresAt].map(Date.parse))).toISOString() };
   validateContract("plannerJobInput", input);
   const job = await enqueueJob(tx, principal, { engagementId: principal.engagementId, requestId: uuidv7(), kind: "planner", input, inputDigest: inputDigest(input), processingAuthorizationRef: request.processingAuthorizationRef, budget });
-  await tx.sql.run("INSERT INTO eb_planner_semantics(engagement_id,semantic_digest,snapshot_id,snapshot_digest,job_id) VALUES(?,?,?,?,?)", principal.engagementId, header.semanticDigest, header.snapshotId, header.snapshotDigest, job.jobId);
+  await tx.sql.run("INSERT INTO eb_planner_semantics(engagement_id,semantic_digest,snapshot_id,snapshot_digest,job_id) VALUES(?,?,?,?,?) ON CONFLICT(engagement_id,semantic_digest) DO UPDATE SET snapshot_id=excluded.snapshot_id,snapshot_digest=excluded.snapshot_digest,job_id=excluded.job_id", principal.engagementId, header.semanticDigest, header.snapshotId, header.snapshotDigest, job.jobId);
   await tx.sql.run("UPDATE eb_planner_retries SET successor_job_id=? WHERE engagement_id=? AND successor_job_id IS NULL AND next_attempt_at<=?", job.jobId, principal.engagementId, now);
   await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=? WHERE engagement_id=? AND revision=?", job.jobId, principal.engagementId, state.revision);
   return finish({ outcome: "queued", semanticDigest: header.semanticDigest, snapshotId: header.snapshotId, snapshotDigest: header.snapshotDigest, jobId: job.jobId!, workItemId: job.workItemId! });
