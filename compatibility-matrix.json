@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:c9f242dd34b32d8fb544b7b70cd08e686b2ba11a684b2531ab410bb92fae383c",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/14",
+      "implementation_digest": "sha256:bc648365bf6dfea00922f28895db2d669083cee935bf05e68658244bbc55fc9a",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/15",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -60,7 +60,13 @@
         "eb.report.query",
         "eb.review.freeze",
         "eb.review.query",
+        "eb.review.execution.begin",
+        "eb.review.execution.result",
+        "eb.review.execution.unknown",
+        "eb.review.execution.cancel",
+        "eb.review.execution.query",
         "eb.assignment.query",
+        "eb.assignment.decision.apply",
         "eb.assignment.create",
         "eb.job.enqueue",
         "eb.job.claim",
@@ -85,14 +91,15 @@
         "packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-jobs.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-report.test.ts",
-        "packages/driver-bun-sqlite/test/ez-buddy-review.test.ts"
+        "packages/driver-bun-sqlite/test/ez-buddy-review.test.ts",
+        "packages/driver-bun-sqlite/test/ez-buddy-reviewer.test.ts"
       ],
-      "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
+      "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/14",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/14",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/14",
+      "version": "ez-buddy-workbench/15",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/15",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/15",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -215,7 +222,20 @@
         "ebEngagementCreateRequest",
         "ebEngagementQueryRequest",
         "ebEngagementSlot",
-        "ebEngagementQueryResult"
+        "ebEngagementQueryResult",
+        "ebAssignmentStateProjection",
+        "ebReviewerShardResult",
+        "ebReviewerExecutionBeginRequest",
+        "ebReviewerExecutionResultRequest",
+        "ebReviewerExecutionUnknownRequest",
+        "ebReviewerExecutionCancelRequest",
+        "ebReviewerExecutionQueryRequest",
+        "ebAssignmentDecision",
+        "ebAssignmentDecisionApplyRequest",
+        "ebAssignmentQueryRequest",
+        "ebAssignmentQueryResult",
+        "ebAssignmentCreateRequest",
+        "ebAssignmentCreateResult"
       ],
       "operations": [
         "eb.engagement.pause",
@@ -258,7 +278,17 @@
         "eb.candidate.dispose",
         "eb.board.open",
         "eb.board.get",
-        "eb.board.patch"
+        "eb.board.patch",
+        "eb.review.freeze",
+        "eb.review.query",
+        "eb.review.execution.begin",
+        "eb.review.execution.result",
+        "eb.review.execution.unknown",
+        "eb.review.execution.cancel",
+        "eb.review.execution.query",
+        "eb.assignment.query",
+        "eb.assignment.decision.apply",
+        "eb.assignment.create"
       ],
       "evidence": [
         "packages/driver-bun-sqlite/test/ez-buddy-workbench-contracts.test.ts",
@@ -276,16 +306,17 @@
         "packages/driver-bun-sqlite/test/ez-buddy-scope-admission.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-board.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-candidate-barrier.test.ts",
-        "packages/driver-bun-sqlite/test/ez-buddy-candidate-consumer.test.ts"
+        "packages/driver-bun-sqlite/test/ez-buddy-candidate-consumer.test.ts",
+        "packages/driver-bun-sqlite/test/ez-buddy-reviewer.test.ts"
       ],
-      "certification_scope": "真实 Bun SQLite 验证工作台项目槽位、原生资源、真实范围正文、不可变计划、原生覆盖单元、授权选择、Board CAS/ACL、Candidate intake/consumer/barrier 和 Planner 快照；PostgreSQL 授权选择布局门和只读就绪检查使用本地夹具验证；宿主认证另行执行"
+      "certification_scope": "真实 Bun SQLite 验证工作台项目槽位、原生资源、真实范围正文、不可变计划、原生覆盖单元、授权选择、Board CAS/ACL、Candidate intake/consumer/barrier、Planner 快照与 Reviewer/Assignment 决策合同；PostgreSQL 授权选择布局门和只读就绪检查使用本地夹具验证；宿主认证另行执行"
     }
   ],
   "schema_version": "1.0.0",
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/14",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/15",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -1476,6 +1507,113 @@
       "engagement_scoped": true
     },
     {
+      "operation": "eb.review.execution.begin",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReviewerExecutionBeginRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "operation_unknown",
+        "invalid_input",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.review.execution.result",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReviewerExecutionResultRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "operation_unknown",
+        "invalid_input",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.review.execution.unknown",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReviewerExecutionUnknownRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.review.execution.cancel",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReviewerExecutionCancelRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.review.execution.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebReviewerExecutionQueryRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
       "operation": "eb.assignment.query",
       "roles": [
         "host"
@@ -1495,6 +1633,29 @@
       ],
       "idempotent": false,
       "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.assignment.decision.apply",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebAssignmentDecisionApplyRequest",
+      "response_schema": "apiSuccess",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "physical_stop_unknown",
+        "invalid_input",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
       "engagement_scoped": true
     },
     {

@@ -18,6 +18,7 @@ import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecu
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
 import { prepareReview, verifyReviewBytes, freezeReview, queryReview, type ReviewPreparation } from "./ez-buddy/reviews.js";
+import { applyAssignmentDecision, beginReviewerExecution, cancelReviewerExecution, commitReviewerExecutionResult, queryReviewerExecution, unknownReviewerExecution } from "./ez-buddy/reviewers.js";
 import type { EbReviewFreezeRequest, EbReviewQueryRequest } from "@taric/schemas";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
 import type { EbReportAcceptRequest } from "@taric/schemas";
@@ -1993,7 +1994,13 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.report.query") return queryReport(tx, actor, String(request.requestId));
                         if (operation === "eb.review.freeze") return freezeReview(tx, actor, request as EbReviewFreezeRequest, verifiedReview!, testHooks);
                         if (operation === "eb.review.query") return queryReview(tx, actor, request as EbReviewQueryRequest);
+                        if (operation === "eb.review.execution.begin") return beginReviewerExecution(tx, actor, request as unknown as import("@taric/schemas").EbReviewerExecutionBeginRequest);
+                        if (operation === "eb.review.execution.result") return commitReviewerExecutionResult(tx, actor, request as unknown as import("@taric/schemas").EbReviewerExecutionResultRequest);
+                        if (operation === "eb.review.execution.unknown") return unknownReviewerExecution(tx, actor, request as unknown as import("@taric/schemas").EbReviewerExecutionUnknownRequest);
+                        if (operation === "eb.review.execution.cancel") return cancelReviewerExecution(tx, actor, request as unknown as import("@taric/schemas").EbReviewerExecutionCancelRequest);
+                        if (operation === "eb.review.execution.query") return queryReviewerExecution(tx, actor, request as unknown as import("@taric/schemas").EbReviewerExecutionQueryRequest);
                         if (operation === "eb.assignment.query") return queryAssignment(tx, actor, String(request.assignmentId));
+                        if (operation === "eb.assignment.decision.apply") return applyAssignmentDecision(tx, actor, request as unknown as import("@taric/schemas").EbAssignmentDecisionApplyRequest);
                         if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
                         if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);
                         if (operation === "eb.history.append") return appendHistory(tx, actor, request as unknown as EbHistoryAppendRequest) as unknown as JsonObject;

@@ -18,16 +18,16 @@ type ReportRow = { body: string; submission_kind: string; session_id: string; re
 type SourceBody = Omit<EbReviewSnapshot, "snapshotRevision" | "snapshotHash">;
 export type ReviewPreparation = { prior?: JsonObject; source?: SourceBody; sourceDigest?: string; report?: EbReportAcceptRequest; sources?: CatalogSource[] };
 
-async function requireManager(tx: EbTransaction, principal: EbPrincipal, engagementId: string): Promise<void> {
+export async function requireReviewManager(tx: EbTransaction, principal: EbPrincipal, engagementId: string): Promise<void> {
   if (principal.role !== "host" || principal.engagementId !== engagementId) throw new DomainError("authorization_error", "审核只接受当前项目管理主机");
   await requireControl(tx.sql, engagementId, principal.id);
 }
-async function readCase(tx: EbTransaction, principal: EbPrincipal, reviewCaseId: string): Promise<CaseRow> {
+export async function readReviewCase(tx: EbTransaction, principal: EbPrincipal, reviewCaseId: string): Promise<CaseRow> {
   const row = await tx.sql.get<CaseRow>("SELECT * FROM eb_review_cases WHERE review_case_id=? AND engagement_id=?", reviewCaseId, principal.engagementId);
   if (!row) throw new DomainError("authorization_error", "审核案例不属于当前项目");
   return row;
 }
-function storedSnapshot(row: CaseRow): EbReviewSnapshot | null {
+export function storedReviewSnapshot(row: CaseRow): EbReviewSnapshot | null {
   if (row.snapshot_revision === 0 && row.snapshot_body === null && row.snapshot_hash === null) return null;
   if (!row.snapshot_body) throw new DomainError("conflict", "审核快照指针损坏");
   const snapshot = JSON.parse(row.snapshot_body) as EbReviewSnapshot;
@@ -39,10 +39,10 @@ function storedSnapshot(row: CaseRow): EbReviewSnapshot | null {
 
 /** 短事务只读取权威材料；正文全字节校验在事务外进行。 */
 export async function prepareReview(tx: EbTransaction, principal: EbPrincipal, request: EbReviewFreezeRequest): Promise<ReviewPreparation> {
-  await requireManager(tx, principal, request.engagementId);
+  await requireReviewManager(tx, principal, request.engagementId);
   const prior = await priorRequest(tx, principal, "eb.review.freeze", request);
   if (prior) return { prior };
-  const row = await readCase(tx, principal, request.reviewCaseId);
+  const row = await readReviewCase(tx, principal, request.reviewCaseId);
   const report = await tx.sql.get<ReportRow>("SELECT * FROM eb_reports WHERE report_id=? AND report_revision=? AND engagement_id=?", row.report_id, row.report_revision, principal.engagementId);
   const latest = await tx.sql.get<{ revision: number }>("SELECT MAX(report_revision) AS revision FROM eb_reports WHERE assignment_id=? AND engagement_id=?", row.assignment_id, principal.engagementId);
   if (!report || report.assignment_id !== row.assignment_id || report.submission_kind !== "final" || report.report_revision !== latest?.revision) throw new DomainError("conflict", "审核必须绑定分派最新最终报告");
@@ -104,8 +104,8 @@ export async function freezeReview(tx: EbTransaction, principal: EbPrincipal, re
   const current = await prepareReview(tx, principal, request);
   if (current.prior) return current.prior;
   if (current.sourceDigest !== verified.sourceDigest) throw new DomainError("stale_version", "冻结前来源目录或材料已变化");
-  const row = await readCase(tx, principal, request.reviewCaseId);
-  const snapshot = storedSnapshot(row);
+  const row = await readReviewCase(tx, principal, request.reviewCaseId);
+  const snapshot = storedReviewSnapshot(row);
   const resultFor = (value: EbReviewSnapshot): JsonObject => ({ reviewCaseId: value.reviewCaseId, phase: "awaiting_audit", snapshotRevision: value.snapshotRevision, snapshotHash: value.snapshotHash });
   if (snapshot) {
     const { snapshotHash: _hash, snapshotRevision: _revision, ...oldSource } = snapshot;
@@ -124,8 +124,8 @@ export async function freezeReview(tx: EbTransaction, principal: EbPrincipal, re
   return rememberRequest(tx, principal, "eb.review.freeze", request, resultFor(next));
 }
 export async function queryReview(tx: EbTransaction, principal: EbPrincipal, request: EbReviewQueryRequest): Promise<JsonObject> {
-  await requireManager(tx, principal, request.engagementId);
-  const row = await readCase(tx, principal, request.reviewCaseId);
-  const snapshot = storedSnapshot(row);
+  await requireReviewManager(tx, principal, request.engagementId);
+  const row = await readReviewCase(tx, principal, request.reviewCaseId);
+  const snapshot = storedReviewSnapshot(row);
   return { reviewCaseId: row.review_case_id, phase: row.phase, currentSnapshot: snapshot as unknown as JsonObject | null };
 }

@@ -52,6 +52,8 @@ export const apiErrorCodes = [
   "missing_supersession",
   "board_budget_exceeded",
   "job_not_found",
+  "operation_unknown",
+  "physical_stop_unknown",
 ] as const;
 export type ApiErrorCode = (typeof apiErrorCodes)[number];
 
@@ -148,7 +150,13 @@ const builtinOperationContracts: OperationContract[] = [
   { operation: "eb.report.query", roles: ["host"], request: "ebReportQueryRequest", response: "ebReportAcceptResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.review.freeze", roles: ["host"], request: "ebReviewFreezeRequest", response: "ebReviewFreezeResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.review.query", roles: ["host"], request: "ebReviewQueryRequest", response: "ebReviewQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },
+  { operation: "eb.review.execution.begin", roles: ["host"], request: "ebReviewerExecutionBeginRequest", response: "apiSuccess", errors: [...COMMON_WRITE_ERRORS, "operation_unknown", "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.review.execution.result", roles: ["host"], request: "ebReviewerExecutionResultRequest", response: "apiSuccess", errors: [...COMMON_WRITE_ERRORS, "operation_unknown", "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.review.execution.unknown", roles: ["host"], request: "ebReviewerExecutionUnknownRequest", response: "apiSuccess", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.review.execution.cancel", roles: ["host"], request: "ebReviewerExecutionCancelRequest", response: "apiSuccess", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.review.execution.query", roles: ["host"], request: "ebReviewerExecutionQueryRequest", response: "apiSuccess", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.assignment.query", roles: ["host"], request: "ebAssignmentQueryRequest", response: "ebAssignmentQueryResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: false, mutates_authority: false, engagement_scoped: true },
+  { operation: "eb.assignment.decision.apply", roles: ["host"], request: "ebAssignmentDecisionApplyRequest", response: "apiSuccess", errors: [...COMMON_WRITE_ERRORS, "physical_stop_unknown", "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.assignment.create", roles: ["host"], request: "ebAssignmentCreateRequest", response: "ebAssignmentCreateResult", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.job.enqueue", roles: ["host"], request: "ebJobEnqueueRequest", response: "ebJobRef", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.job.claim", roles: ["host"], request: "ebJobClaimRequest", response: "ebJobExecution", errors: [...COMMON_WRITE_ERRORS, "invalid_input"], idempotent: false, mutates_authority: true, engagement_scoped: true },

@@ -53,9 +53,26 @@ export type EbReviewSnapshot = {
   historySegments: { sequence: number; ref: string; hash: string; previousHash: string | null }[];
   coverageManifestRef: string; coverageCellRefs: string[]; snapshotHash: string;
 };
-export type EbReviewQueryResult = { reviewCaseId: string; phase: "awaiting_evidence" | "awaiting_audit"; currentSnapshot: EbReviewSnapshot | null };
+export type EbReviewQueryResult = { reviewCaseId: string; phase: "awaiting_evidence" | "awaiting_audit" | "audit_running" | "awaiting_planner" | "manual_review" | "cancelled"; currentSnapshot: EbReviewSnapshot | null };
+export type EbReviewerShardResult = {
+  version: 1; shardId: string; assignmentId: string; reviewerPrincipal: string; reportRevision: number; sourceWatermark: number;
+  attemptId: string; snapshotHash: string; manifestHash: string; policyDigest: string;
+  items: { itemId: string; verdict: "verified" | "blocked" | "missing" | "unsupported" | "contradictory" }[];
+};
+export type EbReviewerExecutionBeginRequest = { engagementId: string; requestId: string; executionId: string; execution: EbJobExecution };
+export type EbReviewerExecutionResultRequest = { engagementId: string; requestId: string; executionId: string; expectedRevision: number; result: EbReviewerShardResult };
+export type EbReviewerExecutionUnknownRequest = { engagementId: string; requestId: string; executionId: string; expectedRevision: number; reason: string };
+export type EbReviewerExecutionCancelRequest = { engagementId: string; requestId: string; executionId: string; expectedRevision: number; reason: string };
+export type EbReviewerExecutionQueryRequest = { engagementId: string; executionId: string };
+export type EbAssignmentDecision = { version: 1; decisionId: string; revision: number; kind: "continue" | "stop" | "hold" | "pause"; assignmentId: string; reviewCaseId: string; snapshotHash: string; reason: string };
+export type EbPhysicalStopProof = {
+  assignmentId: string; decisionId: string; runId: string; attemptId: string; generation: number; managerEpoch: number;
+  identity: JsonObject; outcome: "running" | "exited" | "never_started" | "absent" | "unknown";
+  treeExited: boolean; channelsClosed: boolean; ownedJobsReconciled: boolean; ownedActionIds: string[]; unresolvedActionIds: string[]; inventoryDigest: string | null;
+};
+export type EbAssignmentDecisionApplyRequest = { engagementId: string; requestId: string; expectedAssignmentRevision: number; decision: EbAssignmentDecision; physicalStop: EbPhysicalStopProof };
 export type EbAssignmentQueryRequest = { engagementId: string; assignmentId: string };
-export type EbAssignmentQueryResult = { assignmentId: string; phase: "executing" | "awaiting_evidence" | "awaiting_audit"; revision: number; activeRunRef: string | null; reportCount: number; reviewCaseCount: number; stopEffectCount: number; reviewCases: { reviewCaseId: string; reportId: string; reportRevision: number; phase: "awaiting_evidence" | "awaiting_audit"; evidenceAssemblyId: string }[] };
+export type EbAssignmentQueryResult = { assignmentId: string; phase: "executing" | "awaiting_evidence" | "awaiting_audit" | "audit_running" | "awaiting_planner" | "continuing" | "verified_complete" | "verified_blocked" | "manual_review" | "cancelled"; revision: number; activeRunRef: string | null; reportCount: number; reviewCaseCount: number; stopEffectCount: number; reviewCases: { reviewCaseId: string; reportId: string; reportRevision: number; phase: "awaiting_evidence" | "awaiting_audit" | "audit_running" | "awaiting_planner" | "manual_review" | "cancelled"; evidenceAssemblyId: string }[] };
 export type EbProcessingReadRequest = { engagementId: string; execution: EbJobExecution; sourceRef: string; offset?: number; length?: number };
 export type EbReconciliationReceipt = { supervisorIncarnation: string; inventoryDigest: string; observedAt: string; unresolvedIds: string[]; signature: string };
 export type EbAuthorityActivateRequest = { engagementId: string; requestId: string; expectedRevision: number; supervisorIncarnation: string; recoveryIncarnation: string; approvedBuildDigest: string };
@@ -1634,6 +1651,15 @@ export interface ContractTypeMap {
   ebReviewQueryRequest: EbReviewQueryRequest;
   ebReviewQueryResult: EbReviewQueryResult;
   ebReviewSnapshot: EbReviewSnapshot;
+  ebReviewerShardResult: EbReviewerShardResult;
+  ebReviewerExecutionBeginRequest: EbReviewerExecutionBeginRequest;
+  ebReviewerExecutionResultRequest: EbReviewerExecutionResultRequest;
+  ebReviewerExecutionUnknownRequest: EbReviewerExecutionUnknownRequest;
+  ebReviewerExecutionCancelRequest: EbReviewerExecutionCancelRequest;
+  ebReviewerExecutionQueryRequest: EbReviewerExecutionQueryRequest;
+  ebAssignmentDecision: EbAssignmentDecision;
+  ebPhysicalStopProof: EbPhysicalStopProof;
+  ebAssignmentDecisionApplyRequest: EbAssignmentDecisionApplyRequest;
   ebAssignmentQueryRequest: EbAssignmentQueryRequest;
   ebAssignmentQueryResult: EbAssignmentQueryResult;
   ebJobInput: EbJobInput;
