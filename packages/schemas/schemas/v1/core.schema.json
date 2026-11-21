@@ -2819,6 +2819,7 @@
         "aggregating",
         "draft_ready",
         "qa_running",
+        "qa_failed",
         "qa_passed",
         "published",
         "reopened",
@@ -19609,6 +19610,7 @@
             "aggregating",
             "draft_ready",
             "qa_running",
+            "qa_failed",
             "qa_passed",
             "published",
             "reopened",
@@ -19716,6 +19718,7 @@
             "aggregating",
             "draft_ready",
             "qa_running",
+            "qa_failed",
             "qa_passed",
             "published",
             "reopened",
@@ -20571,10 +20574,38 @@
           ]
         },
         "scopeAndAuthorization": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "scopeRevision": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "scopeRevision"
+          ]
         },
         "methodology": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "taskManifestRevision": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "mode": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "taskManifestRevision",
+            "mode"
+          ]
         },
         "coverage": {
           "type": "array",

@@ -2,7 +2,7 @@ import type { JsonObject } from "../types.js";
 
 type EbFinalizationPhase =
   | "open" | "sealing_requested" | "execution_sealed" | "source_set_frozen"
-  | "aggregating" | "draft_ready" | "qa_running" | "qa_passed" | "published"
+  | "aggregating" | "draft_ready" | "qa_running" | "qa_failed" | "qa_passed" | "published"
   | "reopened" | "blocked" | "manual_review";
 
 export type EbSealIntent = {
@@ -103,7 +103,7 @@ export type EbFinalReportRevision = {
   engagementId: string;
   executionGeneration: number;
   sourceManifestDigest: string;
-  status: "draft" | "qa_running" | "qa_passed" | "qa_failed" | "published";
+  status: "draft" | "qa_running" | "qa_failed" | "qa_passed" | "qa_failed" | "published";
   artifactRef: string | null;
   artifactDigest: string | null;
 };
@@ -154,8 +154,8 @@ export type EbFinalReportIr = {
   finalReportRevision: number;
   sourceManifestDigest: string;
   summary: { assets: number; testItems: number; findings: number; blockers: number };
-  scopeAndAuthorization: JsonObject;
-  methodology: JsonObject;
+  scopeAndAuthorization: JsonObject & { scopeRevision: string };
+  methodology: JsonObject & { taskManifestRevision: string; mode: string };
   coverage: JsonObject[];
   findings: EbFinding[];
   limitations: string[];

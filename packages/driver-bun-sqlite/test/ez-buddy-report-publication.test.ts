@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { digest, renderAuthorityMarkdown, uuidv7 } from "../../core/dist/index.js";
+import { digest, renderAuthorityMarkdown, uuidv7, validateContract } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { PLANNER_SYSTEM, prepareDecisionFor } from "./helpers/planner-decision.js";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
@@ -8,8 +8,8 @@ import type { JsonObject } from "@taric/schemas";
 const sha256 = (value: string | Uint8Array) => `sha256:${new Bun.CryptoHasher("sha256").update(value).digest("hex")}`;
 const reviewPolicyDigest = digest({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
 
-async function prepareSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0]) {
-  const p = await preparePlannerWorkbench(f, 1, 1, { promptDigest: digest(PLANNER_SYSTEM) });
+async function prepareSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0], incremental = false, assetCount = 1) {
+  const p = await preparePlannerWorkbench(f, 1, 1, { promptDigest: digest(PLANNER_SYSTEM), assetCount });
   const assignment = await createPlannerAssignment(f, p);
   const local = { ...f, engagementId: p.engagementId, host: p.host };
   const report = await prepareEbReport(local, { assignment });
@@ -21,13 +21,20 @@ async function prepareSuccessfulReview(f: Parameters<Parameters<typeof withEbAut
   }
   const criteria = ["只访问回环目标"];
   const content = { ...report.content, checklistResults: criteria.map((_, index) => ({ itemId: `criterion:${index + 1}`, conclusion: "已验证", evidenceRefs: [evidence.content_ref] })), evidenceRefs: [{ ref: evidence.content_ref, hash: evidence.content_hash }] };
+  if (incremental) {
+    const previous = { ...content, requestId: uuidv7(), submissionKind: "incremental" };
+    const { reportBytesBase64: _previousBytes, ...previousFields } = previous;
+    await local.dispatch("eb.report.accept", report.host, { ...previousFields, reportArtifactRef: report.artifact.content_ref, payloadHash: digest(previous) });
+    content.expectedRevision += 1;
+    content.requestId = uuidv7();
+  }
   const { reportBytesBase64: _bytes, ...fields } = content;
   const accepted = await local.dispatch("eb.report.accept", report.host, { ...fields, reportArtifactRef: report.artifact.content_ref, payloadHash: digest(content) });
   const query = { engagementId: p.engagementId, reviewCaseId: String(accepted.reviewCaseId) };
   const frozen = await local.dispatch("eb.review.freeze", local.host, { ...query, requestId: uuidv7(), expectedSnapshotRevision: 0, sourceWatermark: content.historyWatermark });
   const snapshot = (await local.dispatch("eb.review.query", local.host, query)).currentSnapshot!;
   const authorization = await local.dispatch("eb.processing.authorize", f.operator, { engagementId: p.engagementId, requestId: uuidv7(), roles: ["reviewer"], sourceRefs: [evidence.content_ref], expiresAt: new Date(Date.now() + 600_000).toISOString(), budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" }, policyDigest: reviewPolicyDigest });
-  const input = { version: "eb.reviewer.execution/1", executionId: `reviewer:${uuidv7()}`, reviewCaseId: query.reviewCaseId, shardId: `${assignment.assignmentId}:r1:shard-1`, assignmentId: assignment.assignmentId, reviewerPrincipal: "独立审核员", snapshotRevision: frozen.snapshotRevision, snapshotHash: frozen.snapshotHash, reportRevision: accepted.reportRevision, sourceWatermark: content.historyWatermark.throughSequence, attemptId: report.execution.fence.attemptId, manifestHash: snapshot.taskManifestHash, policyDigest: reviewPolicyDigest, itemIds: ["criterion:1"], leaseExpiresAt: new Date(Date.now() + 300_000).toISOString() } as Record<string, unknown>;
+  const input = { version: "eb.reviewer.execution/1", executionId: `reviewer:${uuidv7()}`, reviewCaseId: query.reviewCaseId, shardId: `${assignment.assignmentId}:r${accepted.reportRevision}:shard-1`, assignmentId: assignment.assignmentId, reviewerPrincipal: "独立审核员", snapshotRevision: frozen.snapshotRevision, snapshotHash: frozen.snapshotHash, reportRevision: accepted.reportRevision, sourceWatermark: content.historyWatermark.throughSequence, attemptId: report.execution.fence.attemptId, manifestHash: snapshot.taskManifestHash, policyDigest: reviewPolicyDigest, itemIds: ["criterion:1"], leaseExpiresAt: new Date(Date.now() + 300_000).toISOString() } as Record<string, unknown>;
   const { requestDigest: _digest, ...intentBody } = input;
   input.requestDigest = digest(intentBody);
   const job = await local.dispatch("eb.job.enqueue", local.host, { engagementId: p.engagementId, requestId: `job:${input.executionId}`, kind: "review", input, inputDigest: digest(input), processingAuthorizationRef: authorization.processingAuthorizationRef, budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" } });
@@ -36,8 +43,8 @@ async function prepareSuccessfulReview(f: Parameters<Parameters<typeof withEbAut
   return { p, local, report, evidence, accepted, query, frozen, snapshot, input, execution, result };
 }
 
-async function sealSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0]) {
-  const ready = await prepareSuccessfulReview(f);
+async function sealSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0], incremental = false, assetCount = 1) {
+  const ready = await prepareSuccessfulReview(f, incremental, assetCount);
   const { p, local, report, accepted, query, frozen, snapshot, input, execution, result } = ready;
   await local.dispatch("eb.review.execution.begin", local.host, { engagementId: p.engagementId, requestId: uuidv7(), executionId: input.executionId, execution });
   await local.dispatch("eb.review.execution.result", local.host, { engagementId: p.engagementId, requestId: uuidv7(), executionId: input.executionId, expectedRevision: 0, result });
@@ -66,7 +73,7 @@ function buildIr(base: Awaited<ReturnType<typeof sealSuccessfulReview>>, revisio
   const bindings = base.coverage.bindings;
   const cell = bindings.find(item => base.snapshot.coverageCellRefs.includes(item.cellId)) ?? bindings[0]!;
   const finding = { findingId: "finding:非空", title: "授权边界内发现", assetRefs: [cell.assetId], category: "authorization", severity: "medium" as const, confidence: "high" as const, impact: "影响。", reproduction: "复现。", evidenceRefs: [evidenceRef], reviewVerdictRefs: [`${base.query.reviewCaseId}@${digest(base.result)}`], reportRefs: reportRef === null ? [] : [reportRef], coverageCellRefs: [cell.cellId], remediation: "修复。", status: "verified" as const };
-  return { engagementId: base.p.engagementId, finalReportRevision: revision, sourceManifestDigest: String(base.sealed.sourceManifestDigest), summary: { assets: new Set(bindings.map(item => item.assetId)).size, testItems: new Set(bindings.map(item => item.testItemId)).size, findings: 1, blockers: bindings.filter(item => item.status === "blocked").length }, scopeAndAuthorization: { scopeRevision: base.planner.request.decision.scopeRevision }, methodology: { mode: "权威复核" }, coverage: bindings.map(item => ({ coverageCellRef: item.cellId, status: item.status })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1), findings: [finding], limitations: bindings.filter(item => item.status !== "tested" && item.status !== "not_applicable").map(item => `coverage:${item.cellId}:${item.status}`).sort(), remediation: [{ findingId: finding.findingId, priority: "medium", action: "修复。" }], audit: { reviewedBy: "独立审核员", representedReportRefs: reportRef === null ? [] : [reportRef], sourceReadSeq: base.manifest.sourceReadSeq } };
+  return { engagementId: base.p.engagementId, finalReportRevision: revision, sourceManifestDigest: String(base.sealed.sourceManifestDigest), summary: { assets: new Set(bindings.map(item => item.assetId)).size, testItems: new Set(bindings.map(item => item.testItemId)).size, findings: 1, blockers: bindings.filter(item => item.status === "blocked").length }, scopeAndAuthorization: { scopeRevision: base.planner.request.decision.scopeRevision }, methodology: { mode: "权威复核", taskManifestRevision: base.manifest.taskManifestRevision }, coverage: bindings.map(item => ({ coverageCellRef: item.cellId, status: item.status })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1), findings: [finding], limitations: bindings.filter(item => item.status !== "tested" && item.status !== "not_applicable").map(item => `coverage:${item.cellId}:${item.status}`).sort(), remediation: [{ findingId: finding.findingId, priority: "medium", action: "修复。" }], audit: { reviewedBy: "独立审核员", representedReportRefs: reportRef === null ? [] : [reportRef], sourceReadSeq: base.manifest.sourceReadSeq } };
 }
 
 async function job(local: Awaited<ReturnType<typeof sealSuccessfulReview>>["local"], role: "writer" | "qa", authorizationRef: string, request: JsonObject) {
@@ -96,6 +103,9 @@ test("非空权威Finding链路通过verified checklist准入并显式发布", a
     const badQaExecution = await job(base.local, "qa", String(qaAuth.processingAuthorizationRef), { requestId: "报告QA:未准入", expectedRevision: base.sealed.revision + 1, ...qaBase, qaPrincipalId: "QA独立审核员", reviewerApprovalId: String(qaAuth.processingAuthorizationRef) });
     const failed = await base.local.dispatch("eb.report.qa.commit", base.p.host, { requestId: "报告QA:未准入", expectedRevision: base.sealed.revision + 1, ...qaBase, qaPrincipalId: "QA独立审核员", reviewerApprovalId: String(qaAuth.processingAuthorizationRef), execution: badQaExecution });
     expect(failed.issues).toContainEqual(expect.objectContaining({ code: "finding_evidence_not_admitted" }));
+    const failedState = await base.local.dispatch("eb.finalization.query", base.p.host, { engagementId: base.p.engagementId });
+    expect(() => validateContract("ebFinalizationQueryResult", failedState)).not.toThrow();
+    expect(failedState).toMatchObject({ phase: "qa_failed", launchGate: "closed" });
 
     const goodIr = buildIr(base, 2, base.evidence.content_ref, reportRef);
     const markdown = renderAuthorityMarkdown(goodIr as never);
@@ -142,12 +152,12 @@ test("空报告引用Finding不能借用其他represented报告通过QA", async 
     const qaExecution = await job(base.local, "qa", String(qaAuth.processingAuthorizationRef), qaRequest as unknown as JsonObject);
     const qa = await base.local.dispatch("eb.report.qa.commit", base.p.host, { ...qaRequest, execution: qaExecution });
     expect(qa.status).toBe("qa_failed");
-    expect(qa.issues).toEqual([expect.objectContaining({ code: "finding_report_missing", sourceRefs: ["finding:孤立"] })]);
+    expect(qa.issues).toEqual([expect.objectContaining({ code: "finding_asset_mismatch", sourceRefs: ["finding:孤立"] }), expect.objectContaining({ code: "finding_coverage_mismatch", sourceRefs: ["finding:孤立"] }), expect.objectContaining({ code: "finding_report_missing", sourceRefs: ["finding:孤立"] })]);
     const failedRevision = await base.local.dispatch("eb.report.revision.query", base.p.host, { engagementId: base.p.engagementId, finalReportRevision: 1 });
     expect(failedRevision.status).toBe("qa_failed");
     const storedQa = await f.driver.get("SELECT passed,issues FROM eb_report_qa_records WHERE engagement_id=? AND report_revision=?", base.p.engagementId, 1);
     expect(storedQa.passed).toBe(0);
-    expect(JSON.parse(storedQa.issues)).toEqual([expect.objectContaining({ code: "finding_report_missing", sourceRefs: ["finding:孤立"] })]);
+    expect(JSON.parse(storedQa.issues)).toEqual([expect.objectContaining({ code: "finding_asset_mismatch", sourceRefs: ["finding:孤立"] }), expect.objectContaining({ code: "finding_coverage_mismatch", sourceRefs: ["finding:孤立"] }), expect.objectContaining({ code: "finding_report_missing", sourceRefs: ["finding:孤立"] })]);
     await expect(base.local.dispatch("eb.report.publish", base.p.actor, {
       requestId: "报告发布:孤立Finding", expectedRevision: base.sealed.revision + 2, engagementId: base.p.engagementId, finalReportRevision: 1,
       executionGeneration: base.sealed.executionGeneration, artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest,
@@ -208,5 +218,122 @@ test("QA Job授权与请求reviewerApprovalId混用必须拒绝", async () => {
     };
     const qaExecution = await job(base.local, "qa", String(authorizationA.processingAuthorizationRef), qaRequest as unknown as JsonObject);
     await expect(base.local.dispatch("eb.report.qa.commit", base.p.host, { ...qaRequest, execution: qaExecution })).rejects.toMatchObject({ code: "qa_not_independent" });
+  });
+}, 90_000);
+
+async function qaFixture(base: Awaited<ReturnType<typeof sealSuccessfulReview>>, ir: ReturnType<typeof buildIr>) {
+  const writerAuth = await authorize(base, "writer"), qaAuth = await authorize(base, "qa", "QA独立审核员");
+  const markdown = renderAuthorityMarkdown(ir as never);
+  const request = { requestId: uuidv7(), expectedRevision: base.sealed.revision, engagementId: base.p.engagementId, ir, markdownBase64: Buffer.from(markdown).toString("base64"), markdownDigest: sha256(markdown), renderDigest: digest(ir as never), createdAt: new Date().toISOString() };
+  const execution = await job(base.local, "writer", String(writerAuth.processingAuthorizationRef), request as unknown as JsonObject);
+  await base.local.dispatch("eb.report.writer.commit", base.p.host, { ...request, execution });
+  const artifact = await base.local.dispatch("eb.report.revision.query", base.p.host, { engagementId: base.p.engagementId, finalReportRevision: 1 });
+  const qaRequest = { requestId: uuidv7(), expectedRevision: base.sealed.revision + 1, engagementId: base.p.engagementId, finalReportRevision: 1, executionGeneration: base.sealed.executionGeneration, sourceManifestDigest: base.sealed.sourceManifestDigest, artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest, qaPrincipalId: "QA独立审核员", reviewerApprovalId: String(qaAuth.processingAuthorizationRef) };
+  const qaExecution = await job(base.local, "qa", String(qaAuth.processingAuthorizationRef), qaRequest as unknown as JsonObject);
+  const result = await base.local.dispatch("eb.report.qa.commit", base.p.host, { ...qaRequest, execution: qaExecution });
+  if (result.status === "qa_failed") {
+    expect(await base.local.dispatch("eb.finalization.query", base.p.host, { engagementId: base.p.engagementId })).toMatchObject({ phase: "qa_failed", launchGate: "closed" });
+    const stored = await base.local.dispatch("eb.report.revision.query", base.p.host, { engagementId: base.p.engagementId, finalReportRevision: 1 });
+    expect(stored.status).toBe("qa_failed");
+    await expect(base.local.dispatch("eb.report.publish", base.p.actor, { requestId: uuidv7(), expectedRevision: base.sealed.revision + 2, engagementId: base.p.engagementId, finalReportRevision: 1, executionGeneration: base.sealed.executionGeneration, artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest, destination: "local_download", publicationId: uuidv7(), publishedAt: new Date().toISOString() })).rejects.toMatchObject({ code: "qa_required" });
+  }
+  return result;
+}
+
+test("同分派增量历史保留为superseded且最终报告单独通过QA", async () => {
+  await withEbAuthority(async f => {
+    const base = await sealSuccessfulReview(f, true);
+    const reportRef = `${base.snapshot.reportId}@${base.accepted.reportRevision}`;
+    expect(base.manifest.entries.filter(entry => entry.kind === "report").map(entry => [entry.sourceId, entry.inclusion])).toEqual([[`${base.snapshot.reportId}@1`, "superseded"], [reportRef, "included"]]);
+    expect(base.manifest.totals.superseded).toBe(1);
+    expect(base.manifest.totals.total).toBe(base.manifest.entries.length);
+    for (const inclusion of ["included", "superseded", "excluded", "unresolved"] as const) expect(base.manifest.totals[inclusion]).toBe(base.manifest.entries.filter(entry => entry.inclusion === inclusion).length);
+    const { snapshotId: _snapshotId, digest: manifestDigest, ...manifestBody } = base.manifest;
+    expect(manifestDigest).toBe(digest(manifestBody as unknown as JsonObject));
+    expect((await qaFixture(base, buildIr(base, 1, base.evidence.content_ref, reportRef)))).toMatchObject({ status: "qa_passed", issues: [] });
+  });
+}, 90_000);
+
+for (const scenario of ["不存在资产", "非关联资产", "重复资产", "空覆盖", "不存在覆盖", "非所属覆盖", "空报告来源", "错误范围", "错误计划"] as const) {
+  test(`权威QA拒绝${scenario}并持久失败`, async () => {
+    await withEbAuthority(async f => {
+      const base = await sealSuccessfulReview(f, false, scenario === "非关联资产" || scenario === "非所属覆盖" ? 2 : 1);
+      const ir = buildIr(base, 1, base.evidence.content_ref, `${base.snapshot.reportId}@${base.accepted.reportRevision}`);
+      const finding = ir.findings[0]!;
+      let code = "finding_asset_mismatch";
+      if (scenario === "不存在资产") finding.assetRefs = ["不存在资产"];
+      if (scenario === "非关联资产") finding.assetRefs = [base.coverage.bindings.find(cell => cell.assetId !== finding.assetRefs[0])!.assetId];
+      if (scenario === "非所属覆盖") {
+        const other = base.coverage.bindings.find(cell => !base.snapshot.coverageCellRefs.includes(cell.cellId))!;
+        finding.coverageCellRefs = [other.cellId];
+        finding.assetRefs = [other.assetId];
+        code = "finding_coverage_mismatch";
+      }
+      if (scenario === "重复资产") finding.assetRefs.push(finding.assetRefs[0]!);
+      if (scenario === "空覆盖") { finding.coverageCellRefs = []; code = "finding_coverage_mismatch"; }
+      if (scenario === "不存在覆盖") { finding.coverageCellRefs = ["不存在覆盖"]; code = "finding_coverage_mismatch"; }
+      if (scenario === "空报告来源") { finding.reportRefs = []; code = "finding_report_missing"; }
+      if (scenario === "错误范围") { ir.scopeAndAuthorization.scopeRevision = "伪造范围"; code = "scope_revision_mismatch"; }
+      if (scenario === "错误计划") { ir.methodology.taskManifestRevision = "伪造计划"; code = "methodology_revision_mismatch"; }
+      const result = await qaFixture(base, ir);
+      expect(result.status).toBe("qa_failed");
+      expect(result.issues).toContainEqual(expect.objectContaining({ code }));
+    });
+  }, 90_000);
+}
+
+for (const kind of ["report", "review", "evidence"] as const) for (const inclusion of ["superseded", "excluded", "unresolved"] as const) {
+  test(`权威QA拒绝${inclusion}的${kind}支持结论`, async () => {
+    await withEbAuthority(async f => {
+      const base = await sealSuccessfulReview(f);
+      const reportRef = `${base.snapshot.reportId}@${base.accepted.reportRevision}`;
+      const manifest = structuredClone(base.manifest);
+      const sourceId = kind === "report" ? reportRef : kind === "review" ? base.query.reviewCaseId : base.evidence.content_ref;
+      manifest.entries.find(entry => entry.kind === kind && entry.sourceId === sourceId)!.inclusion = inclusion;
+      // 受控SQLite来源夹具：重算清单摘要并绑定封板引用，只改变结论支持分类。
+      manifest.totals.included -= 1;
+      manifest.totals[inclusion] += 1;
+      const { snapshotId: _snapshotId, digest: _digest, ...manifestBody } = manifest;
+      manifest.digest = digest(manifestBody as unknown as JsonObject);
+      await f.driver.run("UPDATE eb_source_manifests SET manifest_digest=?,body=? WHERE engagement_id=?", manifest.digest, JSON.stringify(manifest), base.p.engagementId);
+      const { digest: _manifestDigest, ...snapshot } = manifest;
+      await f.driver.run("UPDATE eb_source_snapshots SET body=? WHERE snapshot_id=?", JSON.stringify(snapshot), manifest.snapshotId);
+      await f.driver.run("UPDATE eb_finalizations SET source_manifest_digest=?,body=json_set(body,'$.sourceManifestDigest',?) WHERE engagement_id=?", manifest.digest, manifest.digest, base.p.engagementId);
+      base.sealed.sourceManifestDigest = manifest.digest;
+      base.manifest = manifest;
+      const ir = buildIr(base, 1, base.evidence.content_ref, reportRef);
+      ir.limitations = [...ir.limitations, ...(inclusion === "superseded" ? [] : [`source:${sourceId}:${inclusion}`])].sort();
+      const result = await qaFixture(base, ir);
+      expect(result.status).toBe("qa_failed");
+      const code = kind === "report" ? "represented_report_mismatch" : kind === "review" ? "finding_review_source_mismatch" : "represented_evidence_not_admitted";
+      expect(result.issues).toContainEqual(expect.objectContaining({ code }));
+    });
+  }, 90_000);
+}
+
+for (const [section, value] of [["scopeAndAuthorization", {}], ["scopeAndAuthorization", { scopeRevision: " " }], ["methodology", {}], ["methodology", { mode: " ", taskManifestRevision: "计划" }], ["methodology", { mode: "复核" }]] as const) {
+  test(`Writer正式schema拒绝非法章节${section}:${JSON.stringify(value)}`, async () => {
+    await withEbAuthority(async f => {
+      const base = await sealSuccessfulReview(f);
+      const sectionValue = "taskManifestRevision" in value ? { ...value, taskManifestRevision: base.manifest.taskManifestRevision } : value;
+      const ir = { ...buildIr(base, 1, base.evidence.content_ref, `${base.snapshot.reportId}@${base.accepted.reportRevision}`), [section]: sectionValue };
+      const auth = await authorize(base, "writer");
+      const markdown = renderAuthorityMarkdown(ir as never);
+      const request = { requestId: uuidv7(), expectedRevision: base.sealed.revision, engagementId: base.p.engagementId, ir, markdownBase64: Buffer.from(markdown).toString("base64"), markdownDigest: sha256(markdown), renderDigest: digest(ir as never), createdAt: new Date().toISOString() };
+      const execution = await job(base.local, "writer", String(auth.processingAuthorizationRef), request as unknown as JsonObject);
+      await expect(base.local.dispatch("eb.report.writer.commit", base.p.host, { ...request, execution })).rejects.toMatchObject({ code: "validation_error" });
+    });
+  }, 90_000);
+}
+
+for (const includeIncremental of [false, true]) test(`增量历史不能作为represented且当前final不能遗漏：${includeIncremental}`, async () => {
+  await withEbAuthority(async f => {
+    const base = await sealSuccessfulReview(f, true);
+    const reportRef = `${base.snapshot.reportId}@${base.accepted.reportRevision}`;
+    const ir = buildIr(base, 1, base.evidence.content_ref, reportRef);
+    ir.audit.representedReportRefs = includeIncremental ? [`${base.snapshot.reportId}@1`, reportRef] : [];
+    const result = await qaFixture(base, ir);
+    expect(result.status).toBe("qa_failed");
+    expect(result.issues).toContainEqual(expect.objectContaining({ code: includeIncremental ? "represented_report_mismatch" : "report_omitted" }));
   });
 }, 90_000);

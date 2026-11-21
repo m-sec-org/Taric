@@ -229,8 +229,13 @@ async function buildSourceEntries(tx: EbTransaction, engagementId: string, gener
     const runSuperseded = row.assignment_id !== null && supersededAssignments.has(row.assignment_id);
     push(row.run_id, "run", String(row.generation), digest(body), cells, runSuperseded ? "superseded" : "included", runSuperseded ? "权威continuation前身执行" : "权威执行事实");
   }
-  for (const row of await tx.sql.all<{ report_id: string; report_revision: number; payload_hash: string; assignment_id: string }>("SELECT report_id,report_revision,payload_hash,assignment_id FROM eb_reports WHERE engagement_id=? ORDER BY report_id,report_revision", engagementId)) {
-    push(`${row.report_id}@${row.report_revision}`, "report", String(row.report_revision), row.payload_hash, assignmentCells.get(row.assignment_id) ?? [], supersededAssignments.has(row.assignment_id) ? "superseded" : "included", supersededAssignments.has(row.assignment_id) ? "权威continuation已替换前身报告" : "权威报告提交");
+  const reports = await tx.sql.all<{ report_id: string; report_revision: number; payload_hash: string; assignment_id: string; submission_kind: string }>("SELECT report_id,report_revision,payload_hash,assignment_id,submission_kind FROM eb_reports WHERE engagement_id=? ORDER BY report_id,report_revision", engagementId);
+  const latestFinal = new Map<string, number>();
+  for (const row of reports) if (row.submission_kind === "final") latestFinal.set(row.assignment_id, Math.max(latestFinal.get(row.assignment_id) ?? 0, row.report_revision));
+  for (const row of reports) {
+    const superseded = supersededAssignments.has(row.assignment_id) || (latestFinal.get(row.assignment_id) ?? 0) > row.report_revision;
+    const inclusion = superseded ? "superseded" : row.submission_kind === "final" ? "included" : "unresolved";
+    push(`${row.report_id}@${row.report_revision}`, "report", String(row.report_revision), row.payload_hash, assignmentCells.get(row.assignment_id) ?? [], inclusion, superseded ? "权威后续报告或continuation已替换历史报告" : row.submission_kind === "final" ? "权威最终报告提交" : "增量报告尚待最终报告收敛");
   }
   for (const row of await tx.sql.all<{ review_case_id: string; snapshot_revision: number; snapshot_hash: string | null; body: string; assignment_id: string }>("SELECT review_case_id,snapshot_revision,snapshot_hash,snapshot_body AS body,assignment_id FROM eb_review_cases WHERE engagement_id=? ORDER BY review_case_id,snapshot_revision", engagementId)) {
     push(row.review_case_id, "review", String(row.snapshot_revision), row.snapshot_hash ?? digest(JSON.parse(row.body || "{}") as JsonObject), assignmentCells.get(row.assignment_id) ?? [], supersededAssignments.has(row.assignment_id) ? "superseded" : "included", supersededAssignments.has(row.assignment_id) ? "权威continuation已替换前身审核" : "权威审核案");
@@ -607,6 +612,8 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
   const issues: EbQaIssue[] = [];
   const issue = (code: string, message: string, sourceRefs: string[]) => issues.push({ code, message, sourceRefs });
   const finalization = (await tx.sql.get<{ scope_revision: string; task_manifest_revision: string }>("SELECT scope_revision,task_manifest_revision FROM eb_finalizations WHERE engagement_id=? AND execution_generation=?", engagementId, manifest.executionGeneration))!;
+  if (ir.scopeAndAuthorization.scopeRevision !== manifest.scopeRevision || ir.scopeAndAuthorization.scopeRevision !== finalization.scope_revision) issue("scope_revision_mismatch", "范围章节未绑定冻结范围", ["scopeAndAuthorization"]);
+  if (ir.methodology.taskManifestRevision !== manifest.taskManifestRevision || ir.methodology.taskManifestRevision !== finalization.task_manifest_revision) issue("methodology_revision_mismatch", "方法章节未绑定冻结计划", ["methodology"]);
   const coverage = await queryCoverage(tx, engagementId, finalization.scope_revision, finalization.task_manifest_revision);
   const expectedCoverage = coverage.bindings.map(cell => ({ coverageCellRef: cell.cellId, status: cell.status })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1);
   const actualCoverage = ir.coverage.map(cell => ({ coverageCellRef: String(cell.coverageCellRef ?? ""), status: String(cell.status ?? "") })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1);
@@ -625,13 +632,13 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
       "SELECT r.report_revision,r.submission_kind,r.payload_hash,r.assignment_id,r.run_id,r.attempt_id,r.session_id,a.task_manifest,c.review_case_id,c.snapshot_hash,c.snapshot_body FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id LEFT JOIN eb_review_cases c ON c.report_id=r.report_id AND c.report_revision=r.report_revision WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?",
       engagementId, reportRef,
     );
-    const reportSource = manifest.entries.find(entry => entry.kind === "report" && entry.sourceId === reportRef);
+    const reportSource = manifest.entries.find(entry => entry.kind === "report" && entry.sourceId === reportRef && entry.inclusion === "included");
     if (!row || row.submission_kind !== "final" || !reportSource || reportSource.contentDigest !== row.payload_hash || reportSource.revision !== String(row.report_revision)) {
       issue("represented_report_mismatch", "IR represented报告集合未绑定权威final修订", [reportRef]);
       represented.set(reportRef, { fullyVerified: false, reviewRefs: [], admittedEvidence: new Set() });
       continue;
     }
-    const reviewSource = manifest.entries.find(entry => entry.kind === "review" && entry.sourceId === row.review_case_id);
+    const reviewSource = manifest.entries.find(entry => entry.kind === "review" && entry.sourceId === row.review_case_id && entry.inclusion === "included");
     if (!reviewSource || reviewSource.contentDigest !== row.snapshot_hash) issue("finding_review_source_mismatch", "审核来源摘要与冻结manifest不符", [row.review_case_id ?? reportRef]);
     const snapshot = row.snapshot_body ? JSON.parse(row.snapshot_body) as {
       reviewCaseId?: string; solverFence?: { runId: string; attemptId: string };
@@ -669,7 +676,7 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
         const evidence = snapshot?.evidence?.find(item => item.ref === ref);
         const catalog = evidence ? await tx.sql.get<{ version: number; body: string }>("SELECT version,body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", engagementId, ref) : undefined;
         const body = catalog ? JSON.parse(catalog.body) as { content_status?: string; integrity_status?: string; content_hash?: string; work_run_id?: string; attempt_id?: string } : undefined;
-        const evidenceSource = manifest.entries.find(entry => entry.kind === "evidence" && entry.sourceId === ref);
+        const evidenceSource = manifest.entries.find(entry => entry.kind === "evidence" && entry.sourceId === ref && entry.inclusion === "included");
         const privateRunOk = !body?.work_run_id || body.work_run_id === row.run_id && body.attempt_id === row.attempt_id;
         const admitted = Boolean(evidence && evidence.declaredHash !== null && evidence.hash === evidence.declaredHash && body?.content_status === "available" && body?.integrity_status === "verified" && body.content_hash === evidence.hash && privateRunOk && evidenceSource && evidenceSource.contentDigest === evidence.hash && evidenceSource.revision === String(catalog?.version));
         if (!admitted) issue("represented_evidence_not_admitted", "represented报告证据未完整准入", [`${reportRef}:${ref}`]);
@@ -691,6 +698,10 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
     if (finding.status !== "verified") issue("finding_not_verified", "正式Finding必须为verified", [finding.findingId]);
     if (finding.confidence === "unknown") issue("finding_confidence_unknown", "Finding置信度不能为unknown", [finding.findingId]);
     if (finding.assetRefs.length === 0) issue("finding_asset_missing", "Finding缺少资产绑定", [finding.findingId]);
+    const findingCells = finding.coverageCellRefs.map(ref => coverage.bindings.find(cell => cell.cellId === ref));
+    if (findingCells.length === 0 || findingCells.some(cell => !cell) || new Set(finding.coverageCellRefs).size !== finding.coverageCellRefs.length) issue("finding_coverage_mismatch", "Finding覆盖必须为权威覆盖内非空唯一集合", [finding.findingId]);
+    const expectedAssets = [...new Set(findingCells.flatMap(cell => cell ? [cell.assetId] : []))].sort();
+    if (new Set(finding.assetRefs).size !== finding.assetRefs.length || JSON.stringify([...finding.assetRefs].sort()) !== JSON.stringify(expectedAssets)) issue("finding_asset_mismatch", "Finding资产必须精确对应其权威覆盖", [finding.findingId]);
     if (!finding.title || !finding.impact || !finding.reproduction || !finding.remediation) issue("finding_field_missing", "Finding事实字段缺失", [finding.findingId]);
     const evidenceSet = new Set(finding.evidenceRefs);
     if (evidenceSet.size !== finding.evidenceRefs.length) issue("finding_evidence_duplicate", "Finding证据引用重复", [finding.findingId]);
