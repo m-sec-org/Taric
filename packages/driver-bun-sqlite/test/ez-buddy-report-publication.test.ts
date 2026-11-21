@@ -117,3 +117,58 @@ test("非空权威Finding链路通过verified checklist准入并显式发布", a
     await expect(base.local.dispatch("eb.report.writer.commit", base.p.host, { ...postRequest, execution: postExecution })).rejects.toMatchObject({ code: "stale_version" });
   });
 }, 90_000);
+
+test("伪零Finding不能掩盖represented report非verified审核", async () => {
+  await withEbAuthority(async f => {
+    const base = await sealSuccessfulReview(f);
+    const writerAuth = await authorize(base, "writer"), qaAuth = await authorize(base, "qa", "QA独立审核员");
+    const reportRef = `${base.snapshot.reportId}@${base.accepted.reportRevision}`;
+    const sourceIr = buildIr(base, 1, base.evidence.content_ref, reportRef);
+    const zeroIr = { ...sourceIr, findings: [], summary: { ...sourceIr.summary, findings: 0 }, remediation: [] };
+    const markdown = renderAuthorityMarkdown(zeroIr as never);
+    const request = { requestId: "报告Writer:伪零", expectedRevision: base.sealed.revision, engagementId: base.p.engagementId, ir: zeroIr, markdownBase64: Buffer.from(markdown).toString("base64"), markdownDigest: sha256(markdown), renderDigest: digest(zeroIr as never), createdAt: new Date().toISOString() };
+    const execution = await job(base.local, "writer", String(writerAuth.processingAuthorizationRef), request as unknown as JsonObject);
+    await base.local.dispatch("eb.report.writer.commit", base.p.host, { ...request, execution });
+    const artifact = await base.local.dispatch("eb.report.revision.query", base.p.host, { engagementId: base.p.engagementId, finalReportRevision: 1 });
+    const blocked = { ...base.result, items: [{ itemId: "criterion:1", verdict: "blocked" as const }] };
+    await f.driver.run("UPDATE eb_reviewer_executions SET result_body=?,result_digest=? WHERE engagement_id=? AND review_case_id=?", JSON.stringify(blocked), digest(blocked), base.p.engagementId, base.query.reviewCaseId);
+    const qaExecution = await job(base.local, "qa", String(qaAuth.processingAuthorizationRef), {
+      requestId: "报告QA:伪零", expectedRevision: base.sealed.revision + 1, engagementId: base.p.engagementId, finalReportRevision: 1,
+      executionGeneration: base.sealed.executionGeneration, sourceManifestDigest: base.sealed.sourceManifestDigest,
+      artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest, qaPrincipalId: "QA独立审核员",
+      reviewerApprovalId: String(qaAuth.processingAuthorizationRef),
+    } as unknown as JsonObject);
+    const qa = await base.local.dispatch("eb.report.qa.commit", base.p.host, {
+      requestId: "报告QA:伪零", expectedRevision: base.sealed.revision + 1, engagementId: base.p.engagementId, finalReportRevision: 1,
+      executionGeneration: base.sealed.executionGeneration, sourceManifestDigest: base.sealed.sourceManifestDigest,
+      artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest, qaPrincipalId: "QA独立审核员",
+      reviewerApprovalId: String(qaAuth.processingAuthorizationRef), execution: qaExecution,
+    });
+    expect(qa).toMatchObject({ status: "qa_failed" });
+    expect(qa.issues).toContainEqual(expect.objectContaining({ code: "represented_report_not_fully_verified" }));
+  });
+}, 90_000);
+
+test("QA Job授权与请求reviewerApprovalId混用必须拒绝", async () => {
+  await withEbAuthority(async f => {
+    const base = await sealSuccessfulReview(f);
+    const writerAuth = await authorize(base, "writer");
+    const authorizationA = await authorize(base, "qa", "QA独立审核员");
+    const authorizationB = await authorize(base, "qa", "QA独立审核员");
+    const reportRef = `${base.snapshot.reportId}@${base.accepted.reportRevision}`;
+    const ir = buildIr(base, 1, base.evidence.content_ref, reportRef);
+    const markdown = renderAuthorityMarkdown(ir as never);
+    const writerRequest = { requestId: "报告Writer:授权混用", expectedRevision: base.sealed.revision, engagementId: base.p.engagementId, ir, markdownBase64: Buffer.from(markdown).toString("base64"), markdownDigest: sha256(markdown), renderDigest: digest(ir as never), createdAt: new Date().toISOString() };
+    const writerExecution = await job(base.local, "writer", String(writerAuth.processingAuthorizationRef), writerRequest as unknown as JsonObject);
+    await base.local.dispatch("eb.report.writer.commit", base.p.host, { ...writerRequest, execution: writerExecution });
+    const artifact = await base.local.dispatch("eb.report.revision.query", base.p.host, { engagementId: base.p.engagementId, finalReportRevision: 1 });
+    const qaRequest = {
+      requestId: "报告QA:授权混用", expectedRevision: base.sealed.revision + 1, engagementId: base.p.engagementId, finalReportRevision: 1,
+      executionGeneration: base.sealed.executionGeneration, sourceManifestDigest: base.sealed.sourceManifestDigest,
+      artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest, qaPrincipalId: "QA独立审核员",
+      reviewerApprovalId: String(authorizationB.processingAuthorizationRef),
+    };
+    const qaExecution = await job(base.local, "qa", String(authorizationA.processingAuthorizationRef), qaRequest as unknown as JsonObject);
+    await expect(base.local.dispatch("eb.report.qa.commit", base.p.host, { ...qaRequest, execution: qaExecution })).rejects.toMatchObject({ code: "qa_not_independent" });
+  });
+}, 90_000);

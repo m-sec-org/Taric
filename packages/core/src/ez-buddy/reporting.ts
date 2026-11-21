@@ -594,25 +594,83 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
   const issue = (code: string, message: string, sourceRefs: string[]) => issues.push({ code, message, sourceRefs });
   const finalization = (await tx.sql.get<{ scope_revision: string; task_manifest_revision: string }>("SELECT scope_revision,task_manifest_revision FROM eb_finalizations WHERE engagement_id=? AND execution_generation=?", engagementId, manifest.executionGeneration))!;
   const coverage = await queryCoverage(tx, engagementId, finalization.scope_revision, finalization.task_manifest_revision);
-  const expected = coverage.bindings.map(cell => ({ coverageCellRef: cell.cellId, status: cell.status })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1);
-  const actual = ir.coverage.map(cell => ({ coverageCellRef: String(cell.coverageCellRef ?? ""), status: String(cell.status ?? "") })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1);
-  if (JSON.stringify(expected) !== JSON.stringify(actual)) issue("coverage_mismatch", "报告覆盖与产品Coverage manifest不一致", expected.map(cell => cell.coverageCellRef));
-  const assets = new Set(coverage.bindings.map(cell => cell.assetId)), items = new Set(coverage.bindings.map(cell => cell.testItemId));
+  const expectedCoverage = coverage.bindings.map(cell => ({ coverageCellRef: cell.cellId, status: cell.status })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1);
+  const actualCoverage = ir.coverage.map(cell => ({ coverageCellRef: String(cell.coverageCellRef ?? ""), status: String(cell.status ?? "") })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1);
+  if (JSON.stringify(expectedCoverage) !== JSON.stringify(actualCoverage)) issue("coverage_mismatch", "报告覆盖与产品Coverage manifest不一致", expectedCoverage.map(cell => cell.coverageCellRef));
+  const assets = new Set(coverage.bindings.map(cell => cell.assetId)), testItems = new Set(coverage.bindings.map(cell => cell.testItemId));
   const blockers = coverage.bindings.filter(cell => cell.status === "blocked").length;
-  if (ir.summary.assets !== assets.size || ir.summary.testItems !== items.size || ir.summary.findings !== ir.findings.length || ir.summary.blockers !== blockers) issue("summary_mismatch", "报告摘要必须由权威覆盖事实派生", ["summary"]);
+  if (ir.summary.assets !== assets.size || ir.summary.testItems !== testItems.size || ir.summary.findings !== ir.findings.length || ir.summary.blockers !== blockers) issue("summary_mismatch", "报告摘要必须由权威覆盖事实派生", ["summary"]);
   const limitations = [...coverage.bindings.filter(cell => cell.status !== "tested" && cell.status !== "not_applicable").map(cell => `coverage:${cell.cellId}:${cell.status}`), ...manifest.entries.filter(entry => entry.inclusion === "excluded" || entry.inclusion === "unresolved").map(entry => `source:${entry.sourceId}:${entry.inclusion}`)].sort();
   if (JSON.stringify(ir.limitations) !== JSON.stringify(limitations)) issue("limitation_mismatch", "限制说明必须由权威覆盖与来源状态派生", ["limitations"]);
-  const findingIds = new Set<string>(), remediationIds: string[] = [], representedReports = new Set<string>();
+
+  const represented = new Map<string, { fullyVerified: boolean; reviewRefs: string[]; admittedEvidence: Set<string> }>();
   let originalReviewer: string | null = null;
   const auditRepresented = Array.isArray(ir.audit.representedReportRefs) ? ir.audit.representedReportRefs.filter(value => typeof value === "string") : [];
   for (const reportRef of auditRepresented) {
-    representedReports.add(reportRef);
-    const row = await tx.sql.get<{ report_revision: number; submission_kind: string; payload_hash: string }>(
-      "SELECT report_revision,submission_kind,payload_hash FROM eb_reports WHERE engagement_id=? AND report_id||'@'||report_revision=?", engagementId, reportRef,
+    const row = await tx.sql.get<{ report_revision: number; submission_kind: string; payload_hash: string; assignment_id: string; task_manifest: string; review_case_id: string | null; snapshot_hash: string | null; snapshot_body: string | null; run_id: string; attempt_id: string; session_id: string }>(
+      "SELECT r.report_revision,r.submission_kind,r.payload_hash,r.assignment_id,r.run_id,r.attempt_id,r.session_id,a.task_manifest,c.review_case_id,c.snapshot_hash,c.snapshot_body FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id LEFT JOIN eb_review_cases c ON c.report_id=r.report_id AND c.report_revision=r.report_revision WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?",
+      engagementId, reportRef,
     );
-    const source = manifest.entries.find(entry => entry.kind === "report" && entry.sourceId === reportRef);
-    if (!row || row.submission_kind !== "final" || !source || source.contentDigest !== row.payload_hash || source.revision !== String(row.report_revision)) issue("represented_report_mismatch", "IR represented报告集合未绑定权威final修订", [reportRef]);
+    const reportSource = manifest.entries.find(entry => entry.kind === "report" && entry.sourceId === reportRef);
+    if (!row || row.submission_kind !== "final" || !reportSource || reportSource.contentDigest !== row.payload_hash || reportSource.revision !== String(row.report_revision)) {
+      issue("represented_report_mismatch", "IR represented报告集合未绑定权威final修订", [reportRef]);
+      represented.set(reportRef, { fullyVerified: false, reviewRefs: [], admittedEvidence: new Set() });
+      continue;
+    }
+    const reviewSource = manifest.entries.find(entry => entry.kind === "review" && entry.sourceId === row.review_case_id);
+    if (!reviewSource || reviewSource.contentDigest !== row.snapshot_hash) issue("finding_review_source_mismatch", "审核来源摘要与冻结manifest不符", [row.review_case_id ?? reportRef]);
+    const snapshot = row.snapshot_body ? JSON.parse(row.snapshot_body) as {
+      reviewCaseId?: string; solverFence?: { runId: string; attemptId: string };
+      historyWatermark?: { sessionId: string; throughSequence: number };
+      criteria?: Array<{ itemId: string }>; checklistResults?: Array<{ itemId: string; evidenceRefs: string[] }>;
+      evidence?: Array<{ ref: string; declaredHash: string | null; hash: string }>;
+    } : null;
+    if (!snapshot || snapshot.solverFence?.runId !== row.run_id || snapshot.solverFence?.attemptId !== row.attempt_id || snapshot.historyWatermark?.sessionId !== row.session_id) issue("report_binding_mismatch", "represented报告运行或水位绑定不一致", [reportRef]);
+
+    const reviewers = row.review_case_id ? await tx.sql.all<{ execution_id: string; shard_id: string; assignment_id: string; reviewer_principal: string; status: string; item_ids: string; result_body: string | null; result_digest: string | null }>(
+      "SELECT execution_id,shard_id,assignment_id,reviewer_principal,status,item_ids,result_body,result_digest FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=?", engagementId, row.review_case_id,
+    ) : [];
+    const completed = reviewers.filter(item => item.status === "completed" && item.result_body && item.result_digest);
+    const expectedItems = snapshot?.criteria?.map(item => item.itemId) ?? [];
+    const verdictByItem = new Map<string, string>();
+    for (const shard of completed) {
+      if (shard.assignment_id !== row.assignment_id) issue("review_binding_mismatch", "Reviewer执行不属于represented报告分派", [shard.execution_id]);
+      const result = JSON.parse(shard.result_body!) as { reviewerPrincipal?: string; attemptId?: string; items?: Array<{ itemId: string; verdict: string }> };
+      if (result.reviewerPrincipal !== shard.reviewer_principal || result.attemptId !== row.attempt_id) issue("review_binding_mismatch", "Reviewer结果身份或Solver尝试不一致", [shard.execution_id]);
+      for (const item of result.items ?? []) if (verdictByItem.has(item.itemId)) issue("review_shard_overlap", "Reviewer分片覆盖重复", [item.itemId]);
+      else verdictByItem.set(item.itemId, item.verdict);
+    }
+    originalReviewer ??= completed[0]?.reviewer_principal ?? reviewers[0]?.reviewer_principal ?? null;
+    if (completed.length === 0 || completed.some(item => item.reviewer_principal !== originalReviewer)) issue("finding_review_identity_inconsistent", "represented报告Reviewer身份不一致", [row.review_case_id ?? reportRef]);
+    const allCriteriaVerified = expectedItems.length > 0 && expectedItems.every(itemId => verdictByItem.get(itemId) === "verified") && verdictByItem.size === expectedItems.length;
+
+    const admittedEvidence = new Set<string>();
+    for (const criterion of snapshot?.criteria ?? []) {
+      const checklist = snapshot?.checklistResults?.find(item => item.itemId === criterion.itemId);
+      if (!checklist || checklist.evidenceRefs.length === 0) {
+        issue("represented_evidence_incomplete", "represented报告验收项缺少准入证据映射", [`${reportRef}:${criterion.itemId}`]);
+        continue;
+      }
+      for (const ref of checklist.evidenceRefs) {
+        const evidence = snapshot?.evidence?.find(item => item.ref === ref);
+        const catalog = evidence ? await tx.sql.get<{ version: number; body: string }>("SELECT version,body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", engagementId, ref) : undefined;
+        const body = catalog ? JSON.parse(catalog.body) as { content_status?: string; integrity_status?: string; content_hash?: string; work_run_id?: string; attempt_id?: string } : undefined;
+        const evidenceSource = manifest.entries.find(entry => entry.kind === "evidence" && entry.sourceId === ref);
+        const privateRunOk = !body?.work_run_id || body.work_run_id === row.run_id && body.attempt_id === row.attempt_id;
+        const admitted = Boolean(evidence && evidence.declaredHash !== null && evidence.hash === evidence.declaredHash && body?.content_status === "available" && body?.integrity_status === "verified" && body.content_hash === evidence.hash && privateRunOk && evidenceSource && evidenceSource.contentDigest === evidence.hash && evidenceSource.revision === String(catalog?.version));
+        if (!admitted) issue("represented_evidence_not_admitted", "represented报告证据未完整准入", [`${reportRef}:${ref}`]);
+        else admittedEvidence.add(ref);
+      }
+    }
+    const fullyVerified = allCriteriaVerified && expectedItems.length > 0 && (snapshot?.criteria ?? []).every(criterion => {
+      const checklist = snapshot?.checklistResults?.find(item => item.itemId === criterion.itemId);
+      return Boolean(checklist?.evidenceRefs.length) && checklist!.evidenceRefs.every(ref => admittedEvidence.has(ref));
+    });
+    if (!fullyVerified) issue("represented_report_not_fully_verified", "represented报告必须全部criteria verified且证据完整准入", [reportRef]);
+    represented.set(reportRef, { fullyVerified, reviewRefs: completed.map(item => `${row.review_case_id}@${item.result_digest}`), admittedEvidence });
   }
+
+  const findingIds = new Set<string>(), remediationIds: string[] = [];
   for (const finding of ir.findings) {
     if (findingIds.has(finding.findingId)) issue("finding_duplicate", "Finding标识重复", [finding.findingId]);
     findingIds.add(finding.findingId);
@@ -625,55 +683,14 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
     const reviewSet = new Set(finding.reviewVerdictRefs);
     if (reviewSet.size !== finding.reviewVerdictRefs.length) issue("finding_review_duplicate", "Finding审核引用重复", [finding.findingId]);
     for (const reportRef of finding.reportRefs) {
-      if (!representedReports.has(reportRef)) issue("finding_report_not_represented", "Finding报告未列入IR represented集合", [reportRef]);
-      const row = await tx.sql.get<{ report_revision: number; submission_kind: string; payload_hash: string; assignment_id: string; task_manifest: string; review_case_id: string | null; snapshot_hash: string | null; snapshot_body: string | null; run_id: string; attempt_id: string; session_id: string }>(
-        "SELECT r.report_revision,r.submission_kind,r.payload_hash,r.assignment_id,r.run_id,r.attempt_id,r.session_id,a.task_manifest,c.review_case_id,c.snapshot_hash,c.snapshot_body FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id LEFT JOIN eb_review_cases c ON c.report_id=r.report_id AND c.report_revision=r.report_revision WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?",
-        engagementId, reportRef,
-      );
-      const source = manifest.entries.find(entry => entry.kind === "report" && entry.sourceId === reportRef);
-      if (!row || row.submission_kind !== "final" || !source || source.contentDigest !== row.payload_hash || source.revision !== String(row.report_revision)) issue("finding_report_mismatch", "Finding未绑定权威final报告修订", [reportRef]);
-      if (!row) continue;
-      const reviewSource = manifest.entries.find(entry => entry.kind === "review" && entry.sourceId === row.review_case_id);
-      if (!reviewSource || reviewSource.contentDigest !== row.snapshot_hash) issue("finding_review_source_mismatch", "审核来源摘要与冻结manifest不符", [row.review_case_id ?? reportRef]);
-      const cells = Array.isArray(JSON.parse(row.task_manifest).coverageCellRefs) ? JSON.parse(row.task_manifest).coverageCellRefs as string[] : [];
+      const facts = represented.get(reportRef);
+      if (!facts) issue("finding_report_not_represented", "Finding报告未列入IR represented集合", [reportRef]);
+      if (facts && !facts.fullyVerified) issue("finding_report_not_fully_verified", "Finding报告未全部verified", [reportRef]);
+      if (facts && JSON.stringify([...reviewSet].sort()) !== JSON.stringify(facts.reviewRefs.sort())) issue("finding_review_mismatch", "reviewVerdictRefs必须是review_case_id加结果摘要", [finding.findingId]);
+      if (facts && (finding.evidenceRefs.length === 0 || !finding.evidenceRefs.every(ref => facts.admittedEvidence.has(ref)))) issue("finding_evidence_not_admitted", "Finding证据未通过represented报告verified checklist准入", [finding.findingId]);
+      const row = await tx.sql.get<{ assignment_id: string; task_manifest: string }>("SELECT a.assignment_id,a.task_manifest FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?", engagementId, reportRef);
+      const cells = row && Array.isArray(JSON.parse(row.task_manifest).coverageCellRefs) ? JSON.parse(row.task_manifest).coverageCellRefs as string[] : [];
       if (!finding.coverageCellRefs.every(cell => cells.includes(cell)) || new Set(finding.coverageCellRefs).size !== finding.coverageCellRefs.length) issue("finding_coverage_mismatch", "Finding覆盖不属于报告分派", [finding.findingId]);
-      const snapshot = row.snapshot_body ? JSON.parse(row.snapshot_body) as {
-        reviewCaseId?: string; solverFence?: { runId: string; attemptId: string };
-        historyWatermark?: { sessionId: string; throughSequence: number };
-        criteria?: Array<{ itemId: string }>; checklistResults?: Array<{ itemId: string; evidenceRefs: string[] }>;
-        evidence?: Array<{ ref: string; declaredHash: string | null; hash: string }>;
-      } : null;
-      if (!snapshot || snapshot.solverFence?.runId !== row.run_id || snapshot.solverFence?.attemptId !== row.attempt_id || snapshot.historyWatermark?.sessionId !== row.session_id) issue("report_binding_mismatch", "报告运行/水位绑定不一致", [reportRef]);
-      const reviewers = row.review_case_id ? await tx.sql.all<{ execution_id: string; shard_id: string; assignment_id: string; reviewer_principal: string; status: string; item_ids: string; result_body: string | null; result_digest: string | null }>(
-        "SELECT execution_id,shard_id,assignment_id,reviewer_principal,status,item_ids,result_body,result_digest FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=?", engagementId, row.review_case_id,
-      ) : [];
-      const completed = reviewers.filter(item => item.status === "completed" && item.result_body && item.result_digest);
-      const expectedItems = snapshot?.criteria?.map(item => item.itemId) ?? [];
-      const verdictByItem = new Map<string, string>();
-      for (const shard of completed) {
-        if (shard.assignment_id !== row.assignment_id) issue("review_binding_mismatch", "Reviewer执行不属于报告分派", [shard.execution_id]);
-        const result = JSON.parse(shard.result_body!) as { reviewerPrincipal?: string; attemptId?: string; items?: Array<{ itemId: string; verdict: string }> };
-        if (result.attemptId !== row.attempt_id) issue("review_binding_mismatch", "Reviewer结果未绑定Solver尝试", [shard.execution_id]);
-        if (result.reviewerPrincipal !== shard.reviewer_principal) issue("review_identity_mismatch", "Reviewer结果身份与执行不符", [shard.execution_id]);
-        for (const item of result.items ?? []) if (verdictByItem.has(item.itemId)) issue("review_shard_overlap", "Reviewer分片覆盖重复", [item.itemId]);
-        else verdictByItem.set(item.itemId, item.verdict);
-      }
-      if (!expectedItems.every(id => verdictByItem.has(id)) || verdictByItem.size !== expectedItems.length) issue("finding_review_incomplete", "Reviewer未完整覆盖冻结验收项", [row.review_case_id ?? reportRef]);
-      originalReviewer ??= completed[0]?.reviewer_principal ?? reviewers[0]?.reviewer_principal ?? null;
-      if (completed.length === 0 || completed.some(item => item.reviewer_principal !== originalReviewer)) issue("finding_review_identity_inconsistent", "Reviewer身份不一致", [row.review_case_id ?? reportRef]);
-      const expectedReviewRefs = completed.map(item => `${row.review_case_id}@${item.result_digest}`);
-      if (JSON.stringify([...reviewSet].sort()) !== JSON.stringify(expectedReviewRefs.sort())) issue("finding_review_mismatch", "reviewVerdictRefs必须是review_case_id加结果摘要", [finding.findingId]);
-      const admittedByChecklist = new Set((snapshot?.criteria ?? []).filter(criterion => verdictByItem.get(criterion.itemId) === "verified").flatMap(criterion => snapshot?.checklistResults?.find(item => item.itemId === criterion.itemId)?.evidenceRefs ?? []));
-      if (finding.evidenceRefs.length === 0 || !finding.evidenceRefs.every(ref => admittedByChecklist.has(ref))) issue("finding_evidence_not_admitted", "Finding证据未通过verified checklist准入", [finding.findingId]);
-      for (const ref of finding.evidenceRefs) {
-        const evidence = snapshot?.evidence?.find(item => item.ref === ref);
-        const catalog = evidence ? await tx.sql.get<{ version: number; body: string }>("SELECT version,body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", engagementId, ref) : undefined;
-        const body = catalog ? JSON.parse(catalog.body) as { content_status?: string; integrity_status?: string; content_hash?: string; work_run_id?: string; attempt_id?: string } : undefined;
-        const evidenceSource = manifest.entries.find(entry => entry.kind === "evidence" && entry.sourceId === ref);
-        const privateRunOk = !body?.work_run_id || body.work_run_id === row.run_id && body.attempt_id === row.attempt_id;
-        if (!evidence || evidence.declaredHash === null || evidence.hash !== evidence.declaredHash || body?.content_status !== "available" || body?.integrity_status !== "verified" || body.content_hash !== evidence.hash || !privateRunOk) issue("finding_evidence_not_admitted", "Finding证据字节或归属未准入", [ref]);
-        if (!evidenceSource || evidenceSource.contentDigest !== evidence?.hash || evidenceSource.revision !== String(catalog?.version)) issue("finding_evidence_source_mismatch", "证据来源摘要或版本与冻结manifest不符", [ref]);
-      }
     }
   }
   for (const remediation of ir.remediation) {
@@ -683,21 +700,22 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
   }
   const remediationSet = new Set(remediationIds);
   if (remediationIds.length !== remediationSet.size || remediationSet.size !== ir.findings.length || !remediationIds.every(id => findingIds.has(id))) issue("remediation_mismatch", "修复建议必须与Finding一一对应", remediationIds);
-  if (ir.findings.length > 0 && String(ir.audit.reviewedBy ?? "") !== originalReviewer) issue("reviewer_identity_mismatch", "IR审核身份与权威Reviewer事实不符", [String(ir.audit.reviewedBy ?? "")]);
+  if (represented.size > 0 && String(ir.audit.reviewedBy ?? "") !== originalReviewer) issue("reviewer_identity_mismatch", "IR审核身份与权威Reviewer事实不符", [String(ir.audit.reviewedBy ?? "")]);
   const manifestReports = manifest.entries.filter(entry => entry.kind === "report" && entry.inclusion === "included").map(entry => entry.sourceId);
-  if (!manifestReports.every(reportRef => representedReports.has(reportRef))) issue("report_omitted", "权威final报告被报告IR遗漏", manifestReports.filter(reportRef => !representedReports.has(reportRef)));
+  if (!manifestReports.every(reportRef => represented.has(reportRef))) issue("report_omitted", "权威final报告被报告IR遗漏", manifestReports.filter(reportRef => !represented.has(reportRef)));
   return issues.sort((a, b) => `${a.code}:${a.sourceRefs.join("\n")}` < `${b.code}:${b.sourceRefs.join("\n")}` ? -1 : 1);
 }
-
 
 async function requireIndependentQa(tx: EbTransaction, engagementId: string, ir: EbFinalReportIr, input: EbReportQaCommitRequest): Promise<void> {
   const qaPrincipalId = input.qaPrincipalId, approvalId = input.reviewerApprovalId;
   const original = String(ir.audit.reviewedBy ?? "");
   if (!qaPrincipalId || !approvalId || qaPrincipalId === original) throw new DomainError("qa_not_independent", "QA主体必须独立于原Reviewer");
+  const binding = await tx.sql.get<{ authorization_ref: string }>("SELECT authorization_ref FROM eb_processing_bindings WHERE job_id=?", input.execution.jobId);
   const row = await tx.sql.get<{ approved_by: string; body: string }>("SELECT approved_by,body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, approvalId);
   const authorization = row ? JSON.parse(row.body) as { roles?: string[]; subjectPrincipal?: string; expiresAt?: string } : undefined;
   const frozen = input.execution.input as { request?: { qaPrincipalId?: string } };
-  if (!authorization?.roles?.includes("qa") || authorization.subjectPrincipal !== qaPrincipalId || frozen.request?.qaPrincipalId !== qaPrincipalId || !authorization.expiresAt || Date.parse(authorization.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("qa_not_independent", "QA主体未绑定有效qa行政授权或冻结Job");
+  if (binding?.authorization_ref !== approvalId || authorization?.subjectPrincipal !== qaPrincipalId || frozen.request?.qaPrincipalId !== qaPrincipalId) throw new DomainError("qa_not_independent", "QA授权、冻结Job与请求主体不一致");
+  if (!authorization?.roles?.includes("qa") || !authorization.expiresAt || Date.parse(authorization.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("qa_not_independent", "QA主体未绑定有效qa行政授权");
   if (!row?.approved_by || row.approved_by === qaPrincipalId) throw new DomainError("qa_not_independent", "QA批准人与主体未分离");
 }
 
@@ -706,6 +724,7 @@ function requireFrozenReportJob<T extends { execution: EbJobExecution; requestId
   const { execution: _execution, ...request } = input;
   if (frozen?.version !== version || !frozen.request || digest(frozen.request) !== digest(request as unknown as JsonObject)) throw new DomainError("conflict", "报告提交与冻结Job输入不符");
 }
+
 
 async function requireWritableReportPhase(tx: EbTransaction, engagementId: string, generation: number): Promise<void> {
   const row = await tx.sql.get<{ phase: string }>("SELECT phase FROM eb_finalizations WHERE engagement_id=? AND execution_generation=?", engagementId, generation);
