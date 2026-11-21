@@ -628,8 +628,8 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
   let originalReviewer: string | null = null;
   const auditRepresented = Array.isArray(ir.audit.representedReportRefs) ? ir.audit.representedReportRefs.filter(value => typeof value === "string") : [];
   for (const reportRef of auditRepresented) {
-    const row = await tx.sql.get<{ report_revision: number; submission_kind: string; payload_hash: string; assignment_id: string; task_manifest: string; review_case_id: string | null; snapshot_hash: string | null; snapshot_body: string | null; run_id: string; attempt_id: string; session_id: string }>(
-      "SELECT r.report_revision,r.submission_kind,r.payload_hash,r.assignment_id,r.run_id,r.attempt_id,r.session_id,a.task_manifest,c.review_case_id,c.snapshot_hash,c.snapshot_body FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id LEFT JOIN eb_review_cases c ON c.report_id=r.report_id AND c.report_revision=r.report_revision WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?",
+    const row = await tx.sql.get<{ report_revision: number; submission_kind: string; payload_hash: string; assignment_id: string; task_manifest: string; review_case_id: string | null; snapshot_hash: string | null; snapshot_revision: number | null; snapshot_body: string | null; run_id: string; attempt_id: string; session_id: string }>(
+      "SELECT r.report_revision,r.submission_kind,r.payload_hash,r.assignment_id,r.run_id,r.attempt_id,r.session_id,a.task_manifest,c.review_case_id,c.snapshot_hash,c.snapshot_revision,c.snapshot_body FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id LEFT JOIN eb_review_cases c ON c.report_id=r.report_id AND c.report_revision=r.report_revision WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?",
       engagementId, reportRef,
     );
     const reportSource = manifest.entries.find(entry => entry.kind === "report" && entry.sourceId === reportRef && entry.inclusion === "included");
@@ -639,7 +639,7 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
       continue;
     }
     const reviewSource = manifest.entries.find(entry => entry.kind === "review" && entry.sourceId === row.review_case_id && entry.inclusion === "included");
-    if (!reviewSource || reviewSource.contentDigest !== row.snapshot_hash) issue("finding_review_source_mismatch", "审核来源摘要与冻结manifest不符", [row.review_case_id ?? reportRef]);
+    if (!reviewSource || reviewSource.contentDigest !== row.snapshot_hash || reviewSource.revision !== String(row.snapshot_revision)) issue("finding_review_source_mismatch", "审核来源修订或摘要与冻结manifest不符", [row.review_case_id ?? reportRef]);
     const snapshot = row.snapshot_body ? JSON.parse(row.snapshot_body) as {
       reviewCaseId?: string; solverFence?: { runId: string; attemptId: string };
       historyWatermark?: { sessionId: string; throughSequence: number };

@@ -282,6 +282,20 @@ for (const scenario of ["不存在资产", "非关联资产", "重复资产", "�
   }, 90_000);
 }
 
+async function replaceFixtureManifest(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0], base: Awaited<ReturnType<typeof sealSuccessfulReview>>, manifest: typeof base.manifest) {
+  // 受控SQLite来源夹具：重算清单摘要并绑定封板引用，不改生产冻结规则。
+  for (const inclusion of ["included", "superseded", "excluded", "unresolved"] as const) manifest.totals[inclusion] = manifest.entries.filter(entry => entry.inclusion === inclusion).length;
+  manifest.totals.total = manifest.entries.length;
+  const { snapshotId: _snapshotId, digest: _digest, ...manifestBody } = manifest;
+  manifest.digest = digest(manifestBody as unknown as JsonObject);
+  await f.driver.run("UPDATE eb_source_manifests SET manifest_digest=?,body=? WHERE engagement_id=?", manifest.digest, JSON.stringify(manifest), base.p.engagementId);
+  const { digest: _manifestDigest, ...snapshot } = manifest;
+  await f.driver.run("UPDATE eb_source_snapshots SET body=? WHERE snapshot_id=?", JSON.stringify(snapshot), manifest.snapshotId);
+  await f.driver.run("UPDATE eb_finalizations SET source_manifest_digest=?,body=json_set(body,'$.sourceManifestDigest',?) WHERE engagement_id=?", manifest.digest, manifest.digest, base.p.engagementId);
+  base.sealed.sourceManifestDigest = manifest.digest;
+  base.manifest = manifest;
+}
+
 for (const kind of ["report", "review", "evidence"] as const) for (const inclusion of ["superseded", "excluded", "unresolved"] as const) {
   test(`权威QA拒绝${inclusion}的${kind}支持结论`, async () => {
     await withEbAuthority(async f => {
@@ -290,17 +304,7 @@ for (const kind of ["report", "review", "evidence"] as const) for (const inclusi
       const manifest = structuredClone(base.manifest);
       const sourceId = kind === "report" ? reportRef : kind === "review" ? base.query.reviewCaseId : base.evidence.content_ref;
       manifest.entries.find(entry => entry.kind === kind && entry.sourceId === sourceId)!.inclusion = inclusion;
-      // 受控SQLite来源夹具：重算清单摘要并绑定封板引用，只改变结论支持分类。
-      manifest.totals.included -= 1;
-      manifest.totals[inclusion] += 1;
-      const { snapshotId: _snapshotId, digest: _digest, ...manifestBody } = manifest;
-      manifest.digest = digest(manifestBody as unknown as JsonObject);
-      await f.driver.run("UPDATE eb_source_manifests SET manifest_digest=?,body=? WHERE engagement_id=?", manifest.digest, JSON.stringify(manifest), base.p.engagementId);
-      const { digest: _manifestDigest, ...snapshot } = manifest;
-      await f.driver.run("UPDATE eb_source_snapshots SET body=? WHERE snapshot_id=?", JSON.stringify(snapshot), manifest.snapshotId);
-      await f.driver.run("UPDATE eb_finalizations SET source_manifest_digest=?,body=json_set(body,'$.sourceManifestDigest',?) WHERE engagement_id=?", manifest.digest, manifest.digest, base.p.engagementId);
-      base.sealed.sourceManifestDigest = manifest.digest;
-      base.manifest = manifest;
+      await replaceFixtureManifest(f, base, manifest);
       const ir = buildIr(base, 1, base.evidence.content_ref, reportRef);
       ir.limitations = [...ir.limitations, ...(inclusion === "superseded" ? [] : [`source:${sourceId}:${inclusion}`])].sort();
       const result = await qaFixture(base, ir);
@@ -335,5 +339,19 @@ for (const includeIncremental of [false, true]) test(`增量历史不能作为re
     const result = await qaFixture(base, ir);
     expect(result.status).toBe("qa_failed");
     expect(result.issues).toContainEqual(expect.objectContaining({ code: includeIncremental ? "represented_report_mismatch" : "report_omitted" }));
+  });
+}, 90_000);
+
+
+test("权威QA拒绝摘要正确但冻结审核revision不匹配", async () => {
+  await withEbAuthority(async f => {
+    const base = await sealSuccessfulReview(f);
+    const manifest = structuredClone(base.manifest);
+    const review = manifest.entries.find(entry => entry.kind === "review" && entry.sourceId === base.query.reviewCaseId)!;
+    review.revision = String(Number(review.revision) + 1);
+    await replaceFixtureManifest(f, base, manifest);
+    const ir = buildIr(base, 1, base.evidence.content_ref, `${base.snapshot.reportId}@${base.accepted.reportRevision}`);
+    const qa = await qaFixture(base, ir);
+    expect(qa).toMatchObject({ status: "qa_failed", issues: [expect.objectContaining({ code: "finding_review_source_mismatch", sourceRefs: [base.query.reviewCaseId] })] });
   });
 }, 90_000);
