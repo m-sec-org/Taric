@@ -170,7 +170,7 @@ for (const field of ["多项", "漏项", "hash", "状态"]) {
 test("查询拒绝快照正文篡改且存储元数据与真实布局一致", async () => {
  await withEbAuthority(async (f: Fixture) => {
   const r = await ready(f); await f.dispatch("eb.review.freeze", f.host, r.freeze);
-   expect((await f.driver.get("SELECT value FROM metadata WHERE key='storage_format'")).value).toBe("authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/18");
+  expect((await f.driver.get("SELECT value FROM metadata WHERE key='storage_format'")).value).toBe("authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/19");
   await f.driver.run("UPDATE eb_review_cases SET snapshot_body=json_set(snapshot_body,'$.solverSession','伪造会话')");
   await expect(f.dispatch("eb.review.query", f.host, r.query)).rejects.toMatchObject({ code: "conflict" });
  });

@@ -1,4 +1,4 @@
-import type { EbPrincipal, JsonObject, JsonValue, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
+import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { scopeTargetContains } from "../scope-revision.js";
@@ -264,6 +264,52 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
       effects.push({ assetId: asset.assetId, testItemId: testItem.testItemId, cellId: cell.cellId, assignmentId: assignment.assignmentId!, jobId: assignment.jobId!, workItemId: assignment.workItemId! });
     }
     effect = { kind: "assignments", assignments: effects };
+  } else if (content.kind === "continue_assignment") {
+    const review = await tx.sql.get<{ assignment_id: string; snapshot_hash: string | null; snapshot_body: string | null; phase: string }>("SELECT assignment_id,snapshot_hash,snapshot_body,phase FROM eb_review_cases WHERE engagement_id=? AND review_case_id=?", principal.engagementId, content.reviewCaseId);
+    if (!review?.snapshot_body || !review.snapshot_hash || review.phase !== "awaiting_planner") reject("continuation缺少完整待规划审核快照");
+    const snapshot = JSON.parse(review.snapshot_body) as { assignmentId?: string; solverFence?: JsonObject; missingChecklistItems?: string[]; reviewItems?: Array<{ itemId?: string }> };
+    if (snapshot.assignmentId !== review.assignment_id || !snapshot.solverFence) reject("continuation审核快照缺少原执行绑定");
+    const predecessor = await tx.sql.get<{ assignment_id: string; job_id: string; phase: string; revision: number; task_manifest: string; scope_revision: string }>("SELECT a.assignment_id,a.job_id,a.phase,a.revision,a.task_manifest,a.scope_revision FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.engagement_id=? AND a.assignment_id=?", principal.engagementId, review.assignment_id);
+    const predecessorJob = predecessor ? await tx.sql.get<{ status: string; active_run_ref: string | null }>("SELECT status,active_run_ref FROM eb_jobs WHERE engagement_id=? AND job_id=?", principal.engagementId, predecessor.job_id) : undefined;
+    if (!predecessor || !predecessorJob || predecessor.phase !== "awaiting_planner" || predecessorJob.status !== "completed" || predecessorJob.active_run_ref !== null) reject("continuation前身分派未完整停止");
+    if (await tx.sql.get("SELECT 1 FROM eb_assignment_continuations WHERE engagement_id=? AND predecessor_assignment_id=?", principal.engagementId, predecessor.assignment_id)) reject("分派已有唯一后继continuation");
+    const reviewers = await tx.sql.all<{ status: string; result_body: string | null; item_ids: string }>("SELECT status,result_body,item_ids FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=?", principal.engagementId, content.reviewCaseId);
+    if (!reviewers.length || reviewers.some(row => row.status !== "completed" || !row.result_body)) reject("continuation缺少完整独立审核结果");
+    const nonVerified = new Set<string>(), covered = new Set<string>();
+    for (const row of reviewers) {
+      const result = JSON.parse(row.result_body!) as { items?: Array<{ itemId?: string; verdict?: string }> };
+      for (const item of result.items ?? []) {
+        if (typeof item.itemId !== "string") continue;
+        covered.add(item.itemId);
+        if (item.verdict !== "verified") nonVerified.add(item.itemId);
+      }
+    }
+    for (const itemId of snapshot.missingChecklistItems ?? []) nonVerified.add(itemId);
+    const expectedItems = (snapshot.reviewItems ?? []).map(item => item.itemId).filter((itemId): itemId is string => typeof itemId === "string").sort();
+    if (JSON.stringify([...covered].sort()) !== JSON.stringify(expectedItems)) reject("continuation审核分片未完整覆盖快照");
+    const expectedMissing = [...nonVerified].sort();
+    if (expectedMissing.length === 0) reject("全部verified的报告不得绕过原继续门");
+    if (JSON.stringify([...content.missingItemIds].sort()) !== JSON.stringify(expectedMissing)) reject("continuation_missing清单与权威审核事实不符");
+    const fence = snapshot.solverFence as { runId?: string; attemptId?: string };
+    if (typeof fence.runId !== "string" || typeof fence.attemptId !== "string") reject("审核快照缺少旧Run栅栏");
+    const stop = await tx.sql.get<{ status: string; receipt_ref: string | null }>("SELECT status,receipt_ref FROM eb_runtime_effects WHERE engagement_id=? AND assignment_id=? AND run_id=? AND attempt_id=? AND kind='stop'", principal.engagementId, predecessor.assignment_id, fence.runId, fence.attemptId);
+    if (!stop || stop.status !== "applied" || !stop.receipt_ref) reject("continuation旧Run缺少已确认物理停止");
+    const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE engagement_id=? AND run_id=?", principal.engagementId, fence.runId);
+    if (!run || !["completed", "failed", "cancelled", "lost"].includes(run.status)) reject("continuation旧Run仍未终结");
+    const root = budgets.find(b => b.accountId === principal.engagementId)!, auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`)!;
+    const budget = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };
+    for (const key of ["tokens", "bytes", "costMicros"] as const) budget[key] = Math.min(Number(context.solver.budget[key]), root.limits[key] - root.reserved[key] - root.consumed[key], auth.limits[key] - auth.reserved[key] - auth.consumed[key]);
+    if (budget.currency !== root.limits.currency || budget.currency !== auth.limits.currency || [budget.tokens, budget.bytes, budget.costMicros].some(value => !Number.isSafeInteger(value) || value <= 0)) reject("continuation独立Solver预算不可用");
+    const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
+    const oldManifest = JSON.parse(predecessor.task_manifest) as JsonObject;
+    const taskManifest = { ...oldManifest, title: `continuation：${predecessor.assignment_id}`, objective: `${String(oldManifest.objective ?? "")}；本任务是权威审核确认missing后的新执行，前身为${predecessor.assignment_id}/${predecessor.job_id}/${fence.runId}。` } as EbTaskManifest;
+    const successor = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:continuation:${job.job_id}:${predecessor.assignment_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: input.solverProcessingAuthorizationRef, deadlineAt, budget, taskManifest });
+    const handedOff = await tx.sql.run("UPDATE eb_assignments SET phase='handed_off',revision=revision+1 WHERE engagement_id=? AND assignment_id=? AND revision=? AND phase='awaiting_planner'", principal.engagementId, predecessor.assignment_id, predecessor.revision);
+    if (handedOff.changes !== 1) reject("continuation前身分派移交CAS失败");
+    const controlAdvanced = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'", principal.engagementId, Number(successor.revision), control.manager_epoch);
+    if (controlAdvanced.changes !== 1) reject("continuation控制修订CAS失败");
+    await tx.sql.run("INSERT INTO eb_assignment_continuations(engagement_id,predecessor_assignment_id,predecessor_job_id,predecessor_run_id,successor_assignment_id,successor_job_id,review_case_id,snapshot_hash,decision_id,missing_item_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", principal.engagementId, predecessor.assignment_id, predecessor.job_id, fence.runId, successor.assignmentId, successor.jobId, content.reviewCaseId, review.snapshot_hash, decisionId, canonicalJson(json(content.missingItemIds)), await tx.sql.now());
+    effect = { kind: "assignment_continuation", predecessorAssignmentId: predecessor.assignment_id, successorAssignmentId: successor.assignmentId!, jobId: successor.jobId!, workItemId: successor.workItemId!, reviewCaseId: content.reviewCaseId, missingItemIds: [...content.missingItemIds].sort() };
   } else if (content.kind === "pause_project") {
     if (!Number.isSafeInteger(context.product.revision + 1) || !Number.isSafeInteger(control.revision + 1)) reject("规划暂停修订已经超出安全整数范围");
     effect = { kind: "project_paused", revision: context.product.revision + 1, controlRevision: control.revision + 1 };
@@ -275,7 +321,7 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     if (!equal(effect, { kind: "project_paused", ...state })) reject("规划暂停实际修订与结果效果不符");
   }
   const actualControl = await requireControl(tx.sql, principal.engagementId, principal.id);
-  const expectedRevision = control.revision + (effect.kind === "assignments" ? (effect.assignments as JsonValue[]).length : Number(effect.kind === "project_paused"));
+  const expectedRevision = control.revision + (effect.kind === "assignments" ? (effect.assignments as JsonValue[]).length : effect.kind === "assignment_continuation" ? 2 : Number(effect.kind === "project_paused"));
   if (actualControl.revision !== expectedRevision) reject("规划批次实际控制修订与效果不符");
   const receipt = { version: "eb.planner.commit/1", engagementId: principal.engagementId, jobId: job.job_id, decisionId, decisionDigest, kind: content.kind, resultRef: result.resultRef!, resultDigest: result.resultDigest!, currentControlRevision: actualControl.revision, effect };
   validateContract("plannerCommitResult", receipt);

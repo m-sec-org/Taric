@@ -6301,7 +6301,8 @@
             "dispatch",
             "hold",
             "pause_project",
-            "seal_ready"
+            "seal_ready",
+            "continue_assignment"
           ]
         },
         "targets": {
@@ -6340,6 +6341,20 @@
         "policyDigest": {
           "type": "string",
           "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "missingItemIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true
         }
       },
       "required": [
@@ -6402,6 +6417,64 @@
               }
             },
             "type": "object"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "continue_assignment"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "reviewCaseId": {
+                "$ref": "#/$defs/uuidV7"
+              },
+              "missingItemIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "minItems": 1,
+                "maxItems": 100,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "reviewCaseId",
+              "missingItemIds"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "continue_assignment"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "reviewCaseId": false,
+              "missingItemIds": false
+            }
           }
         }
       ]
@@ -6679,7 +6752,8 @@
             "dispatch",
             "hold",
             "pause_project",
-            "seal_ready"
+            "seal_ready",
+            "continue_assignment"
           ]
         },
         "targets": {
@@ -6713,6 +6787,20 @@
           "minLength": 1,
           "maxLength": 4096,
           "pattern": "\\S"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "missingItemIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true
         }
       },
       "required": [
@@ -6764,6 +6852,64 @@
                 "type": "array",
                 "maxItems": 0
               }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "continue_assignment"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "reviewCaseId": {
+                "$ref": "#/$defs/uuidV7"
+              },
+              "missingItemIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "minItems": 1,
+                "maxItems": 100,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "reviewCaseId",
+              "missingItemIds"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "continue_assignment"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "reviewCaseId": false,
+              "missingItemIds": false
             }
           }
         }
@@ -6859,7 +7005,8 @@
             "dispatch",
             "hold",
             "pause_project",
-            "seal_ready"
+            "seal_ready",
+            "continue_assignment"
           ]
         },
         "resultRef": {
@@ -6971,6 +7118,50 @@
               },
               "required": [
                 "kind"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "assignment_continuation"
+                },
+                "predecessorAssignmentId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "successorAssignmentId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "jobId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "workItemId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "reviewCaseId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "missingItemIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "kind",
+                "predecessorAssignmentId",
+                "successorAssignmentId",
+                "jobId",
+                "workItemId",
+                "reviewCaseId",
+                "missingItemIds"
               ]
             }
           ]
@@ -7146,6 +7337,66 @@
                 },
                 "required": [
                   "kind"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "continue_assignment"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "effect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "assignment_continuation"
+                  },
+                  "predecessorAssignmentId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "successorAssignmentId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "jobId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "workItemId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "reviewCaseId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "missingItemIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "predecessorAssignmentId",
+                  "successorAssignmentId",
+                  "jobId",
+                  "workItemId",
+                  "reviewCaseId",
+                  "missingItemIds"
                 ]
               }
             }

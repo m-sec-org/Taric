@@ -8,7 +8,8 @@ export type PlannerAuthorizationQueryResult = { selection: PlannerAuthorizationS
 export type PlannerDecisionTarget = { assetId: string; testItemIds: string[] };
 export type PlannerDecisionContent =
   | { kind: "dispatch"; targets: PlannerDecisionTarget[]; reason: string }
-  | { kind: "hold" | "pause_project" | "seal_ready"; targets: []; reason: string };
+  | { kind: "hold" | "pause_project" | "seal_ready"; targets: []; reason: string }
+  | { kind: "continue_assignment"; reviewCaseId: string; missingItemIds: string[]; targets: []; reason: string };
 export type PlannerModelEvidence = { providerAttemptId: string; sessionId: string; inputContextRevision: number; outputContextRevision: number; assistantSequence: number };
 export type PlannerCommitRequest = { version: "eb.planner.commit/1"; engagementId: string; requestId: string; execution: EbJobExecution; decision: PlannerDecision; modelEvidence: PlannerModelEvidence };
 export type PlannerAssignmentEffect = { assetId: string; testItemId: string; cellId: string; assignmentId: string; jobId: string; workItemId: string };
@@ -18,6 +19,7 @@ export type PlannerCommitResult = PlannerCommitResultBase & (
   | { kind: "hold"; effect: { kind: "none" } }
   | { kind: "pause_project"; effect: { kind: "project_paused"; revision: number; controlRevision: number } }
   | { kind: "seal_ready"; effect: { kind: "seal_intent" } }
+  | { kind: "continue_assignment"; effect: { kind: "assignment_continuation"; predecessorAssignmentId: string; successorAssignmentId: string; jobId: string; workItemId: string; reviewCaseId: string; missingItemIds: string[] } }
 );
 export type PlannerStoredCommitResult = PlannerCommitResult | (PlannerCommitResultBase & (
   | { kind: "dispatch"; effect: { kind: "assignment"; assignmentId: string; jobId: string; workItemId: string } }
