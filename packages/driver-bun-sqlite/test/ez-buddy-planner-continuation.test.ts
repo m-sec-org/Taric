@@ -114,6 +114,15 @@ test("missing证据的权威continuation保留旧账目并创建可领取后继"
     expect(successorExecution.fence.attemptId).not.toBe(execution.fence.attemptId);
     const lineage = await f.driver.get("SELECT * FROM eb_assignment_continuations WHERE engagement_id=?", p.engagementId);
     expect(lineage).toMatchObject({ predecessor_assignment_id: assignment.assignmentId, successor_assignment_id: successor.successorAssignmentId, review_case_id: query.reviewCaseId, snapshot_hash: snapshot.snapshotHash });
+    const residual = await f.dispatch("eb.residual.query", p.host, { engagementId: p.engagementId, subjectId: assignment.assignmentId });
+    expect(residual.subjectRevision).toMatch(/^sha256:[0-9a-f]{64}$/);
+    const residualControl = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    await f.dispatch("eb.residual.disposition", f.operator, {
+      engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: residualControl.revision,
+      subjectId: assignment.assignmentId, subjectRevision: residual.subjectRevision, kind: "terminal",
+      evidenceRefs: [reportArtifact.content_ref], reason: "handed_off前身保留权威限制进入最终化清单",
+      limitations: ["前身报告不作为已验证结论"], approvedPolicyDigest: 哈希({ policy: "continuation残余处置" }), expiresAt: null,
+    });
     await f.closeAndReopen();
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     expect(await f.dispatch("eb.planner.commit", p.host, request)).toEqual(receipt);

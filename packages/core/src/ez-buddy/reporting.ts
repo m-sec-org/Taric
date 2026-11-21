@@ -115,13 +115,23 @@ async function residualSubjects(tx: EbTransaction, engagementId: string): Promis
     engagementId,
   );
   for (const assignment of assignments) if (terminalAssignmentPhases.has(assignment.phase)) {
-    subjects.push({ subjectId: assignment.assignment_id, subjectRevision: String(assignment.revision), kind: "terminal", originalStatus: assignment.phase });
+    subjects.push({
+      subjectId: assignment.assignment_id,
+      subjectRevision: digest({ assignmentId: assignment.assignment_id, revision: assignment.revision, phase: assignment.phase, taskManifest: JSON.parse(assignment.task_manifest) as JsonObject }),
+      kind: "terminal",
+      originalStatus: assignment.phase,
+    });
   }
   const reviews = await tx.sql.all<{ review_case_id: string; phase: string; snapshot_revision: number }>(
     "SELECT review_case_id,phase,snapshot_revision FROM eb_review_cases WHERE engagement_id=? AND phase IN ('manual_review','cancelled') ORDER BY review_case_id",
     engagementId,
   );
-  for (const review of reviews) subjects.push({ subjectId: review.review_case_id, subjectRevision: String(review.snapshot_revision), kind: "terminal", originalStatus: review.phase });
+  for (const review of reviews) subjects.push({
+    subjectId: review.review_case_id,
+    subjectRevision: digest({ reviewCaseId: review.review_case_id, snapshotRevision: review.snapshot_revision, phase: review.phase }),
+    kind: "terminal",
+    originalStatus: review.phase,
+  });
   return subjects;
 }
 
