@@ -20,6 +20,7 @@ import { digest } from "./digest.js";
 import { rememberRequest, priorRequest, requireNewExecution } from "./processing-authorization.js";
 import { validateArtifactSource, validatePrivateAssignment } from "./source-acl.js";
 import { validateExecution } from "./jobs.js";
+import { validateProcessingSources } from "./processing-sources.js";
 
 export type CandidateRow = {
   engagement_id: string;
@@ -217,15 +218,23 @@ async function updateCandidate(
   return candidateState(await candidateRow(tx, engagementId, candidateId));
 }
 
+async function validateCandidateExecution(tx: EbTransaction, principal: EbPrincipal, input: EbCandidateClaimInput, row: CandidateRow) {
+  const job = await validateExecution(tx, principal, input.execution);
+  const frozen = JSON.parse(job.input_body) as JsonObject;
+  const kind = row.consumer_kind === "planner" ? "planner" : row.consumer_kind === "evidence_admission" ? "review" : undefined;
+  if (!kind || job.kind !== kind || frozen.candidateId !== row.candidate_id || frozen.intakeSequence !== row.intake_sequence || frozen.consumerKind !== row.consumer_kind || frozen.policyRevision !== row.policy_revision) throw new DomainError("authorization_error", "候选消费责任与任务冻结身份不符");
+  if (digest(input.execution.input) !== input.inputDigest) throw new DomainError("stale_version", "候选消费输入摘要不符");
+  const binding = await validateProcessingSources(tx, job, JSON.parse(row.source_refs) as EbCandidateManifestItem["sourceRefs"]);
+  if (row.consumer_job_id !== null && row.processing_authorization_ref !== binding.authorization_ref) throw new DomainError("authorization_error", "候选处理授权与任务持久绑定不符");
+  return { job, binding };
+}
+
 export async function claimCandidate(tx: EbTransaction, principal: EbPrincipal, input: EbCandidateClaimInput): Promise<EbCandidateState> {
   const row = await candidateRow(tx, principal.engagementId, input.candidateId);
   if (row.revision !== input.expectedRevision) throw new DomainError("stale_version", "候选 revision 已过期");
+  const { job, binding } = await validateCandidateExecution(tx, principal, input, row);
   if (row.consumer_job_id === input.execution.jobId && row.consumer_state === "running") return candidateState(row);
   if (row.consumer_state !== "pending") throw new DomainError("conflict", "候选不是待消费状态");
-  const job = await validateExecution(tx, principal, input.execution);
-  if (job.engagement_id !== principal.engagementId || digest(input.execution.input) !== input.inputDigest) throw new DomainError("stale_version", "候选消费任务或输入摘要不符");
-  const binding = await tx.sql.get<{ authorization_ref: string }>("SELECT authorization_ref FROM eb_processing_bindings WHERE job_id=? AND work_item_id=?", job.job_id, job.work_item_id);
-  if (!binding) throw new DomainError("authorization_error", "候选消费任务缺少处理授权");
   return updateCandidate(tx, principal.engagementId, input.candidateId, row.revision, {
     revision: row.revision + 1,
     trust_state: "pending",
@@ -240,7 +249,7 @@ export async function stageCandidate(tx: EbTransaction, principal: EbPrincipal, 
   if (prior) return prior as unknown as EbCandidateState;
   const row = await candidateRow(tx, principal.engagementId, input.candidateId);
   if (row.revision !== input.expectedRevision || row.consumer_state !== "running" || row.consumer_job_id !== input.execution.jobId) throw new DomainError("stale_version", "候选消费责任已变化");
-  await validateExecution(tx, principal, input.execution);
+  await validateCandidateExecution(tx, principal, input, row);
   const next = await updateCandidate(tx, principal.engagementId, input.candidateId, row.revision, {
     revision: row.revision + 1,
     trust_state: "reviewing",
@@ -253,7 +262,7 @@ export async function resolveCandidate(tx: EbTransaction, principal: EbPrincipal
   if (prior) return prior as unknown as EbCandidateState;
   const row = await candidateRow(tx, principal.engagementId, input.candidateId);
   if (row.revision !== input.expectedRevision || !["running", "manual_review"].includes(row.consumer_state) || row.consumer_job_id !== input.execution.jobId) throw new DomainError("stale_version", "候选消费责任已变化");
-  await validateExecution(tx, principal, input.execution);
+  await validateCandidateExecution(tx, principal, input, row);
   if (digest(input.execution.input) !== input.inputHash) throw new DomainError("stale_version", "候选处置与冻结输入不符");
   let disposition: EbCandidateState["scopeDisposition"];
   if (input.decision === "admit") {

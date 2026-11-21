@@ -1,5 +1,4 @@
 import type {
-  EbBoardChange,
   EbBoardCommitInput,
   EbBoardItem,
   EbBoardProposal,
@@ -13,8 +12,9 @@ import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
 import { digest } from "./digest.js";
 import { rememberRequest, priorRequest, requireControl, requireNewExecution } from "./processing-authorization.js";
-import { validateArtifactSource, validatePrivateAssignment } from "./source-acl.js";
-import { commitJobResult } from "./jobs.js";
+import type { JobRow } from "./processing-authorization.js";
+import { validateProcessingSources } from "./processing-sources.js";
+import { commitJobResult, validateExecution } from "./jobs.js";
 
 export type BoardRow = {
   engagement_id: string;
@@ -136,33 +136,31 @@ function applyBoardChanges(items: readonly EbBoardItem[], proposal: EbBoardPropo
   return [...current.values()].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
 }
 
-async function validateBoardSource(tx: EbTransaction, engagementId: string, source: EbCandidateSourceRef): Promise<void> {
-  try {
-    const catalog = await validateArtifactSource(tx, engagementId, source);
-    if (source.visibility === "assignment_private") await validatePrivateAssignment(tx, engagementId, source.assignmentId!, catalog);
-  } catch (error) {
-    if (error instanceof DomainError && error.code === "authorization_error") throw new DomainError("source_acl_denied", "看板来源 ACL 无效");
-    throw error;
-  }
-}
-
-async function validateProposal(tx: EbTransaction, input: EbBoardCommitInput, proposal: EbBoardProposal): Promise<EbBoardItem[]> {
+async function validateProposal(tx: EbTransaction, input: EbBoardCommitInput, proposal: EbBoardProposal, job: JobRow, frozenSources: EbCandidateSourceRef[]): Promise<EbBoardItem[]> {
   const items = applyBoardChanges(JSON.parse((await readBoard(tx, input)).items) as EbBoardItem[], proposal);
   const encoder = new TextEncoder();
   if (items.length > 32 || items.some((item) => encoder.encode(item.text).length > 2048)) throw new DomainError("board_budget_exceeded", "看板条目数或单条字节超限");
+  const sources = proposal.changes.flatMap((change) => change.op === "retire" ? change.sourceRefs : change.item.sourceRefs);
+  for (const source of sources) {
+    if (source.visibility === "assignment_private" && source.assignmentId !== input.assignmentId) throw new DomainError("source_acl_denied", "私有来源不属于当前看板分派");
+    if (!frozenSources.some((frozen) => frozen !== null && typeof frozen === "object" && frozen.ref === source.ref && frozen.hash === source.hash && frozen.watermark === source.watermark && frozen.visibility === source.visibility && frozen.assignmentId === source.assignmentId)) throw new DomainError("source_acl_denied", "来源不在看板任务的冻结集合中");
+  }
+  try {
+    await validateProcessingSources(tx, job, sources);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "authorization_error") throw new DomainError("source_acl_denied", "看板来源 ACL 或固定批准集合无效");
+    throw error;
+  }
   for (const change of proposal.changes) {
     if (change.op !== "retire") {
       const item = change.item;
-      if (item.visibility === "shared" && item.assignmentId !== null || item.visibility === "assignment_private" && !item.assignmentId) {
+      if (item.visibility === "shared" && item.assignmentId !== null || item.visibility === "assignment_private" && (!item.assignmentId || item.assignmentId !== input.assignmentId)) {
         throw new DomainError("source_acl_denied", "看板条目可见性与归属不一致");
       }
       for (const source of item.sourceRefs) {
-        await validateBoardSource(tx, input.engagementId, source);
         if (item.visibility === "shared" && source.visibility !== "shared") throw new DomainError("source_acl_denied", "共享看板不能引用私有来源");
         if (item.visibility === "assignment_private" && source.visibility === "assignment_private" && source.assignmentId !== item.assignmentId) throw new DomainError("source_acl_denied", "私有看板来源不属于该分工");
       }
-    } else {
-      for (const source of change.sourceRefs) await validateBoardSource(tx, input.engagementId, source);
     }
   }
   return items;
@@ -183,7 +181,20 @@ export async function commitBoard(tx: EbTransaction, principal: EbPrincipal, inp
     const assignment = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_assignments WHERE engagement_id=? AND assignment_id=?", input.engagementId, input.assignmentId);
     if (!assignment || assignment.revision !== input.assignmentRevision) throw new DomainError("stale_version", "看板分工 revision 已过期");
   }
-  const items = await validateProposal(tx, input, input.proposal);
+  const job = await tx.sql.get<JobRow>(
+    "SELECT * FROM eb_jobs WHERE engagement_id=? AND work_item_id=?",
+    input.engagementId,
+    input.fence.workItemId,
+  );
+  if (!job) throw new DomainError("job_not_found", "看板任务不存在");
+  if (job.kind !== "board") throw new DomainError("authorization_error", "看板只能由固定看板任务提交");
+  const executionInput = JSON.parse(job.input_body) as JsonObject;
+  if (digest(executionInput) !== input.inputDigest) throw new DomainError("stale_version", "看板输入摘要与任务不符");
+  const fields = ["engagementId", "scopeId", "assignmentId", "executionGeneration", "baseRevision", "assignmentRevision", "eventFrom", "eventThrough"] as const;
+  if (fields.some((field) => executionInput[field] !== input[field]) || !Array.isArray(executionInput.sourceRefs)) throw new DomainError("authorization_error", "看板提交与任务冻结范围或事件窗口不符");
+  const execution = { jobId: job.job_id, workItemId: job.work_item_id, kind: "board" as const, fence: input.fence, input: executionInput };
+  await validateExecution(tx, principal, execution);
+  const items = await validateProposal(tx, input, input.proposal, job, executionInput.sourceRefs as unknown as EbCandidateSourceRef[]);
   const next: EbBoardSnapshot = {
     ...input,
     revision: row.revision + 1,
@@ -209,21 +220,7 @@ export async function commitBoard(tx: EbTransaction, principal: EbPrincipal, inp
     digest(input as unknown as JsonObject),
     JSON.stringify(next),
   );
-  const job = await tx.sql.get<{ job_id: string; work_item_id: string; kind: string; input_body: string }>(
-    "SELECT job_id,work_item_id,kind,input_body FROM eb_jobs WHERE engagement_id=? AND work_item_id=?",
-    input.engagementId,
-    input.fence.workItemId,
-  );
-  if (!job) throw new DomainError("job_not_found", "看板任务不存在");
-  const executionInput = JSON.parse(job.input_body) as JsonObject;
-  if (digest(executionInput) !== input.inputDigest) throw new DomainError("stale_version", "看板输入摘要与任务不符");
-  await commitJobResult(tx, principal, {
-    jobId: job.job_id,
-    workItemId: job.work_item_id,
-    kind: job.kind as "board",
-    fence: input.fence,
-    input: executionInput,
-  }, next as unknown as JsonObject);
+  await commitJobResult(tx, principal, execution, next as unknown as JsonObject);
   await tx.sql.run(
     "UPDATE eb_boards SET revision=?,processed_watermark=?,items=?,freshness='current',gap_refs='[]',tokenizer_digest=? WHERE engagement_id=? AND scope_id=? AND revision=?",
     next.revision,
