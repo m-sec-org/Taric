@@ -696,6 +696,7 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
     if (evidenceSet.size !== finding.evidenceRefs.length) issue("finding_evidence_duplicate", "Finding证据引用重复", [finding.findingId]);
     const reviewSet = new Set(finding.reviewVerdictRefs);
     if (reviewSet.size !== finding.reviewVerdictRefs.length) issue("finding_review_duplicate", "Finding审核引用重复", [finding.findingId]);
+    if (finding.reportRefs.length === 0) issue("finding_report_missing", "Finding缺少报告来源绑定", [finding.findingId]);
     for (const reportRef of finding.reportRefs) {
       const facts = represented.get(reportRef);
       if (!facts) issue("finding_report_not_represented", "Finding报告未列入IR represented集合", [reportRef]);

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { digest, uuidv7 } from "@taric/core";
-import { createEbAssignment, withEbAuthority, prepareEbReport, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
+import { ackEbEffect, createEbAssignment, currentEbManager, withEbAuthority, prepareEbReport, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
 
 type Fixture = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
 const sha = (value: unknown) => digest(value);
@@ -73,6 +73,44 @@ async function ready(f: Fixture, options: { criteria?: string[] } = {}) {
     policyDigest: input.policyDigest, items: input.itemIds.map(itemId => ({ itemId, verdict: "verified" as const })),
   }));
   return { report, accepted, query, frozen, input: inputs[0]!, execution: executions[0]!, snapshot, result: results[0]!, inputs, executions, results, evidence };
+}
+
+type ReviewVerdictKind = "verified" | "blocked" | "missing" | "unsupported" | "contradictory";
+async function stoppedDecision(f: Fixture, verdicts: readonly ReviewVerdictKind[]) {
+  const r = await ready(f, { criteria: verdicts.map((_, index) => `审核项${index + 1}`) });
+  await f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.input.executionId, execution: r.execution });
+  const result = { ...r.result, items: r.result.items.map((item, index) => ({ ...item, verdict: verdicts[index]! })) };
+  await f.dispatch("eb.review.execution.result", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.input.executionId, expectedRevision: 0, result });
+  const assignment = await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId });
+  const target = { ...await currentEbManager(f), effectId: r.accepted.stopEffectId, runId: r.snapshot.solverFence.runId, fence: r.snapshot.solverFence, kind: "stop" as const };
+  const claim = await f.dispatch("eb.effect.claim", f.host, { ...target, requestId: uuidv7() });
+  const ack = await ackEbEffect(f, target, claim, { state: "unbound" }, "absent");
+  const decision = { version: 1, decisionId: uuidv7(), revision: 1, kind: "stop" as const, assignmentId: r.snapshot.assignmentId, reviewCaseId: r.query.reviewCaseId, snapshotHash: r.frozen.snapshotHash, reason: "按真实审核结论停止" };
+  return { assignment, request: {
+    engagementId: f.engagementId, requestId: uuidv7(), expectedAssignmentRevision: assignment.revision, decision,
+    physicalStop: { ...ack.request.proof.observation, assignmentId: r.snapshot.assignmentId, decisionId: decision.decisionId, runId: r.snapshot.solverFence.runId, attemptId: r.snapshot.solverFence.attemptId, generation: r.snapshot.solverFence.generation, managerEpoch: r.snapshot.solverFence.managerEpoch },
+  } };
+}
+
+for (const verdicts of [["missing"], ["unsupported"], ["contradictory"], ["blocked", "missing"], ["blocked", "unsupported"], ["blocked", "contradictory"]] as const) {
+  test(`停止决策拒绝未决审核且不改变分派：${verdicts.join("、")}`, async () => {
+    await withEbAuthority(async (f: Fixture) => {
+      const { assignment, request } = await stoppedDecision(f, verdicts);
+      await expect(f.dispatch("eb.assignment.decision.apply", f.host, request)).rejects.toMatchObject({ code: "conflict" });
+      expect(await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: request.decision.assignmentId })).toMatchObject({ phase: "awaiting_planner", revision: assignment.revision });
+      expect((await f.driver.get("SELECT count(*) AS total FROM eb_assignment_decisions WHERE assignment_id=?", request.decision.assignmentId)).total).toBe(0);
+    });
+  }, 30_000);
+}
+
+for (const [verdicts, phase] of [[["verified"], "verified_complete"], [["verified", "blocked"], "verified_blocked"]] as const) {
+  test(`停止决策保持确定审核的合法阶段：${phase}`, async () => {
+    await withEbAuthority(async (f: Fixture) => {
+      const { assignment, request } = await stoppedDecision(f, verdicts);
+      expect(await f.dispatch("eb.assignment.decision.apply", f.host, request)).toMatchObject({ phase, assignmentRevision: assignment.revision + 1 });
+      expect(await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: request.decision.assignmentId })).toMatchObject({ phase, revision: assignment.revision + 1 });
+    });
+  }, 30_000);
 }
 
 test("Reviewer意图结果未知查询跨进程持久且非法结果拒绝", async () => {

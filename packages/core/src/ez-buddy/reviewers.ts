@@ -272,6 +272,7 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   if (!aggregate?.complete) throw new DomainError("conflict", "Assignment 决策缺少完整确定性 Reviewer 分片结果");
   const reviewerItems = aggregate.items;
   if (decision.kind === "continue" && reviewerItems.some(item => item.verdict !== "verified")) throw new DomainError("conflict", "未全部通过的审核结果不能继续");
+  if (decision.kind === "stop" && reviewerItems.some(item => !["verified", "blocked"].includes(item.verdict))) throw new DomainError("conflict", "未决审核结果不能标记为验证停止");
   const assignment = await tx.sql.get<{ revision: number; phase: string; job_id: string; status: string }>("SELECT a.revision,a.phase,a.job_id,j.status FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.assignment_id=? AND a.engagement_id=?", decision.assignmentId, principal.engagementId);
   if (!assignment) throw new DomainError("authorization_error", "Assignment 不属于当前项目");
   const active = await tx.sql.get<{ active_run_ref: string | null }>("SELECT active_run_ref FROM eb_jobs WHERE job_id=? AND engagement_id=?", assignment.job_id, principal.engagementId);

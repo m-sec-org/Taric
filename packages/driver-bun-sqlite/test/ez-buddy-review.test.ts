@@ -8,9 +8,9 @@ import { join } from "node:path";
 import { prepareReview } from "../../core/dist/ez-buddy/reviews.js";
 type Fixture = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
 const assignmentSchema = compileSchema({ $defs: coreSchema.$defs, $ref: "#/$defs/ebAssignmentQueryResult" });
-async function ready(f: Fixture, missing = false, nullHash = false, watermark = 3) {
-  const a = await prepareEbReport(f, { chunkBytes: 8 });
-  const evidence = await uploadEbArtifact(f, a.sessionId, "证据原文字节", a.host, { chunkBytes: 5 });
+async function ready(f: Fixture, missing = false, nullHash = false, watermark = 3, text: { report?: string; evidence?: string } = {}) {
+  const a = await prepareEbReport(f, { chunkBytes: 8, ...(text.report === undefined ? {} : { bytes: text.report }) });
+  const evidence = await uploadEbArtifact(f, a.sessionId, text.evidence ?? "证据原文字节", a.host, { chunkBytes: 5 });
   const content = { ...a.content, historyWatermark: { ...a.content.historyWatermark, throughSequence: watermark }, checklistResults: missing ? [] : [{ itemId: "criterion:1", conclusion: "声明", evidenceRefs: [evidence.content_ref] }], evidenceRefs: [{ ref: evidence.content_ref, hash: nullHash ? null : evidence.content_hash }] };
   const { reportBytesBase64: _bytes, ...fields } = content;
   const request = { ...fields, reportArtifactRef: a.artifact.content_ref, payloadHash: ebDigest(content) };
@@ -24,6 +24,24 @@ async function ready(f: Fixture, missing = false, nullHash = false, watermark = 
   const freeze = { ...query, requestId: uuidv7(), expectedSnapshotRevision: 0, sourceWatermark: { ...request.historyWatermark } };
   return { a, evidence, request, accepted, query, freeze };
 }
+test.each(["报告", "证据"] as const)("冻结审核度量排除%s中的完整认证头和多项Cookie秘密", async (source) => {
+  await withEbAuthority(async (f: Fixture) => {
+    const sensitiveText = "Authorization: Bearer bearer-secret\r\nCookie: first=first-cookie-value; sessionid=session-cookie-secret\r\npassword='password-secret'\r\ntoken=\"token-secret\"\r\n公开标记 e\u0301";
+    const redactedText = 'Authorization: "[已脱敏]"\r\nCookie: "[已脱敏]"\r\npassword="[已脱敏]"\r\ntoken="[已脱敏]"\r\n公开标记 e\u0301';
+    const r = await ready(f, false, false, 0, {
+      report: source === "报告" ? sensitiveText : "报告公开正文", evidence: source === "证据" ? sensitiveText : "证据公开正文",
+    });
+    await f.dispatch("eb.review.freeze", f.host, r.freeze);
+    const snapshot = (await f.dispatch("eb.review.query", f.host, r.query)).currentSnapshot!;
+    const expectedText = JSON.stringify({
+      version: "host-review-item/1", criterion: { itemId: "criterion:1", text: "只访问回环目标" },
+      report: source === "报告" ? redactedText : "报告公开正文",
+      evidence: [{ ref: r.evidence.content_ref, text: source === "证据" ? redactedText : "证据公开正文" }],
+    });
+    expect(snapshot.checklistResults[0]!.evidenceRefs).toEqual([r.evidence.content_ref]);
+    expect(snapshot.reviewItems).toEqual([{ itemId: "criterion:1", redactedBytes: Buffer.byteLength(expectedText), tokenCount: Math.ceil(Buffer.byteLength(expectedText) / 4), contentHash: ebDigest(expectedText) }]);
+  });
+});
 test("最终报告冻结查询冷重开与同源幂等保留原始停止状态", async () => {
   await withEbAuthority(async (f: Fixture) => {
     const r = await ready(f, true, true);

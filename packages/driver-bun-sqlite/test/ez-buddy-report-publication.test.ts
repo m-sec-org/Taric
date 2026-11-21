@@ -118,6 +118,44 @@ test("非空权威Finding链路通过verified checklist准入并显式发布", a
   });
 }, 90_000);
 
+test("空报告引用Finding不能借用其他represented报告通过QA", async () => {
+  await withEbAuthority(async f => {
+    const base = await sealSuccessfulReview(f);
+    const writerAuth = await authorize(base, "writer"), qaAuth = await authorize(base, "qa", "QA独立审核员");
+    const reportRef = `${base.snapshot.reportId}@${base.accepted.reportRevision}`;
+    const ir = buildIr(base, 1, base.evidence.content_ref, reportRef);
+    const orphanFinding = { ...ir.findings[0]!, findingId: "finding:孤立", reportRefs: [], evidenceRefs: ["不存在的证据"], reviewVerdictRefs: ["不存在的审核"], coverageCellRefs: ["不存在的覆盖"] };
+    ir.findings.push(orphanFinding);
+    ir.summary.findings = 2;
+    ir.remediation.push({ findingId: orphanFinding.findingId, priority: "medium", action: "修复。" });
+    const markdown = renderAuthorityMarkdown(ir as never);
+    const writerRequest = { requestId: "报告Writer:孤立Finding", expectedRevision: base.sealed.revision, engagementId: base.p.engagementId, ir, markdownBase64: Buffer.from(markdown).toString("base64"), markdownDigest: sha256(markdown), renderDigest: digest(ir as never), createdAt: new Date().toISOString() };
+    const writerExecution = await job(base.local, "writer", String(writerAuth.processingAuthorizationRef), writerRequest as unknown as JsonObject);
+    await expect(base.local.dispatch("eb.report.writer.commit", base.p.host, { ...writerRequest, execution: writerExecution })).resolves.toMatchObject({ reportRevision: 1, status: "qa_running" });
+    const artifact = await base.local.dispatch("eb.report.revision.query", base.p.host, { engagementId: base.p.engagementId, finalReportRevision: 1 });
+    const qaRequest = {
+      requestId: "报告QA:孤立Finding", expectedRevision: base.sealed.revision + 1, engagementId: base.p.engagementId, finalReportRevision: 1,
+      executionGeneration: base.sealed.executionGeneration, sourceManifestDigest: base.sealed.sourceManifestDigest,
+      artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest, qaPrincipalId: "QA独立审核员",
+      reviewerApprovalId: String(qaAuth.processingAuthorizationRef),
+    };
+    const qaExecution = await job(base.local, "qa", String(qaAuth.processingAuthorizationRef), qaRequest as unknown as JsonObject);
+    const qa = await base.local.dispatch("eb.report.qa.commit", base.p.host, { ...qaRequest, execution: qaExecution });
+    expect(qa.status).toBe("qa_failed");
+    expect(qa.issues).toEqual([expect.objectContaining({ code: "finding_report_missing", sourceRefs: ["finding:孤立"] })]);
+    const failedRevision = await base.local.dispatch("eb.report.revision.query", base.p.host, { engagementId: base.p.engagementId, finalReportRevision: 1 });
+    expect(failedRevision.status).toBe("qa_failed");
+    const storedQa = await f.driver.get("SELECT passed,issues FROM eb_report_qa_records WHERE engagement_id=? AND report_revision=?", base.p.engagementId, 1);
+    expect(storedQa.passed).toBe(0);
+    expect(JSON.parse(storedQa.issues)).toEqual([expect.objectContaining({ code: "finding_report_missing", sourceRefs: ["finding:孤立"] })]);
+    await expect(base.local.dispatch("eb.report.publish", base.p.actor, {
+      requestId: "报告发布:孤立Finding", expectedRevision: base.sealed.revision + 2, engagementId: base.p.engagementId, finalReportRevision: 1,
+      executionGeneration: base.sealed.executionGeneration, artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest,
+      destination: "local_download", publicationId: "publication:孤立Finding", publishedAt: new Date().toISOString(),
+    })).rejects.toMatchObject({ code: "qa_required" });
+  });
+}, 90_000);
+
 test("伪零Finding不能掩盖represented report非verified审核", async () => {
   await withEbAuthority(async f => {
     const base = await sealSuccessfulReview(f);

@@ -21,7 +21,9 @@ export type ReviewPreparation = { prior?: JsonObject; source?: SourceBody; sourc
 export const EB_REVIEW_POLICY = { version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 } as const;
 
 function redactText(value: string): string {
-  return value.replace(/((?:["']?)(authorization|password|passwd|secret|token|cookie)(?:["']?)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&<>]+)/gi, "$1\"[已脱敏]\"");
+  return value
+    .replace(/^([\t ]*(?:authorization|cookie)[\t ]*:[\t ]*)[^\r\n]*/gim, "$1\"[已脱敏]\"")
+    .replace(/((?:["']?)(authorization|password|passwd|secret|token|cookie)(?:["']?)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&<>]+)/gi, "$1\"[已脱敏]\"");
 }
 
 export function reviewItemMetrics(source: SourceBody, materials: Map<string, string>): EbReviewSnapshot["reviewItems"] {
