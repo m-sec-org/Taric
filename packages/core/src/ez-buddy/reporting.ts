@@ -210,12 +210,15 @@ async function sourceWatermarks(tx: EbTransaction, engagementId: string): Promis
 async function buildSourceEntries(tx: EbTransaction, engagementId: string, generation: number, now: string): Promise<EbSourceEntry[]> {
   const entries: EbSourceEntry[] = [];
   const assignmentCells = new Map<string, string[]>();
+  const supersededAssignments = new Set((await tx.sql.all<{ predecessor_assignment_id: string }>(
+    "SELECT predecessor_assignment_id FROM eb_assignment_continuations WHERE engagement_id=?", engagementId,
+  )).map(row => row.predecessor_assignment_id));
   const push = (sourceId: string, kind: EbSourceEntry["kind"], revision: string, contentDigest: string, coverageCellRefs: string[], inclusion: EbSourceEntry["inclusion"], reason: string, evidenceRefs: string[] = []) => entries.push({ sourceId, kind, revision, contentDigest, coverageCellRefs: [...new Set(coverageCellRefs)].sort(), inclusion, reason, evidenceRefs });
   for (const row of await tx.sql.all<{ assignment_id: string; revision: number; task_manifest: string }>("SELECT assignment_id,revision,task_manifest FROM eb_assignments WHERE engagement_id=? ORDER BY assignment_id", engagementId)) {
     const manifest = JSON.parse(row.task_manifest) as JsonObject;
     const cells = Array.isArray(manifest.coverageCellRefs) ? manifest.coverageCellRefs.filter(value => typeof value === "string") as string[] : [];
     assignmentCells.set(row.assignment_id, cells);
-    push(row.assignment_id, "assignment", String(row.revision), digest(manifest), cells, "included", "权威分工输入");
+    push(row.assignment_id, "assignment", String(row.revision), digest(manifest), cells, supersededAssignments.has(row.assignment_id) ? "superseded" : "included", supersededAssignments.has(row.assignment_id) ? "权威continuation前身分工" : "权威分工输入");
   }
   for (const row of await tx.sql.all<{ run_id: string; generation: number; body: string; assignment_id: string | null }>(
     "SELECT w.run_id,w.generation,w.body,a.assignment_id FROM work_runs w LEFT JOIN eb_assignments a ON a.job_id=w.work_item_id WHERE w.engagement_id=? ORDER BY w.run_id",
@@ -223,13 +226,14 @@ async function buildSourceEntries(tx: EbTransaction, engagementId: string, gener
   )) {
     const body = JSON.parse(row.body) as JsonObject;
     const cells = row.assignment_id ? assignmentCells.get(row.assignment_id) ?? [] : [];
-    push(row.run_id, "run", String(row.generation), digest(body), cells, "included", "权威执行事实");
+    const runSuperseded = row.assignment_id !== null && supersededAssignments.has(row.assignment_id);
+    push(row.run_id, "run", String(row.generation), digest(body), cells, runSuperseded ? "superseded" : "included", runSuperseded ? "权威continuation前身执行" : "权威执行事实");
   }
   for (const row of await tx.sql.all<{ report_id: string; report_revision: number; payload_hash: string; assignment_id: string }>("SELECT report_id,report_revision,payload_hash,assignment_id FROM eb_reports WHERE engagement_id=? ORDER BY report_id,report_revision", engagementId)) {
-    push(`${row.report_id}@${row.report_revision}`, "report", String(row.report_revision), row.payload_hash, assignmentCells.get(row.assignment_id) ?? [], "included", "权威报告提交");
+    push(`${row.report_id}@${row.report_revision}`, "report", String(row.report_revision), row.payload_hash, assignmentCells.get(row.assignment_id) ?? [], supersededAssignments.has(row.assignment_id) ? "superseded" : "included", supersededAssignments.has(row.assignment_id) ? "权威continuation已替换前身报告" : "权威报告提交");
   }
   for (const row of await tx.sql.all<{ review_case_id: string; snapshot_revision: number; snapshot_hash: string | null; body: string; assignment_id: string }>("SELECT review_case_id,snapshot_revision,snapshot_hash,snapshot_body AS body,assignment_id FROM eb_review_cases WHERE engagement_id=? ORDER BY review_case_id,snapshot_revision", engagementId)) {
-    push(row.review_case_id, "review", String(row.snapshot_revision), row.snapshot_hash ?? digest(JSON.parse(row.body || "{}") as JsonObject), assignmentCells.get(row.assignment_id) ?? [], "included", "权威审核案");
+    push(row.review_case_id, "review", String(row.snapshot_revision), row.snapshot_hash ?? digest(JSON.parse(row.body || "{}") as JsonObject), assignmentCells.get(row.assignment_id) ?? [], supersededAssignments.has(row.assignment_id) ? "superseded" : "included", supersededAssignments.has(row.assignment_id) ? "权威continuation已替换前身审核" : "权威审核案");
   }
   for (const row of await tx.sql.all<{ decision_id: string; request_digest: string; job_id: string }>("SELECT decision_id,request_digest,job_id FROM eb_planner_decisions WHERE engagement_id=? ORDER BY decision_id", engagementId)) {
     push(row.decision_id, "decision", row.job_id, row.request_digest, [], "included", "权威 Planner 决定");

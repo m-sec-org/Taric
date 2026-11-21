@@ -123,6 +123,8 @@ test("missing证据的权威continuation保留旧账目并创建可领取后继"
       evidenceRefs: [reportArtifact.content_ref], reason: "handed_off前身保留权威限制进入最终化清单",
       limitations: ["前身报告不作为已验证结论"], approvedPolicyDigest: 哈希({ policy: "continuation残余处置" }), expiresAt: null,
     });
+    await f.dispatch("eb.job.commit", p.host, { engagementId: p.engagementId, requestId: uuidv7(), execution: successorExecution, result: { summary: "后继执行已收敛" } });
+    await 补充完整停止(f, p.engagementId, p.host, successorExecution.fence);
     await f.closeAndReopen();
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     expect(await f.dispatch("eb.planner.commit", p.host, request)).toEqual(receipt);
