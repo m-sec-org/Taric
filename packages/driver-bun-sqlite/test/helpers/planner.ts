@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { createPrincipal, uuidv7, digest } from "../../../core/dist/index.js";
 import { uploadEbArtifact, completeEbRecovery, signedReceipt } from "../../../core/test/helpers/ez-buddy.mjs";
 
-export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1, options: { promptDigest?: string; assetCount?: number } = {}) {
+export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1, options: { promptDigest?: string; assetCount?: number; credential?: boolean } = {}) {
   const engagement = await f.dispatch("eb.engagement.create", f.operator, { requestId: uuidv7(), expectedRevision: 0, name: "覆盖项目", clientProjectId: "客户一", testWindow: { startsAt: new Date(Date.now()-60000).toISOString(), endsAt: new Date(Date.now()+3600000).toISOString() }, authorizationMaterialRefs: [], roeRefs: [] });
   const engagementId = engagement.engagementId;
   const actor = createPrincipal("operator", f.operator.id, engagementId);
@@ -11,7 +11,13 @@ export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1
   const query = () => call("eb.engagement.query", {});
   const assets = await call("eb.asset.put", { requestId: uuidv7(), expectedRevision: 1, assets: Array.from({ length: options.assetCount ?? 1 }, (_, i) => ({ kind: "url", canonicalTarget: `http://127.0.0.1/${i}`, tags: [] })) });
   const items = await call("eb.test-item.put", { requestId: uuidv7(), expectedRevision: assets.revision, testItems: Array.from({ length: count }, (_, index) => ({ actionCategory: "读取", applicableAssetIds: assets.assets.map(a => a.assetId), acceptanceCriteria: [`保留响应${index}`], requiredEvidenceKinds: ["http"], riskTags: [] })) });
-  const scopeInput = { assetIds: assets.assets.map(a => a.assetId), excludedTargets: [], allowedActionCategories: ["读取"], forbiddenActions: ["destructive"], allowedProtocols: ["http"], allowedPorts: [80], validFrom: engagement.testWindow.startsAt, validUntil: null, credentialUseRule: { mode: "none", allowedRefs: [] }, sourceRefs: [], transportPolicy: { methods: ["GET", "POST"], dns: { require_pinned_addresses: true, reject_private_addresses: false, max_addresses: 1 }, redirects: { max_hops: 0, same_scope_only: true } } };
+  let credentialRef: string | undefined;
+  if (options.credential) {
+    const credentialSession = "规划批准凭据";
+    await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: credentialSession, root: join(f.contentRoot, "credentials", engagementId), mode: "host-session" });
+    credentialRef = (await uploadEbArtifact({ ...f, engagementId }, credentialSession, JSON.stringify({ credential: "规划命名凭据" }), host, { category: "task_credential" })).content_ref;
+  }
+  const scopeInput = { assetIds: assets.assets.map(a => a.assetId), excludedTargets: [], allowedActionCategories: ["读取"], forbiddenActions: ["destructive"], allowedProtocols: ["http"], allowedPorts: [80], validFrom: engagement.testWindow.startsAt, validUntil: null, credentialUseRule: credentialRef ? { mode: "named_refs_only", allowedRefs: [credentialRef] } : { mode: "none", allowedRefs: [] }, sourceRefs: [], transportPolicy: { methods: ["GET", "POST"], dns: { require_pinned_addresses: true, reject_private_addresses: false, max_addresses: 1 }, redirects: { max_hops: 0, same_scope_only: true } } };
   const request = { engagementId, requestId: uuidv7(), expectedRevision: items.revision, revision: scopeInput };
   const { buildScopeArtifact } = await import("../../../core/dist/index.js");
   const bytes = buildScopeArtifact(engagement, assets.assets, request, actor.id);
@@ -31,7 +37,7 @@ export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1
   const solver = await call("eb.processing.authorize", { requestId: uuidv7(), roles: ["solver"], sourceRefs: [], expiresAt: deadlineAt, budget, policyDigest: digest({ purpose: "solver" }), approvalRef: "测试批准模型" });
   const policy = { version: "eb.planner.input-policy/1", scopeRevision: scope.scope.scopeRevision, planRevision: plan.plan.planRevision, ...plan.plan.plannerPolicy, solverProcessingAuthorizationRef: solver.processingAuthorizationRef };
   const authorizationInput = { requestId: uuidv7(), roles: ["planner"], sourceRefs: [], expiresAt: deadlineAt, budget, policyDigest: digest(policy), approvalRef: "测试批准模型", plannerSnapshotPolicy: policy };
-  return { projected, ready, budget, solver, policy, authorizationInput, engagement, engagementId, actor, host, assets, items, scope, plan, artifact, bytes, query, call, request };
+  return { projected, ready, budget, solver, policy, authorizationInput, engagement, engagementId, actor, host, assets, items, scope, plan, artifact, bytes, credentialRef, query, call, request };
 }
 
 export async function createPlannerAssignment(f, p, cellIndex = 0) {

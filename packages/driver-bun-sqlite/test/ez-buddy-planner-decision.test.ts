@@ -74,6 +74,15 @@ test("两条SQLite连接争用同一规划决定仅建立一个效果", async ()
   });
 });
 
+test("派发任务继承范围命名凭据引用", async () => {
+  await withEbAuthority(async f => {
+    const { p, request } = await prepareDecision(f, "dispatch", { credential: true });
+    await f.dispatch("eb.planner.commit", p.host, request);
+    const solver = await f.driver.get("SELECT input_body FROM eb_jobs WHERE kind='solver'");
+    expect(JSON.parse(solver.input_body).taskManifest.credentialRefs).toEqual([p.credentialRef]);
+  });
+});
+
 for (const dimension of ["tokens", "bytes", "costMicros"] as const) test(`规划${dimension}三层余额归零时模型暂停拒绝且事务无副作用`, async () => {
   await withEbAuthority(async f => {
     const dispatch = f.dispatch;

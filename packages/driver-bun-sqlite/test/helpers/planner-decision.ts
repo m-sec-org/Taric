@@ -8,7 +8,7 @@ export const PLANNER_SYSTEM = "你是只读规划器，只返回一次受限 JSO
 
 export async function prepareQueuedDecision(f, options = {}) {
   const system = PLANNER_SYSTEM;
-  const p = await preparePlannerWorkbench(f, options.count ?? 1, options.concurrencyLimit ?? 1, { promptDigest: digest(system), assetCount: options.assetCount });
+  const p = await preparePlannerWorkbench(f, options.count ?? 1, options.concurrencyLimit ?? 1, { promptDigest: digest(system), assetCount: options.assetCount, ...(options.credential ? { credential: true } : {}) });
   p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
   await options.beforeTick?.(f, p);
   const auth = await p.call("eb.processing.authorize", p.authorizationInput);
