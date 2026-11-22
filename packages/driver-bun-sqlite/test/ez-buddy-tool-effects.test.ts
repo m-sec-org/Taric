@@ -12,6 +12,7 @@ test("原生推荐不能绑定工具请求号且原生授权没有本次创建�
     expect(first.recommendation_id).not.toBe(second.recommendation_id);
     const decision = await f.dispatch("action.host-decision", p.host, { engagement_id: p.engagementId, work_run_id: p.execution.fence.runId, generation: p.execution.fence.generation, action_id: first.recommendation_id, mode: "authorized_autonomous", status: "authorized", host_decision_ref: "批准工具动作" });
     expect(decision.created).toBeUndefined();
+    await expect(f.dispatch("action.host-decision", p.host, { engagement_id: p.engagementId, work_run_id: p.execution.fence.runId, generation: p.execution.fence.generation, action_id: first.recommendation_id, mode: "authorized_autonomous", status: "denied", host_decision_ref: "拒绝普通动作" })).rejects.toMatchObject({ code: "conflict" });
   });
 });
 
@@ -44,6 +45,63 @@ test("未知动作冷重开仍保留三层额度并在同一恢复集合中出�
     expect(accounts.every(a => a.reserved_bytes === 100 && a.consumed_bytes === 0)).toBe(true);
     const recovery = await f.dispatch("eb.manager.recovery.query", p.host, { engagementId: p.engagementId, limit: 100 });
     expect(recovery.items.some(item => item.domain === "action" && item.record.action_id === first.actionId && item.record.status === "unknown")).toBe(true);
+  });
+});
+
+test("发送前拒绝在历史执行上释放三层预留，冷重开后仍为同一终态", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    const permit = { ...p.begin.permit, reservation: { ...p.begin.permit.reservation, costMicros: 7 } };
+    const begin = { engagementId: p.engagementId, permit };
+    const begun = await f.dispatch("eb.action.begin", p.host, begin);
+    const identity = { engagementId: p.engagementId, requestId: permit.requestId, requestDigest: permit.requestDigest, effectId: permit.effectId };
+    const accounts = async () => (await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts;
+    const before = await accounts();
+    expect(before).toHaveLength(3);
+    for (const account of before) expect(account).toMatchObject({ reserved_tokens: 1, reserved_bytes: 100, reserved_cost_micros: 7 });
+    f.setClock(new Date(Date.parse(p.scope.scope.validUntil) + 1).toISOString());
+    const terminal = { actionId: begun.actionId, entry: { state: "rejected", permit } };
+    expect(await f.dispatch("eb.action.reject", p.host, identity)).toMatchObject({ created: true, ...terminal });
+    const settled = await accounts();
+    expect(settled).toHaveLength(3);
+    for (const account of settled) expect(account).toMatchObject({
+      reserved_tokens: 0, reserved_bytes: 0, reserved_cost_micros: 0,
+      consumed_tokens: 0, consumed_bytes: 0, consumed_cost_micros: 0,
+    });
+
+    await f.closeAndReopen();
+    expect(await f.dispatch("eb.action.reject", p.host, identity)).toMatchObject({ created: false, ...terminal });
+    expect(await f.dispatch("eb.action.begin", p.host, begin)).toMatchObject({ created: false, ...terminal });
+    expect(await f.dispatch("eb.action.query", p.host, { engagementId: p.engagementId, requestId: identity.requestId })).toMatchObject({ found: true, ...terminal });
+    expect(await accounts()).toEqual(settled);
+    await expect(f.dispatch("eb.action.reject", p.host, { ...identity, requestDigest: digest({ changed: true }) })).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(f.dispatch("eb.action.unknown", p.host, { ...identity, reason: "未知" })).rejects.toMatchObject({ code: "conflict" });
+    await expect(f.dispatch("eb.action.result", p.host, { ...identity, resultRef: "不存在的结果", resultDigest: digest({}) })).rejects.toMatchObject({ code: "conflict" });
+    const audit = await f.dispatch("action.audit.query", p.host, { engagement_id: p.engagementId, action_id: begun.actionId });
+    expect(audit.events.map(e => e.status)).toEqual(["recommended", "authorized", "denied"]);
+    expect(audit.events[2].payload).toMatchObject({
+      from_status: "authorized", host_decision_ref: permit.admission.permitId,
+      after_snapshot: { tool_binding: { rejectionReason: "发送前拒绝" } },
+    });
+  });
+});
+
+test("发送前拒绝要求精确身份且不能释放未知动作的预留", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    const { requestId, requestDigest, effectId } = p.begin.permit;
+    const identity = { engagementId: p.engagementId, requestId, requestDigest, effectId };
+    await f.dispatch("eb.action.begin", p.host, p.begin);
+    await expect(f.dispatch("eb.action.reject", createPrincipal("host", "另一宿主", p.engagementId, ["work"]), identity)).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.action.reject", p.host, { ...identity, reason: "任意理由" })).rejects.toMatchObject({ code: "validation_error" });
+    await expect(f.dispatch("eb.action.reject", p.host, { ...identity, effectId: uuidv7() })).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await f.dispatch("eb.action.unknown", p.host, { ...identity, reason: "未知" });
+    await expect(f.dispatch("eb.action.reject", p.host, identity)).rejects.toMatchObject({ code: "conflict" });
+    const query = await f.dispatch("eb.action.query", p.host, { engagementId: p.engagementId, requestId });
+    expect(query.entry.state).toBe("unknown");
+    const accounts = (await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts;
+    expect(accounts).toHaveLength(3);
+    for (const account of accounts) expect(account).toMatchObject({ reserved_bytes: 100, consumed_bytes: 0 });
   });
 });
 

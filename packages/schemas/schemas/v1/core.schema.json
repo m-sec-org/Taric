@@ -664,7 +664,10 @@
           ],
           "properties": {
             "state": {
-              "const": "permit"
+              "enum": [
+                "permit",
+                "rejected"
+              ]
             },
             "permit": {
               "$ref": "#/$defs/ebToolEffectPermit"
@@ -724,6 +727,34 @@
         },
         "permit": {
           "$ref": "#/$defs/ebToolEffectPermit"
+        }
+      }
+    },
+    "ebActionIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementId",
+        "requestId",
+        "requestDigest",
+        "effectId"
+      ],
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "effectId": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },

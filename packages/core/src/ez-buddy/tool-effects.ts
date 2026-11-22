@@ -17,7 +17,11 @@ type ActionRow = { action_id: string; status: string; body: string };
 type ReadAction = { row: ActionRow; binding: ToolBinding };
 function output(action: ReadAction): JsonObject {
   const { row, binding } = action;
-  const entry: EbActionEntry = binding.receipt ? { state: "result", receipt: binding.receipt } : row.status === "unknown" ? { state: "unknown", permit: binding.permit, error: binding.error ?? "工具结果未知" } : { state: "permit", permit: binding.permit };
+  let entry: EbActionEntry;
+  if (binding.receipt) entry = { state: "result", receipt: binding.receipt };
+  else if (row.status === "unknown") entry = { state: "unknown", permit: binding.permit, error: binding.error ?? "工具结果未知" };
+  else if (row.status === "denied") entry = { state: "rejected", permit: binding.permit };
+  else entry = { state: "permit", permit: binding.permit };
   return { actionId: row.action_id, jobId: binding.jobId, fence: binding.permit.fence, entry: entry as unknown as JsonObject };
 }
 async function read(tx: EbTransaction, actor: EbPrincipal, requestId: string): Promise<ReadAction | undefined> {
@@ -66,15 +70,42 @@ export async function beginToolAction(tx: EbTransaction, actor: EbPrincipal, inp
   await tx.sql.run("INSERT INTO eb_authority_requests(engagement_id,request_id,operation,principal,request_hash,result) VALUES(?,?,?,?,?,?)", actor.engagementId, permit.requestId, "eb.action.begin", `${actor.role}:${actor.id}`, digest({ requestId: permit.requestId, requestDigest: permit.requestDigest, scopeInput: permit.scopeInput }), JSON.stringify({ actionId }));
   return { created: true, ...output((await read(tx, actor, permit.requestId))!) };
 }
-async function transition(tx: EbTransaction, actor: EbPrincipal, action: ReadAction, status: "unknown" | "executed", binding: ToolBinding): Promise<ReadAction> {
+async function transition(tx: EbTransaction, actor: EbPrincipal, action: ReadAction, status: "unknown" | "executed" | "denied", binding: ToolBinding): Promise<ReadAction> {
   const prior = JSON.parse(action.row.body), permit = binding.permit;
   await transactionStore(tx).recordActionIntent({ action_id: action.row.action_id, run_id: permit.runId, generation: permit.fence.generation, mode: "authorized_autonomous", status, host_id: actor.id, host_decision_ref: prior.host_decision_ref, ...(binding.resultRef ? { result_ref: binding.resultRef } : {}), tool_binding: binding as unknown as JsonObject }, status === "executed" && action.row.status === "unknown");
   return (await read(tx, actor, permit.requestId))!;
+}
+async function settleReservation(tx: EbTransaction, action: ReadAction, consumedBytes: number): Promise<void> {
+  const { permit, jobId } = action.binding;
+  const amount = permit.reservation;
+  for (const account of await providerAccounts(tx, permit.scopeInput.engagementId, jobId)) {
+    if (account.reserved_tokens < amount.tokens || account.reserved_bytes < amount.bytes || account.reserved_cost_micros < amount.costMicros) throw new DomainError("conflict", "工具结算缺少原始持久预留");
+    const result = await tx.sql.run(
+      "UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens-?,reserved_bytes=reserved_bytes-?,reserved_cost_micros=reserved_cost_micros-?,consumed_bytes=consumed_bytes+?,revision=revision+1 WHERE account_id=? AND revision=?",
+      amount.tokens, amount.bytes, amount.costMicros, consumedBytes, account.account_id, account.revision,
+    );
+    if (result.changes !== 1) throw new DomainError("stale_version", "工具结算账户并发变化");
+  }
+}
+export async function rejectToolAction(tx: EbTransaction, actor: EbPrincipal, input: EbActionIdentity): Promise<JsonObject> {
+  const action = await read(tx, actor, input.requestId);
+  if (!action) throw new DomainError("conflict", "发送前拒绝缺少已持久许可");
+  if (actor.id !== action.binding.permit.fence.owner) throw new DomainError("authorization_error", "发送前拒绝仅可由原宿主登记");
+  assertIdentity(action, input);
+  if (action.row.status === "denied") {
+    tx.auditSuppressed = true;
+    return { created: false, ...output(action) };
+  }
+  if (action.row.status !== "authorized") throw new DomainError("conflict", "仅已授权且尚未确认结果的动作可登记发送前拒绝");
+  await settleReservation(tx, action, 0);
+  const updated = await transition(tx, actor, action, "denied", action.binding);
+  return { created: true, ...output(updated) };
 }
 export async function unknownToolAction(tx: EbTransaction, actor: EbPrincipal, input: EbActionUnknownRequest): Promise<JsonObject> {
   const action = await read(tx, actor, input.requestId);
   if (!action) throw new DomainError("conflict", "工具未知回执缺少已持久许可");
   assertIdentity(action, input);
+  if (action.row.status === "denied") throw new DomainError("conflict", "发送前拒绝的工具动作不能改写");
   if (action.binding.receipt || action.row.status === "unknown") { tx.auditSuppressed = true; return { created: false, ...output(action) }; }
   return { created: true, ...output(await transition(tx, actor, action, "unknown", { ...action.binding, error: "工具结果未确认，禁止重放" })) };
 }
@@ -83,6 +114,7 @@ export async function prepareToolResult(tx: EbTransaction, actor: EbPrincipal, i
   const action = await read(tx, actor, input.requestId);
   if (!action) throw new DomainError("conflict", "工具结果缺少持久 Action");
   assertIdentity(action, input);
+  if (action.row.status === "denied") throw new DomainError("conflict", "发送前拒绝的工具动作不能改写");
   if (action.binding.receipt && (action.binding.resultRef !== input.resultRef || action.binding.resultDigest !== input.resultDigest)) throw new DomainError("idempotency_conflict", "工具终态回执不能改写");
   const source = await catalogSource(tx, actor, input.resultRef);
   if (!source || Number(source.row.byte_length) > 65536) throw new DomainError("authorization_error", "工具结果必须指向同项目真实有界 Artifact");
@@ -140,18 +172,14 @@ export async function commitToolResult(tx: EbTransaction, actor: EbPrincipal, in
   const action = await read(tx, actor, input.requestId), source = await catalogSource(tx, actor, input.resultRef);
   if (!action || !source || source.catalogDigest !== prepared.source.catalogDigest || prepared.requestHash !== digest(input) || !prepared.receipt) throw new DomainError("stale_version", "工具结果在验证后变化");
   assertIdentity(action, input);
+  if (action.row.status === "denied") throw new DomainError("conflict", "发送前拒绝的工具动作不能改写");
   const evidence = prepared.evidence && await catalogSource(tx, actor, prepared.evidence.ref);
   if (!evidence || evidence.catalogDigest !== prepared.evidence!.catalogDigest) throw new DomainError("stale_version", "HTTP 完整证据目录在结算前变化");
   await prepareToolEvidence(tx, actor, prepared);
   if (input.resultDigest !== digest(prepared.receipt.result)) throw new DomainError("idempotency_conflict", "工具结果摘要与真实正文不符");
   if (action.binding.receipt) { tx.auditSuppressed = true; return { created: false, ...output(action) }; }
   if (digest(action.binding as unknown as JsonObject) !== prepared.bindingHash) throw new DomainError("stale_version", "工具状态在读取结果期间改变");
-  const amount = action.binding.permit.reservation;
-  for (const account of await providerAccounts(tx, actor.engagementId, action.binding.jobId)) {
-    if (account.reserved_tokens < amount.tokens || account.reserved_bytes < amount.bytes || account.reserved_cost_micros < amount.costMicros) throw new DomainError("conflict", "工具结果缺少原始持久预留");
-    const result = await tx.sql.run("UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens-?,reserved_bytes=reserved_bytes-?,reserved_cost_micros=reserved_cost_micros-?,consumed_tokens=consumed_tokens+?,consumed_bytes=consumed_bytes+?,consumed_cost_micros=consumed_cost_micros+?,revision=revision+1 WHERE account_id=? AND revision=?", amount.tokens, amount.bytes, amount.costMicros, 0, prepared.receipt.usage.requestBytes + prepared.receipt.usage.responseBytes, 0, account.account_id, account.revision);
-    if (result.changes !== 1) throw new DomainError("stale_version", "工具结算账户并发变化");
-  }
+  await settleReservation(tx, action, prepared.receipt.usage.requestBytes + prepared.receipt.usage.responseBytes);
   const updated = await transition(tx, actor, action, "executed", { ...action.binding, receipt: prepared.receipt, resultRef: input.resultRef, resultDigest: input.resultDigest });
   return { created: true, ...output(updated) };
 }

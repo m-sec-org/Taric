@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:6c546538e7e9bf3381f1263d3a624faf1d4eae06def51ad78c81d3aa7f2e6ea1",
+      "implementation_digest": "sha256:66db3e46ae4fd693bda17763c232a8b1d3a2861f6bbb958e18ce397ed701c68f",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/19",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -19,6 +19,7 @@
         "eb.scope.commit",
         "eb.scope.validate",
         "eb.action.begin",
+        "eb.action.reject",
         "eb.action.result",
         "eb.action.unknown",
         "eb.action.query",
@@ -110,8 +111,8 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/19",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/19",
+      "version": "ez-buddy-workbench/20",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/20",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/19",
       "contracts": [
         "ebEngagementPauseRequest",
@@ -208,6 +209,7 @@
         "ebToolEffectReceipt",
         "ebActionEntry",
         "ebActionBeginRequest",
+        "ebActionIdentity",
         "ebActionResultRequest",
         "ebActionUnknownRequest",
         "ebActionQueryRequest",
@@ -283,6 +285,7 @@
         "eb.scope.commit",
         "eb.scope.validate",
         "eb.action.begin",
+        "eb.action.reject",
         "eb.action.result",
         "eb.action.unknown",
         "eb.action.query",
@@ -359,7 +362,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/19",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/20",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -657,6 +660,28 @@
         "internal_error",
         "idempotency_conflict",
         "scope_violation",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "work"
+    },
+    {
+      "operation": "eb.action.reject",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebActionIdentity",
+      "response_schema": "ebActionWriteResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
         "unapproved_build"
       ],
       "idempotent": true,

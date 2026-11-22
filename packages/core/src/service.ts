@@ -5,7 +5,7 @@ import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
 import { commitReportQa, commitReportWriter, freezeSource, openSource, pageSource, publishReport, queryFinalization, queryReportRevision, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
-import { beginToolAction, unknownToolAction, queryToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
+import { beginToolAction, unknownToolAction, queryToolAction, rejectToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
 import { controlEngagement, queryResumeReceipt } from "./ez-buddy/engagement-control.js";
 import { archiveEngagement, queryArchiveReceipt } from "./ez-buddy/engagement-archive.js";
 import { putAssets, queryAssets, putTestItems, queryTestItems, commitScope, queryScope, commitPlan, queryPlan, queryScopeProjection } from "./ez-buddy/engagement-scope.js";
@@ -1972,6 +1972,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.scope.commit") return commitScope(tx, actor, request as unknown as Parameters<typeof commitScope>[2], artifactStore);
                         if (operation === "eb.scope.validate") return await validateScope(tx, actor, request as unknown as import("@taric/schemas").EbScopePermitInput) as unknown as JsonObject;
                         if (operation === "eb.action.begin") return beginToolAction(tx, actor, request as unknown as import("@taric/schemas").EbActionBeginRequest);
+                        if (operation === "eb.action.reject") return rejectToolAction(tx, actor, request as unknown as import("@taric/schemas").EbActionIdentity);
                         if (operation === "eb.action.unknown") return unknownToolAction(tx, actor, request as unknown as import("@taric/schemas").EbActionUnknownRequest);
                         if (operation === "eb.action.query") return queryToolAction(tx, actor, request as unknown as import("@taric/schemas").EbActionQueryRequest);
                         if (operation === "eb.scope.query") return { scope: await queryScope(tx, actor.engagementId, request.scopeRevision as string | undefined), projection: await queryScopeProjection(tx, actor.engagementId, request.scopeRevision as string | undefined) };

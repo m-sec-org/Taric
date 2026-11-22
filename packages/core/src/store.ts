@@ -304,7 +304,12 @@ function actionAuditSnapshot(body: Record<string, unknown>): Record<string, unkn
     const snapshot = Object.fromEntries(fields.filter((field) => body[field] !== undefined && field !== "tool_binding").map((field) => [field, body[field]]));
     if (body.tool_binding) {
         const tool = body.tool_binding as { permit: import("@taric/schemas").EbToolEffectPermit; jobId: string; resultRef?: string; resultDigest?: string };
-        snapshot.tool_binding = { requestId: tool.permit.requestId, requestDigest: tool.permit.requestDigest, effectId: tool.permit.effectId, fence: tool.permit.fence, jobId: tool.jobId, reservation: tool.permit.reservation, ...(tool.resultRef ? { resultRef: tool.resultRef, resultDigest: tool.resultDigest } : {}) };
+        snapshot.tool_binding = {
+            requestId: tool.permit.requestId, requestDigest: tool.permit.requestDigest, effectId: tool.permit.effectId,
+            fence: tool.permit.fence, jobId: tool.jobId, reservation: tool.permit.reservation,
+            ...(tool.resultRef ? { resultRef: tool.resultRef, resultDigest: tool.resultDigest } : {}),
+            ...(body.status === "denied" ? { rejectionReason: "发送前拒绝" } : {}),
+        };
     }
     return snapshot;
 }
@@ -4675,7 +4680,8 @@ export class AuthorityStore {
             const prior = await this.sql.get<{ status: string; generation: number; run_id: string; body: string }>("SELECT status,generation,run_id,body FROM action_intents WHERE action_id=?", actionId);
             const priorBody = prior?.body ? JSON.parse(prior.body) as Record<string, unknown> : {};
             if (priorBody.tool_binding && !input.tool_binding) throw new ContractValidationError("authorization_error", "持久工具 Action 只能通过绑定的事务协议变更");
-            const historicalTool = Boolean(priorBody.tool_binding && input.tool_binding && ["executed", "unknown"].includes(input.status));
+            const rejectedTool = prior?.status === "authorized" && input.status === "denied" && Boolean(priorBody.tool_binding && input.tool_binding);
+            const historicalTool = rejectedTool || Boolean(priorBody.tool_binding && input.tool_binding && ["executed", "unknown"].includes(input.status));
             let historicalSession: string | undefined;
             if (historicalTool) {
                 const bound = priorBody.tool_binding as { permit: import("@taric/schemas").EbToolEffectPermit; jobId: string };
@@ -4683,6 +4689,7 @@ export class AuthorityStore {
                 const { historicalExecution } = await import("./ez-buddy/effects.js");
                 const historical = await historicalExecution(this.sql, String(priorBody.engagement_id), bound.permit.fence);
                 const control = await this.sql.get<{ owner_host: string }>("SELECT owner_host FROM eb_engagement_control WHERE engagement_id=?", priorBody.engagement_id);
+                if (rejectedTool && (input.host_id !== bound.permit.fence.owner || input.host_decision_ref !== priorBody.host_decision_ref)) throw new ContractValidationError("authorization_error", "发送前拒绝必须由原宿主保留原授权决策登记");
                 if (input.host_id !== bound.permit.fence.owner && input.host_id !== control?.owner_host) throw new ContractValidationError("authorization_error", "工具结果仅可由原宿主或当前恢复宿主登记");
                 historicalSession = typeof historical.attemptBody.task_session_ref === "string" ? historical.attemptBody.task_session_ref : undefined;
             }
@@ -4765,7 +4772,7 @@ export class AuthorityStore {
                 }
                 if (prior.status === "unknown" && ["executed", "failed"].includes(input.status) && !reconciliation)
                     throw new ContractValidationError("conflict", "unknown action results require explicit host reconciliation");
-                if (!actionTransitions[String(prior.status)]?.includes(input.status))
+                if (!rejectedTool && !actionTransitions[String(prior.status)]?.includes(input.status))
                     throw new ContractValidationError("conflict", `illegal action intent transition: ${prior.status} -> ${input.status}`);
             }
             else if (input.status !== "recommended") {
