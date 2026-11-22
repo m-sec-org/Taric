@@ -105,6 +105,32 @@ test("发送前拒绝要求精确身份且不能释放未知动作的预留", as
   });
 });
 
+test("发送前拒绝的预算或审计写入失败时整笔回滚并可原请求重试", async () => {
+  await withEbAuthority(async f => {
+    const p = await prepareToolExecution(f);
+    const { permit } = p.begin;
+    const { actionId } = await f.dispatch("eb.action.begin", p.host, p.begin);
+    const identity = { engagementId: p.engagementId, requestId: permit.requestId, requestDigest: permit.requestDigest, effectId: permit.effectId };
+    const accounts = async () => (await f.dispatch("eb.provider.query", p.host, { engagementId: p.engagementId })).accounts;
+    const audit = async () => (await f.dispatch("action.audit.query", p.host, { engagement_id: p.engagementId, action_id: actionId })).events.map(event => event.status);
+    const before = await accounts();
+    for (const failure of [
+      "BEFORE UPDATE ON eb_provider_budget_accounts WHEN NEW.parent_id LIKE 'authorization:%'",
+      "BEFORE INSERT ON events WHEN NEW.event_type='eb.action.reject'",
+    ]) {
+      await f.driver.exec(`CREATE TRIGGER 工具拒绝故障 ${failure} BEGIN SELECT RAISE(ABORT,'拒绝事务写入故障'); END`);
+      await expect(f.dispatch("eb.action.reject", p.host, identity)).rejects.toMatchObject({ code: "internal_error" });
+      expect(await accounts()).toEqual(before);
+      expect(await f.dispatch("eb.action.query", p.host, { engagementId: p.engagementId, requestId: permit.requestId })).toMatchObject({ actionId, entry: { state: "permit" } });
+      expect(await audit()).toEqual(["recommended", "authorized"]);
+      await f.driver.exec("DROP TRIGGER 工具拒绝故障");
+    }
+    expect(await f.dispatch("eb.action.reject", p.host, identity)).toMatchObject({ created: true, actionId, entry: { state: "rejected" } });
+    expect(await audit()).toEqual(["recommended", "authorized", "denied"]);
+    for (const account of await accounts()) expect(account).toMatchObject({ reserved_tokens: 0, reserved_bytes: 0, reserved_cost_micros: 0 });
+  });
+});
+
 test("结果Artifact提交后ACK重放只查同一回执且预算只结算一次", async () => {
   await withEbAuthority(async f => {
     const p = await prepareToolExecution(f);

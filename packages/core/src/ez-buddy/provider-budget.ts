@@ -1,4 +1,5 @@
 import type { EbPrincipal, JsonObject } from "@taric/schemas";
+import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
 import type { JobRow } from "./processing-authorization.js";
@@ -42,17 +43,29 @@ export async function bindProviderJob(tx: EbTransaction, principal: EbPrincipal,
   const deadline = new Date(Math.min(Date.parse(plan.budgets.deadlineAt), Date.parse(authorization.expiresAt), Date.parse(JSON.parse(job.input_body).deadlineAt ?? plan.budgets.deadlineAt))).toISOString();
   await tx.sql.run("INSERT INTO eb_provider_job_bindings(job_id,engagement_id,plan_revision,authorization_ref,approval_body,rates_body,deadline_at) VALUES(?,?,?,?,?,?,?)", job.job_id, principal.engagementId, record.plan_ref, authorizationRef, JSON.stringify(plan.providerApproval), JSON.stringify(plan.providerRates), deadline);
 }
-export async function providerAccounts(tx: EbTransaction, engagementId: string, jobId: string): Promise<ProviderAccount[]> {
-  const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", engagementId, jobId);
+export async function providerAccounts(sql: AuthoritySqlDriver, engagementId: string, jobId: string): Promise<ProviderAccount[]> {
+  const binding = await sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", engagementId, jobId);
   if (!binding) throw new DomainError("authorization_error", "任务没有持久 Provider 批准绑定");
   const result: ProviderAccount[] = [];
   for (const id of [engagementId, `authorization:${binding.authorization_ref}`, `job:${jobId}`]) {
-    const row = await tx.sql.get<ProviderAccount>("SELECT * FROM eb_provider_budget_accounts WHERE engagement_id=? AND account_id=?", engagementId, id);
+    const row = await sql.get<ProviderAccount>("SELECT * FROM eb_provider_budget_accounts WHERE engagement_id=? AND account_id=?", engagementId, id);
     if (!row) throw new DomainError("conflict", "预算祖先账户缺失");
     result.push(row);
   }
   return result;
 }
+
+export async function settleToolReservation(sql: AuthoritySqlDriver, engagementId: string, jobId: string, amount: Pick<ProviderLimits, "tokens" | "bytes" | "costMicros">, consumedBytes: number): Promise<void> {
+  for (const account of await providerAccounts(sql, engagementId, jobId)) {
+    if (account.reserved_tokens < amount.tokens || account.reserved_bytes < amount.bytes || account.reserved_cost_micros < amount.costMicros) throw new DomainError("conflict", "工具结算缺少原始持久预留");
+    const result = await sql.run(
+      "UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens-?,reserved_bytes=reserved_bytes-?,reserved_cost_micros=reserved_cost_micros-?,consumed_bytes=consumed_bytes+?,revision=revision+1 WHERE account_id=? AND revision=?",
+      amount.tokens, amount.bytes, amount.costMicros, consumedBytes, account.account_id, account.revision,
+    );
+    if (result.changes !== 1) throw new DomainError("stale_version", "工具结算账户并发变化");
+  }
+}
+
 export function budgetWithin(allocated: JsonObject, authorized: JsonObject): boolean {
   if (typeof authorized.currency === "string") {
     const child = providerLimits(allocated), parent = providerLimits(authorized);

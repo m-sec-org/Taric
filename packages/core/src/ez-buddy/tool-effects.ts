@@ -7,7 +7,7 @@ import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
 import { digest } from "./digest.js";
 import { validateScope } from "./scope-admission.js";
-import { providerAccounts } from "./provider-budget.js";
+import { providerAccounts, settleToolReservation } from "./provider-budget.js";
 import { catalogSource } from "./reports.js";
 import type { CatalogSource } from "./reports.js";
 import { historicalExecution } from "./effects.js";
@@ -57,7 +57,7 @@ export async function beginToolAction(tx: EbTransaction, actor: EbPrincipal, inp
   if (input.engagementId !== permit.scopeInput.engagementId || permit.runId !== permit.fence.runId || digest(permit.fence) !== digest(permit.scopeInput.fence) || digest(permit.fence) !== digest(permit.admission.fence) || permit.requestDigest !== permit.scopeInput.requestDigest || permit.requestDigest !== permit.admission.requestDigest || permit.scopeRevision !== checked.scopeRevision || permit.admission.scopeRevision !== checked.scopeRevision || permit.admission.policyDigest !== checked.policyDigest) throw new DomainError("authorization_error", "工具许可的完整请求、栅栏或范围绑定不符");
   const now = Date.parse(await tx.sql.now()), expires = Date.parse(permit.admission.expiresAt), deadline = Date.parse(permit.reservation.deadlineAt);
   if (expires <= now || expires > Date.parse(checked.expiresAt) || deadline <= now || deadline > expires) throw new DomainError("stale_version", "工具许可或预算期限失效");
-  for (const account of await providerAccounts(tx, actor.engagementId, checked.jobId)) {
+  for (const account of await providerAccounts(tx.sql, actor.engagementId, checked.jobId)) {
     const amount = permit.reservation;
     if (account.overdrawn || account.reserved_tokens + account.consumed_tokens + amount.tokens > account.token_limit || account.reserved_bytes + account.consumed_bytes + amount.bytes > account.byte_limit || account.reserved_cost_micros + account.consumed_cost_micros + amount.costMicros > account.cost_limit_micros) throw new DomainError("conflict", "工具请求超过冻结 Job 或祖先预算余额");
     const result = await tx.sql.run("UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens+?,reserved_bytes=reserved_bytes+?,reserved_cost_micros=reserved_cost_micros+?,revision=revision+1 WHERE account_id=? AND revision=?", amount.tokens, amount.bytes, amount.costMicros, account.account_id, account.revision);
@@ -75,18 +75,6 @@ async function transition(tx: EbTransaction, actor: EbPrincipal, action: ReadAct
   await transactionStore(tx).recordActionIntent({ action_id: action.row.action_id, run_id: permit.runId, generation: permit.fence.generation, mode: "authorized_autonomous", status, host_id: actor.id, host_decision_ref: prior.host_decision_ref, ...(binding.resultRef ? { result_ref: binding.resultRef } : {}), tool_binding: binding as unknown as JsonObject }, status === "executed" && action.row.status === "unknown");
   return (await read(tx, actor, permit.requestId))!;
 }
-async function settleReservation(tx: EbTransaction, action: ReadAction, consumedBytes: number): Promise<void> {
-  const { permit, jobId } = action.binding;
-  const amount = permit.reservation;
-  for (const account of await providerAccounts(tx, permit.scopeInput.engagementId, jobId)) {
-    if (account.reserved_tokens < amount.tokens || account.reserved_bytes < amount.bytes || account.reserved_cost_micros < amount.costMicros) throw new DomainError("conflict", "工具结算缺少原始持久预留");
-    const result = await tx.sql.run(
-      "UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens-?,reserved_bytes=reserved_bytes-?,reserved_cost_micros=reserved_cost_micros-?,consumed_bytes=consumed_bytes+?,revision=revision+1 WHERE account_id=? AND revision=?",
-      amount.tokens, amount.bytes, amount.costMicros, consumedBytes, account.account_id, account.revision,
-    );
-    if (result.changes !== 1) throw new DomainError("stale_version", "工具结算账户并发变化");
-  }
-}
 export async function rejectToolAction(tx: EbTransaction, actor: EbPrincipal, input: EbActionIdentity): Promise<JsonObject> {
   const action = await read(tx, actor, input.requestId);
   if (!action) throw new DomainError("conflict", "发送前拒绝缺少已持久许可");
@@ -97,7 +85,6 @@ export async function rejectToolAction(tx: EbTransaction, actor: EbPrincipal, in
     return { created: false, ...output(action) };
   }
   if (action.row.status !== "authorized") throw new DomainError("conflict", "仅已授权且尚未确认结果的动作可登记发送前拒绝");
-  await settleReservation(tx, action, 0);
   const updated = await transition(tx, actor, action, "denied", action.binding);
   return { created: true, ...output(updated) };
 }
@@ -179,7 +166,8 @@ export async function commitToolResult(tx: EbTransaction, actor: EbPrincipal, in
   if (input.resultDigest !== digest(prepared.receipt.result)) throw new DomainError("idempotency_conflict", "工具结果摘要与真实正文不符");
   if (action.binding.receipt) { tx.auditSuppressed = true; return { created: false, ...output(action) }; }
   if (digest(action.binding as unknown as JsonObject) !== prepared.bindingHash) throw new DomainError("stale_version", "工具状态在读取结果期间改变");
-  await settleReservation(tx, action, prepared.receipt.usage.requestBytes + prepared.receipt.usage.responseBytes);
+  const { permit, jobId } = action.binding;
+  await settleToolReservation(tx.sql, actor.engagementId, jobId, permit.reservation, prepared.receipt.usage.requestBytes + prepared.receipt.usage.responseBytes);
   const updated = await transition(tx, actor, action, "executed", { ...action.binding, receipt: prepared.receipt, resultRef: input.resultRef, resultDigest: input.resultDigest });
   return { created: true, ...output(updated) };
 }

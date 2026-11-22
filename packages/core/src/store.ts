@@ -4,8 +4,9 @@ import { operationContract } from "@taric/schemas";
 import { processingRunBinding, requireNewExecution } from "./ez-buddy/processing-authorization.js";
 import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
 import { createEbTransaction } from "./ez-buddy/transaction.js";
+import { settleToolReservation } from "./ez-buddy/provider-budget.js";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
-import type { EbPrincipal, JsonObject } from "@taric/schemas";
+import type { EbPrincipal, EbToolEffectPermit, JsonObject } from "@taric/schemas";
 import { SqliteAuthorityDriver, type AuthoritySqlDriver } from "./sql-driver.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
@@ -4679,18 +4680,39 @@ export class AuthorityStore {
         return (await this.transaction(async () => {
             const prior = await this.sql.get<{ status: string; generation: number; run_id: string; body: string }>("SELECT status,generation,run_id,body FROM action_intents WHERE action_id=?", actionId);
             const priorBody = prior?.body ? JSON.parse(prior.body) as Record<string, unknown> : {};
-            if (priorBody.tool_binding && !input.tool_binding) throw new ContractValidationError("authorization_error", "持久工具 Action 只能通过绑定的事务协议变更");
-            const rejectedTool = prior?.status === "authorized" && input.status === "denied" && Boolean(priorBody.tool_binding && input.tool_binding);
-            const historicalTool = rejectedTool || Boolean(priorBody.tool_binding && input.tool_binding && ["executed", "unknown"].includes(input.status));
+            const bound = priorBody.tool_binding as { permit: EbToolEffectPermit; jobId: string } | undefined;
+            if (bound && !input.tool_binding) throw new ContractValidationError("authorization_error", "持久工具 Action 只能通过绑定的事务协议变更");
+            const rejectedTool = prior?.status === "authorized" && input.status === "denied" && Boolean(bound);
+            if (input.status === "denied" && (bound || input.tool_binding) && !rejectedTool) {
+                throw new ContractValidationError("conflict", "仅已授权的持久工具动作可以登记发送前拒绝");
+            }
+            const historicalTool = Boolean(bound && (rejectedTool || ["executed", "unknown"].includes(input.status)));
             let historicalSession: string | undefined;
-            if (historicalTool) {
-                const bound = priorBody.tool_binding as { permit: import("@taric/schemas").EbToolEffectPermit; jobId: string };
+            if (bound && historicalTool) {
                 if (json(bound.permit) !== json(input.tool_binding!.permit) || bound.jobId !== input.tool_binding!.jobId) throw new ContractValidationError("idempotency_conflict", "工具结果不能改写原始持久许可");
                 const { historicalExecution } = await import("./ez-buddy/effects.js");
                 const historical = await historicalExecution(this.sql, String(priorBody.engagement_id), bound.permit.fence);
-                const control = await this.sql.get<{ owner_host: string }>("SELECT owner_host FROM eb_engagement_control WHERE engagement_id=?", priorBody.engagement_id);
-                if (rejectedTool && (input.host_id !== bound.permit.fence.owner || input.host_decision_ref !== priorBody.host_decision_ref)) throw new ContractValidationError("authorization_error", "发送前拒绝必须由原宿主保留原授权决策登记");
-                if (input.host_id !== bound.permit.fence.owner && input.host_id !== control?.owner_host) throw new ContractValidationError("authorization_error", "工具结果仅可由原宿主或当前恢复宿主登记");
+                if (rejectedTool) {
+                    if (input.host_id !== bound.permit.fence.owner || input.host_decision_ref !== priorBody.host_decision_ref) {
+                        throw new ContractValidationError("authorization_error", "发送前拒绝必须由原宿主保留原授权决策登记");
+                    }
+                    const { permit, jobId } = bound;
+                    const engagementId = permit.scopeInput.engagementId;
+                    if (!samePayload(bound, input.tool_binding) || input.result_ref !== undefined || input.network_provenance !== undefined ||
+                        engagementId !== priorBody.engagement_id || permit.runId !== input.run_id || permit.fence.runId !== input.run_id ||
+                        permit.fence.generation !== input.generation || permit.fence.attemptId !== priorBody.attempt_ref ||
+                        permit.admission.permitId !== priorBody.host_decision_ref) {
+                        throw new ContractValidationError("conflict", "发送前拒绝必须保留完整的历史工具许可与执行绑定");
+                    }
+                    const request = await this.sql.get<{ operation: string; result: string }>("SELECT operation,result FROM eb_authority_requests WHERE engagement_id=? AND request_id=?", engagementId, permit.requestId);
+                    const job = await this.sql.get("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND job_id=? AND work_item_id=?", engagementId, jobId, permit.fence.workItemId);
+                    if (request?.operation !== "eb.action.begin" || JSON.parse(request.result).actionId !== actionId || !job) {
+                        throw new ContractValidationError("conflict", "发送前拒绝缺少持久工具请求或 Job 绑定");
+                    }
+                } else if (input.host_id !== bound.permit.fence.owner) {
+                    const control = await this.sql.get<{ owner_host: string }>("SELECT owner_host FROM eb_engagement_control WHERE engagement_id=?", priorBody.engagement_id);
+                    if (input.host_id !== control?.owner_host) throw new ContractValidationError("authorization_error", "工具结果仅可由原宿主或当前恢复宿主登记");
+                }
                 historicalSession = typeof historical.attemptBody.task_session_ref === "string" ? historical.attemptBody.task_session_ref : undefined;
             }
             const run = (await this.sql.get("SELECT generation,status,owner_host,owner_agent,engagement_id,lease_expires_at,body FROM work_runs WHERE run_id=?", input.run_id)) as {
@@ -4823,6 +4845,9 @@ export class AuthorityStore {
             };
             validateContract("actionIntent", actionRecord);
             validateAuthorityReferences(actionRecord, (await this.referenceIndex(actionRecord, String(run.engagement_id))), String(run.engagement_id));
+            if (bound && rejectedTool) {
+                await settleToolReservation(this.sql, bound.permit.scopeInput.engagementId, bound.jobId, bound.permit.reservation, 0);
+            }
             (await this.sql.run("INSERT INTO action_intents(action_id,run_id,generation,status,body,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(action_id) DO UPDATE SET status=excluded.status,body=excluded.body,updated_at=excluded.updated_at", actionId, input.run_id, input.generation, input.status, json(body), (await this.sql.now())));
             (await this.sql.run("INSERT INTO object_refs(id,engagement_id,kind) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET engagement_id=excluded.engagement_id,kind=excluded.kind", actionId, String(run.engagement_id), "action_intent"));
             const runRow = (await this.sql.get("SELECT body FROM work_runs WHERE run_id=?", input.run_id)) as {

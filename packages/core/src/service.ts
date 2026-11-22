@@ -1452,7 +1452,8 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 const sessionError = await checkHostTransportSession(store, principal, input.engagement_id, { work_run_id: input.work_run_id, generation: input.generation, request: input as unknown as Record<string, unknown> });
                 if (sessionError)
                     return sessionError;
-                return { ok: true as const, data: (await store.recordActionIntent({ ...input, host_id: principal.id, action_id: input.action_id, run_id: input.work_run_id, status: input.status })) };
+                const { action_id, work_run_id, generation, mode, status, host_decision_ref } = input;
+                return { ok: true as const, data: await store.recordActionIntent({ action_id, run_id: work_run_id, generation, mode, status, host_decision_ref, host_id: principal.id }) };
             }));
         },
         async actionHostResult(principal: Principal, input: {
@@ -1472,14 +1473,15 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             if (!response.ok)
                 return response;
             return (await safe(async () => {
-                const currentRun = await store.getWorkRun(input.work_run_id);
-                if (currentRun?.engagement_id === input.engagement_id && input.generation < Number(currentRun.generation)) {
-                    return { ok: true as const, data: await store.recordLateResult({ ...input, host_id: principal.id }) };
+                const { engagement_id, action_id, work_run_id, generation, mode, status, result_ref, host_decision_ref, network_provenance, scope_revision_ref, policy_digest } = input;
+                const currentRun = await store.getWorkRun(work_run_id);
+                if (currentRun?.engagement_id === engagement_id && generation < Number(currentRun.generation)) {
+                    return { ok: true as const, data: await store.recordLateResult({ engagement_id, action_id, work_run_id, generation, status, result_ref, network_provenance, host_id: principal.id }) };
                 }
-                const sessionError = await checkHostTransportSession(store, principal, input.engagement_id, { work_run_id: input.work_run_id, generation: input.generation, request: input as unknown as Record<string, unknown> });
+                const sessionError = await checkHostTransportSession(store, principal, engagement_id, { work_run_id, generation, request: input as unknown as Record<string, unknown> });
                 if (sessionError)
                     return sessionError;
-                return { ok: true as const, data: (await store.recordActionIntent({ ...input, host_id: principal.id, action_id: input.action_id, run_id: input.work_run_id, status: input.status })) };
+                return { ok: true as const, data: await store.recordActionIntent({ action_id, run_id: work_run_id, generation, mode, status, result_ref, host_decision_ref, network_provenance, scope_revision_ref, policy_digest, host_id: principal.id }) };
             }));
         },
         async actionReconcile(principal: Principal, input: {

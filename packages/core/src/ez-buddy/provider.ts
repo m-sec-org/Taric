@@ -59,7 +59,7 @@ export async function beginProvider(tx: EbTransaction, principal: EbPrincipal, i
   const approval = JSON.parse(binding.approval_body);
   if (approval.approvalRef !== input.approvalRef || approval.modelDigest !== input.modelDigest || approval.rateVersion !== input.rateVersion || approval.currency !== input.currency) throw new DomainError("authorization_error", "模型、币种或批准费率与冻结 Job 不符");
   if (Date.parse(input.deadlineAt) <= Date.parse(await tx.sql.now()) || Date.parse(input.deadlineAt) > Date.parse(binding.deadline_at)) throw new DomainError("validation_error", "Provider 请求期限已过期或超过批准期限");
-  const accounts = await providerAccounts(tx, principal.engagementId, input.jobId);
+  const accounts = await providerAccounts(tx.sql, principal.engagementId, input.jobId);
   for (const account of accounts) {
     if (account.overdrawn || account.currency !== input.currency || account.consumed_tokens + account.reserved_tokens + input.reserve.tokens > account.token_limit || account.consumed_bytes + account.reserved_bytes + input.reserve.bytes > account.byte_limit || account.consumed_cost_micros + account.reserved_cost_micros + input.reserve.costMicros > account.cost_limit_micros) throw new DomainError("conflict", "Provider 预算余额不足或账户已封锁");
     const changed = await tx.sql.run("UPDATE eb_provider_budget_accounts SET reserved_tokens=reserved_tokens+?,reserved_bytes=reserved_bytes+?,reserved_cost_micros=reserved_cost_micros+?,revision=revision+1 WHERE account_id=? AND revision=?", input.reserve.tokens, input.reserve.bytes, input.reserve.costMicros, account.account_id, account.revision);
@@ -116,7 +116,7 @@ export async function settleProvider(tx: EbTransaction, principal: EbPrincipal, 
     return { created: false, ...output(row) };
   }
   if (prior || row.revision !== input.expectedRevision || verified.rowDigest !== digest(snapshot)) throw new DomainError("stale_version", "Provider 请求在结算期间发生变化");
-  const accounts = await providerAccounts(tx, principal.engagementId, row.job_id);
+  const accounts = await providerAccounts(tx.sql, principal.engagementId, row.job_id);
   let overdrawn = false;
   for (const account of accounts) {
     const over = usage.tokens > row.reserved_tokens || usage.bytes > row.reserved_bytes || usage.costMicros > row.reserved_cost_micros || account.consumed_tokens + usage.tokens > account.token_limit || account.consumed_bytes + usage.bytes > account.byte_limit || account.consumed_cost_micros + usage.costMicros > account.cost_limit_micros;
