@@ -86,10 +86,59 @@ async function stoppedDecision(f: Fixture, verdicts: readonly ReviewVerdictKind[
   const claim = await f.dispatch("eb.effect.claim", f.host, { ...target, requestId: uuidv7() });
   const ack = await ackEbEffect(f, target, claim, { state: "unbound" }, "absent");
   const decision = { version: 1, decisionId: uuidv7(), revision: 1, kind: "stop" as const, assignmentId: r.snapshot.assignmentId, reviewCaseId: r.query.reviewCaseId, snapshotHash: r.frozen.snapshotHash, reason: "按真实审核结论停止" };
-  return { assignment, request: {
+  return { assignment, snapshot: r.snapshot, request: {
     engagementId: f.engagementId, requestId: uuidv7(), expectedAssignmentRevision: assignment.revision, decision,
     physicalStop: { ...ack.request.proof.observation, assignmentId: r.snapshot.assignmentId, decisionId: decision.decisionId, runId: r.snapshot.solverFence.runId, attemptId: r.snapshot.solverFence.attemptId, generation: r.snapshot.solverFence.generation, managerEpoch: r.snapshot.solverFence.managerEpoch },
   } };
+}
+
+test("终态审核决策原子更新本分派原生覆盖并保留证据与幂等版本", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const { request, snapshot } = await stoppedDecision(f, ["verified"]);
+    const cellId = snapshot.coverageCellRefs[0]!;
+    const cell = await f.store.get(cellId);
+    const untouched = await f.dispatch("coverage.record", f.host, { engagement_id: f.engagementId, resource_ref: cell.resource_ref, scope_revision_ref: cell.scope_revision_ref, policy_digest: cell.policy_digest, test_category: "其他分派覆盖", conditions: [], status: "not_tested", limitations: [], expected_version: 0, idempotency_key: uuidv7() });
+    expect(cell.status).toBe("not_tested");
+    const receipt = await f.dispatch("eb.assignment.decision.apply", f.host, request);
+    const updated = await f.store.get(cellId);
+    expect(updated).toMatchObject({ status: "tested_no_observation", version: cell.version + 1 });
+    const evidence = await Promise.all(updated.evidence_refs.map(ref => f.store.get(ref)));
+    expect(evidence.map(item => item.artifact_ref.content_ref)).toEqual([snapshot.reportArtifactRef, ...snapshot.evidence.map(item => item.ref)]);
+    expect(evidence.every(item => item.statement.includes(snapshot.snapshotHash) && item.statement.includes(request.decision.decisionId))).toBe(true);
+    expect(await f.store.get(untouched.id)).toMatchObject({ status: "not_tested", version: untouched.version });
+    expect(await f.dispatch("eb.assignment.decision.apply", f.host, request)).toEqual(receipt);
+    expect((await f.store.get(cellId)).version).toBe(updated.version);
+  });
+}, 30_000);
+
+test("原生覆盖提交失败回滚终态决策及分派阶段", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const { request, snapshot, assignment } = await stoppedDecision(f, ["verified"]);
+    const original = f.store.commit;
+    f.store.commit = async function(record, ...rest) {
+      if (record.kind === "coverage") throw new Error("覆盖提交故障注入");
+      return await original.call(this, record, ...rest);
+    };
+    try {
+      await expect(f.dispatch("eb.assignment.decision.apply", f.host, request)).rejects.toMatchObject({ code: "internal_error" });
+      expect(await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: snapshot.assignmentId })).toMatchObject({ phase: "awaiting_planner", revision: assignment.revision });
+      expect((await f.store.get(snapshot.coverageCellRefs[0]!)).status).toBe("not_tested");
+      expect((await f.driver.get("SELECT count(*) AS total FROM eb_assignment_decisions WHERE assignment_id=?", snapshot.assignmentId)).total).toBe(0);
+    } finally { f.store.commit = original; }
+  });
+}, 30_000);
+
+for (const status of ["positive", "tested_no_observation", "blocked", "blocked_by_control", "inconclusive", "not_applicable"] as const) {
+  test(`终态审核决策保留覆盖既有结论：${status}`, async () => {
+    await withEbAuthority(async (f: Fixture) => {
+      const { request, snapshot } = await stoppedDecision(f, ["verified"]);
+      const cell = await f.store.get(snapshot.coverageCellRefs[0]!);
+      await f.dispatch("coverage.record", f.host, { engagement_id: f.engagementId, resource_ref: cell.resource_ref, scope_revision_ref: cell.scope_revision_ref, policy_digest: cell.policy_digest, test_category: cell.test_category, conditions: cell.conditions, status, limitations: ["保留原始限制"], ...(status === "not_applicable" ? { not_applicable_reason: "已批准不适用" } : {}), cell_id: cell.id, expected_version: cell.version, idempotency_key: uuidv7() });
+      const existing = await f.store.get(cell.id);
+      await f.dispatch("eb.assignment.decision.apply", f.host, request);
+      expect(await f.store.get(cell.id)).toEqual(existing);
+    });
+  }, 30_000);
 }
 
 for (const verdicts of [["missing"], ["unsupported"], ["contradictory"], ["blocked", "missing"], ["blocked", "unsupported"], ["blocked", "contradictory"]] as const) {
@@ -109,6 +158,8 @@ for (const [verdicts, phase] of [[["verified"], "verified_complete"], [["verifie
       const { assignment, request } = await stoppedDecision(f, verdicts);
       expect(await f.dispatch("eb.assignment.decision.apply", f.host, request)).toMatchObject({ phase, assignmentRevision: assignment.revision + 1 });
       expect(await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: request.decision.assignmentId })).toMatchObject({ phase, revision: assignment.revision + 1 });
+      const manifest = JSON.parse((await f.driver.get("SELECT task_manifest FROM eb_assignments WHERE assignment_id=?", request.decision.assignmentId)).task_manifest);
+      expect((await f.store.get(manifest.coverageCellRefs[0])).status).toBe(phase === "verified_blocked" ? "blocked" : "tested_no_observation");
     });
   }, 30_000);
 }

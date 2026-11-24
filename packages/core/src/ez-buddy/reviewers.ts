@@ -13,7 +13,8 @@ import type {
 } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { canonicalJson, digest } from "./digest.js";
-import type { EbTransaction } from "./transaction.js";
+import { transactionStore, type EbTransaction } from "./transaction.js";
+import type { CoverageCell } from "../coverage.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { validateExecution } from "./jobs.js";
 import { EB_REVIEW_POLICY, expectedReviewShards, readReviewCase, requireReviewManager, storedReviewSnapshot } from "./reviews.js";
@@ -294,6 +295,35 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   }
   const changed = await tx.sql.run("UPDATE eb_assignments SET phase=?,revision=revision+1 WHERE assignment_id=? AND engagement_id=? AND revision=? AND phase='awaiting_planner'", phase, decision.assignmentId, principal.engagementId, request.expectedAssignmentRevision);
   if (changed.changes !== 1) throw new DomainError("stale_version", "Assignment 修订或阶段已过期");
+  if (decision.kind === "stop") {
+    const store = transactionStore(tx);
+    let evidenceRefs: string[] | undefined;
+    for (const cellId of snapshot.coverageCellRefs) {
+      const cell = await store.get(cellId) as CoverageCell | undefined;
+      if (!cell || cell.kind !== "coverage" || cell.engagement_id !== principal.engagementId) throw new DomainError("conflict", "终态决策缺少本项目覆盖单元");
+      // 审核通过仅证明完成测试，不推断漏洞阳性，也不覆盖已有结论。
+      if (!["not_tested", "queued", "in_progress"].includes(cell.status)) continue;
+      if (!evidenceRefs) {
+        evidenceRefs = [];
+        for (const source of [{ ref: snapshot.reportArtifactRef, hash: snapshot.contentHash }, ...snapshot.evidence]) {
+          const evidence = await store.createRecord({
+            engagement_id: principal.engagementId, kind: "evidence",
+            artifact_ref: { content_ref: source.ref, content_hash: source.hash }, observed_at: await tx.sql.now(),
+            statement: `分派 ${snapshot.assignmentId} 的报告 ${snapshot.reportId}@${snapshot.reportRevision}，审核快照 ${snapshot.snapshotHash}，终态决策 ${decision.decisionId}`,
+            limitations: ["仅证明冻结分派已审核，不推断漏洞阳性"],
+            provenance: { host_id: principal.id, producer_id: principal.id, source_kind: "host" },
+          }, "L1");
+          evidenceRefs.push(evidence.id);
+        }
+      }
+      await store.commit({
+        ...cell, status: phase === "verified_blocked" ? "blocked" : "tested_no_observation",
+        tested_at: await tx.sql.now(),
+        evidence_refs: [...new Set([...(cell.evidence_refs ?? []), ...evidenceRefs])],
+        limitations: phase === "verified_blocked" ? [...cell.limitations, "独立审核确认测试受阻"] : cell.limitations,
+      }, "L1", undefined, { operation: "eb.assignment.decision.apply", principal: principal.id, engagement_id: principal.engagementId }, true, Number(cell.version));
+    }
+  }
   await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=?", principal.engagementId);
   await tx.sql.run("UPDATE eb_review_cases SET phase='awaiting_planner' WHERE review_case_id=? AND engagement_id=?", decision.reviewCaseId, principal.engagementId);
   const receipt = { engagementId: principal.engagementId, assignmentId: decision.assignmentId, decisionId: decision.decisionId, decisionDigest, phase, assignmentRevision: request.expectedAssignmentRevision + 1 };
