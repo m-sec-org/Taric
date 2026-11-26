@@ -4199,6 +4199,26 @@
         },
         "jobId": {
           "$ref": "#/$defs/uuidV7"
+        },
+        "physicalStopFence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ebFence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "physicalStopObservation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ebPhysicalObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

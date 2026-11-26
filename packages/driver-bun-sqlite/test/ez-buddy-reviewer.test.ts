@@ -326,3 +326,25 @@ test("物理停止未知时hold决策只能进入manual_review", async () => {
     expect(result).toMatchObject({ phase: "manual_review", assignmentRevision: assignment.revision + 1 });
   });
 }, 30_000);
+
+
+test("分派查询只向可信主机投影当前Solver签名停止观察", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const { request, snapshot } = await stoppedDecision(f, ["verified"]);
+    const query = { engagementId: f.engagementId, assignmentId: snapshot.assignmentId };
+    const projected = await f.dispatch("eb.assignment.query", f.host, query);
+    const { assignmentId: _assignment, decisionId: _decision, runId: _run, attemptId: _attempt, generation: _generation, managerEpoch: _epoch, ...observation } = request.physicalStop;
+    expect(projected.physicalStopFence).toEqual(snapshot.solverFence);
+    expect(projected.physicalStopObservation).toEqual(observation);
+    await f.driver.run("UPDATE eb_runtime_effects SET fence_body=json_set(fence_body,'$.generation',999) WHERE engagement_id=? AND assignment_id=? AND kind='stop'", f.engagementId, snapshot.assignmentId);
+    expect(await f.dispatch("eb.assignment.query", f.host, query)).toMatchObject({ physicalStopFence: null, physicalStopObservation: null });
+    await f.driver.run("UPDATE eb_runtime_effects SET fence_body=? WHERE engagement_id=? AND assignment_id=? AND kind='stop'", JSON.stringify(snapshot.solverFence), f.engagementId, snapshot.assignmentId);
+
+    await expect(f.dispatch("eb.assignment.query", f.operator, query)).rejects.toMatchObject({ code: "authorization_error" });
+    await f.driver.run("UPDATE eb_runtime_effects SET status='unknown' WHERE engagement_id=? AND assignment_id=? AND kind='stop'", f.engagementId, snapshot.assignmentId);
+    expect(await f.dispatch("eb.assignment.query", f.host, query)).toMatchObject({ physicalStopFence: null, physicalStopObservation: null });
+    await f.driver.run("UPDATE eb_runtime_effects SET status='applied' WHERE engagement_id=? AND assignment_id=? AND kind='stop'", f.engagementId, snapshot.assignmentId);
+    await f.driver.run("UPDATE eb_engagement_control SET supervisor_incarnation='新监管代次' WHERE engagement_id=?", f.engagementId);
+    expect(await f.dispatch("eb.assignment.query", f.host, query)).toMatchObject({ physicalStopFence: null, physicalStopObservation: null });
+  });
+}, 30_000);

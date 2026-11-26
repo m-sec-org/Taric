@@ -72,7 +72,7 @@ test("最终化、来源与残余操作注册为当前严格合同", () => {
   for (const operation of REPORTING_OPERATIONS) {
     expect(operationContract(operation)).toMatchObject({
       operation,
-      extension_contract_version: "ez-buddy-workbench/22",
+      extension_contract_version: "ez-buddy-workbench/23",
     });
   }
   expect(operationContract("eb.finalization.seal")).toMatchObject({ roles: ["host"], mutates_authority: true });

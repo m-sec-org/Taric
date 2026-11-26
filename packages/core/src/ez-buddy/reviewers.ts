@@ -3,6 +3,7 @@ import type {
   EbJobExecution,
   EbPrincipal,
   EbPhysicalProof,
+  EbPhysicalObservation,
   EbReviewSnapshot,
   EbReviewerExecutionBeginRequest,
   EbReviewerExecutionCancelRequest,
@@ -135,6 +136,24 @@ function aggregateReviewerRows(snapshot: EbReviewSnapshot, rows: ReviewerRow[]):
     items.push(...result.items!);
   });
   return { complete: true, items };
+}
+
+export async function currentPhysicalStop(tx: EbTransaction, principal: EbPrincipal, assignmentId: string, sourceFence: EbReviewSnapshot["solverFence"]): Promise<EbPhysicalObservation | null> {
+  await requireControl(tx.sql, principal.engagementId, principal.id);
+  const rows = await tx.sql.all<StopEffectRow>("SELECT effect_id,assignment_id,run_id,attempt_id,fence_body,kind,status,identity_body,identity_hash,claim_ref,receipt_ref FROM eb_runtime_effects WHERE engagement_id=? AND assignment_id=? AND run_id=? AND attempt_id=? AND kind='stop'", principal.engagementId, assignmentId, sourceFence.runId, sourceFence.attemptId);
+  const matching = rows.filter(row => digest(JSON.parse(row.fence_body)) === digest(sourceFence));
+  if (matching.length !== 1) return null;
+  const row = matching[0]!;
+  if (row.status !== "applied" || !row.claim_ref || !row.receipt_ref) return null;
+  const control = await tx.sql.get<{ supervisor_incarnation: string }>("SELECT supervisor_incarnation FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
+  const receipts = await tx.sql.all<{ operation: string; body: string }>("SELECT operation,body FROM eb_physical_receipts WHERE effect_id=? AND claim_ref=?", row.effect_id, row.claim_ref);
+  for (const receipt of receipts) {
+    const body = JSON.parse(receipt.body) as { request?: { proof?: EbPhysicalProof; observation?: EbPhysicalProof } };
+    const proof = receipt.operation === "eb.effect.ack" ? body.request?.proof : receipt.operation === "eb.execution.reconcile" ? body.request?.observation : undefined;
+    const observation = proof?.observation;
+    if (proof && proof.observerSupervisorIncarnation === control?.supervisor_incarnation && observation && digest(observation.identity) === row.identity_hash && digest(JSON.parse(row.identity_body)) === row.identity_hash && ["exited", "never_started", "absent"].includes(observation.outcome) && observation.treeExited && observation.channelsClosed && observation.ownedJobsReconciled && !observation.unresolvedActionIds.length) return observation;
+  }
+  return null;
 }
 
 async function requireCurrentPhysicalStop(tx: EbTransaction, principal: EbPrincipal, assignmentId: string, sourceFence: EbReviewSnapshot["solverFence"], stop: EbAssignmentDecisionApplyRequest["physicalStop"]): Promise<void> {
