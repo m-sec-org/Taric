@@ -21296,6 +21296,332 @@
         "renderDigest",
         "createdAt"
       ]
+    },
+    "ebPublishedReportArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reportRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceManifestDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "draft",
+            "qa_running",
+            "qa_passed",
+            "qa_failed",
+            "published"
+          ]
+        },
+        "artifactRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "artifactDigest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "markdown": {
+          "type": "string",
+          "maxLength": 16777216
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777216
+        },
+        "publication": {
+          "$ref": "#/$defs/ebPublicationRecord"
+        }
+      },
+      "required": [
+        "reportRevision",
+        "engagementId",
+        "executionGeneration",
+        "sourceManifestDigest",
+        "status",
+        "artifactRef",
+        "artifactDigest",
+        "markdown",
+        "byteLength",
+        "publication"
+      ]
+    },
+    "ebReportArtifactQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "finalReportRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebFinalizationPreflightRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "engagementId",
+        "expectedRevision",
+        "executionGeneration"
+      ]
+    },
+    "ebFinalizationPreflightResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "scopeRevision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "taskManifestRevision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plannerJobId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plannerDecisionRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidateIntakeWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "dispositionWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "residualManifestDigest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "residuals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebResidualQueryResult"
+          }
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      },
+      "required": [
+        "engagementId",
+        "revision",
+        "executionGeneration",
+        "scopeRevision",
+        "taskManifestRevision",
+        "plannerJobId",
+        "plannerDecisionRef",
+        "candidateIntakeWatermark",
+        "dispositionWatermark",
+        "residualManifestDigest",
+        "residuals",
+        "blockers"
+      ]
+    },
+    "ebReportInputsQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceManifestDigest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "engagementId",
+        "executionGeneration",
+        "sourceManifestDigest"
+      ]
+    },
+    "ebReportInputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/ebSourceManifest"
+        },
+        "coverageBindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebCoverageCellBinding"
+          }
+        },
+        "reports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "snapshot": {
+                "$ref": "#/$defs/ebReviewSnapshot"
+              },
+              "accepted": {
+                "$ref": "#/$defs/ebReportAcceptResult"
+              },
+              "reviewResults": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ebReviewerShardResult"
+                }
+              },
+              "reportMarkdown": {
+                "type": "string",
+                "maxLength": 1048576
+              },
+              "reportContentHash": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "snapshot",
+              "accepted",
+              "reviewResults",
+              "reportMarkdown",
+              "reportContentHash"
+            ]
+          }
+        },
+        "nextReportRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "manifest",
+        "coverageBindings",
+        "reports",
+        "nextReportRevision"
+      ]
     }
   }
 }

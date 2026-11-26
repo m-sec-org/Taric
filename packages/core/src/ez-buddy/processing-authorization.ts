@@ -8,7 +8,7 @@ import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import type { EbTransaction } from "./transaction.js";
-import type { EbControlRow } from "./types.js";
+import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { digest } from "./digest.js";
 
 export const PROCESSING_ROLES = { review: "reviewer", planner: "planner", board: "board", writer: "writer", qa: "qa" } as const;
@@ -52,12 +52,13 @@ export async function selectPlannerAuthorization(tx: EbTransaction, engagementId
   );
 }
 
-export async function authorizeProcessing(tx: EbTransaction, principal: EbPrincipal, request: EbProcessingAuthorizeRequest): Promise<JsonObject> {
+export async function authorizeProcessing(tx: EbTransaction, principal: EbPrincipal, request: EbProcessingAuthorizeRequest, config?: EzBuddyConfiguration): Promise<JsonObject> {
   if (principal.role !== "operator") throw new DomainError("authorization_error", "只有操作员可以批准行政处理");
   const prior = await priorRequest(tx, principal, "eb.processing.authorize", request);
   if (prior) return prior;
   await assertActiveEngagement(tx.sql, principal.engagementId);
   if (Date.parse(request.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("validation_error", "行政处理期限已经过期");
+  if (request.roles.includes("qa") && (!request.subjectPrincipal || !config?.approvedQaReviewerIds?.includes(request.subjectPrincipal))) throw new DomainError("qa_not_independent", "QA主体没有可信部署审核身份批准");
   if (request.roles.includes("solver") && !request.approvalRef) throw new DomainError("validation_error", "Solver 模型处理授权必须显式绑定批准模型");
   if (request.plannerSnapshotPolicy) await validatePlannerPolicy(tx, principal.engagementId, request);
   const hashes: JsonObject = {};

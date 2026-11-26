@@ -72,7 +72,7 @@ test("最终化、来源与残余操作注册为当前严格合同", () => {
   for (const operation of REPORTING_OPERATIONS) {
     expect(operationContract(operation)).toMatchObject({
       operation,
-      extension_contract_version: "ez-buddy-workbench/21",
+      extension_contract_version: "ez-buddy-workbench/22",
     });
   }
   expect(operationContract("eb.finalization.seal")).toMatchObject({ roles: ["host"], mutates_authority: true });
@@ -103,6 +103,12 @@ test("封板完整校验候选未知停止与残余后冻结来源", async () =>
       residualManifestDigest: digest([]),
       plannerDecisionRef: receipt.decisionId,
     };
+
+    const preflightRequest = { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration };
+    const preflight = await f.dispatch("eb.finalization.preflight", p.host, preflightRequest);
+    expect(preflight).toMatchObject({ plannerJobId: receipt.jobId, plannerDecisionRef: receipt.decisionId, scopeRevision: baseIntent.scopeRevision, taskManifestRevision: baseIntent.taskManifestRevision, residualManifestDigest: digest([]), candidateIntakeWatermark: 0, dispositionWatermark: 0, residuals: [], blockers: [] });
+    await expect(f.dispatch("eb.finalization.preflight", p.actor, preflightRequest)).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.finalization.preflight", p.host, { ...preflightRequest, expectedRevision: control.revision + 1 })).rejects.toMatchObject({ code: "stale_version" });
 
     await expect(f.dispatch("eb.finalization.seal", p.host, { ...baseIntent, plannerDecisionRef: "" })).rejects.toMatchObject({ code: "finalization_intent_required" });
     await f.driver.run("UPDATE eb_runtime_effects SET status='unknown' WHERE engagement_id=? AND run_id=? AND attempt_id=? AND kind='stop'", p.engagementId, request.execution.fence.runId, request.execution.fence.attemptId);

@@ -89,6 +89,34 @@ async function authorize(base: Awaited<ReturnType<typeof sealSuccessfulReview>>,
 test("非空权威Finding链路通过verified checklist准入并显式发布", async () => {
   await withEbAuthority(async f => {
     const base = await sealSuccessfulReview(f);
+    const inputsRequest = { engagementId: base.p.engagementId, executionGeneration: base.sealed.executionGeneration, sourceManifestDigest: base.manifest.digest };
+    const inputs = await f.dispatch("eb.report.inputs.query", base.p.host, inputsRequest);
+    expect(inputs.manifest).toEqual(base.manifest);
+    expect(inputs.coverageBindings).toEqual(base.coverage.bindings);
+    expect(inputs.reports).toEqual([expect.objectContaining({ snapshot: base.snapshot, accepted: base.accepted, reviewResults: [base.result], reportContentHash: base.snapshot.contentHash })]);
+    expect(sha256(inputs.reports[0].reportMarkdown)).toBe(base.snapshot.contentHash);
+    await f.driver.run("UPDATE eb_review_cases SET snapshot_hash=? WHERE engagement_id=? AND review_case_id=?", digest([]), base.p.engagementId, base.query.reviewCaseId);
+    await expect(f.dispatch("eb.report.inputs.query", base.p.host, inputsRequest)).rejects.toMatchObject({ code: "source_snapshot_changed" });
+    await f.driver.run("UPDATE eb_review_cases SET snapshot_hash=? WHERE engagement_id=? AND review_case_id=?", base.snapshot.snapshotHash, base.p.engagementId, base.query.reviewCaseId);
+    const runDuringRead = f.driver.run.bind(f.driver);
+    let changedDuringRead = false;
+    f.driver.run = async (sql, ...args) => {
+      const result = await runDuringRead(sql, ...args);
+      if (!changedDuringRead && sql.startsWith("INSERT INTO events") && args.includes("artifact.content.read")) {
+        changedDuringRead = true;
+        await runDuringRead("UPDATE eb_review_cases SET snapshot_hash=? WHERE engagement_id=? AND review_case_id=?", digest([]), base.p.engagementId, base.query.reviewCaseId);
+      }
+      return result;
+    };
+    try { await expect(f.dispatch("eb.report.inputs.query", base.p.host, inputsRequest)).rejects.toMatchObject({ code: "source_snapshot_changed" }); }
+    finally { f.driver.run = runDuringRead; }
+    expect(changedDuringRead).toBe(true);
+    await f.driver.run("UPDATE eb_review_cases SET snapshot_hash=? WHERE engagement_id=? AND review_case_id=?", base.snapshot.snapshotHash, base.p.engagementId, base.query.reviewCaseId);
+
+
+    await expect(f.dispatch("eb.report.inputs.query", base.p.actor, inputsRequest)).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.report.inputs.query", base.p.host, { ...inputsRequest, sourceManifestDigest: digest([]) })).rejects.toMatchObject({ code: "source_snapshot_changed" });
+    await expect(f.dispatch("eb.report.inputs.query", base.p.host, { ...inputsRequest, executionGeneration: base.sealed.executionGeneration + 1 })).rejects.toMatchObject({ code: "stale_version" });
     const writerAuth = await authorize(base, "writer"), qaAuth = await authorize(base, "qa", "QA独立审核员");
     const reportRef = `${base.snapshot.reportId}@${base.accepted.reportRevision}`;
     const firstIr = buildIr(base, 1, base.report.artifact.content_ref, reportRef);
@@ -120,6 +148,40 @@ test("非空权威Finding链路通过verified checklist准入并显式发布", a
     await expect(base.local.dispatch("eb.report.publish", base.p.actor, { requestId: "报告发布:旧修订", expectedRevision: base.sealed.revision + 4, engagementId: base.p.engagementId, finalReportRevision: 1, executionGeneration: base.sealed.executionGeneration, artifactRef: firstArtifact.artifactRef, artifactDigest: firstArtifact.artifactDigest, destination: "local_download", publicationId: "publication:旧", publishedAt: new Date().toISOString() })).rejects.toMatchObject({ code: "qa_required" });
     const publication = await base.local.dispatch("eb.report.publish", base.p.actor, { requestId: "报告发布:非空", expectedRevision: base.sealed.revision + 4, engagementId: base.p.engagementId, finalReportRevision: 2, executionGeneration: base.sealed.executionGeneration, artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest, destination: "local_download", publicationId: "publication:非空", publishedAt: new Date().toISOString() });
     expect(publication).toMatchObject({ destination: "local_download", publishedBy: base.p.actor.id });
+    const readRequest = { engagementId: base.p.engagementId, finalReportRevision: 2 };
+    await f.closeAndReopen();
+    const persisted = await f.dispatch("eb.report.artifact.query", base.p.actor, readRequest);
+    expect(persisted).toMatchObject({ reportRevision: 2, status: "published", artifactDigest: sha256(markdown), markdown, byteLength: Buffer.byteLength(markdown), publication });
+    expect(await f.dispatch("eb.report.artifact.query", base.p.host, readRequest)).toEqual(persisted);
+    expect(await f.dispatch("eb.report.artifact.query", base.p.actor, { engagementId: base.p.engagementId })).toEqual(persisted);
+    await expect(f.dispatch("eb.report.artifact.query", { ...base.p.actor, role: "reviewer" }, readRequest)).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.report.artifact.query", { ...base.p.actor, engagementId: "其他项目" }, readRequest)).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.report.artifact.query", base.p.actor, { ...readRequest, finalReportRevision: 1 })).rejects.toMatchObject({ code: "report_not_published" });
+    await f.driver.run("UPDATE eb_finalizations SET selected_report_revision=1 WHERE engagement_id=?", base.p.engagementId);
+    expect(await f.dispatch("eb.report.artifact.query", base.p.actor, readRequest)).toEqual(persisted);
+    await expect(f.dispatch("eb.report.artifact.query", base.p.actor, { engagementId: base.p.engagementId })).rejects.toMatchObject({ code: "report_not_published" });
+    await f.driver.run("UPDATE eb_finalizations SET selected_report_revision=2 WHERE engagement_id=?", base.p.engagementId);
+    await f.driver.run("UPDATE eb_report_artifacts SET byte_length=byte_length+1 WHERE engagement_id=? AND report_revision=2", base.p.engagementId);
+    await expect(f.dispatch("eb.report.artifact.query", base.p.actor, readRequest)).rejects.toMatchObject({ code: "artifact_integrity_failed" });
+    await f.driver.run("UPDATE eb_report_artifacts SET byte_length=byte_length-1 WHERE engagement_id=? AND report_revision=2", base.p.engagementId);
+    await f.driver.run("UPDATE eb_report_artifacts SET body_base64=? WHERE engagement_id=? AND report_revision=2", Buffer.from("被篡改的正文").toString("base64"), base.p.engagementId);
+    await expect(f.dispatch("eb.report.artifact.query", base.p.actor, readRequest)).rejects.toMatchObject({ code: "artifact_integrity_failed" });
+    await f.driver.run("UPDATE eb_report_artifacts SET body_base64=? WHERE engagement_id=? AND report_revision=2", Buffer.from(markdown).toString("base64"), base.p.engagementId);
+    const originalGeneration = base.sealed.executionGeneration;
+    await f.driver.run("UPDATE eb_engagement_control SET execution_generation=execution_generation+1 WHERE engagement_id=?", base.p.engagementId);
+    expect(await f.dispatch("eb.report.artifact.query", base.p.actor, readRequest)).toEqual(persisted);
+    await expect(f.dispatch("eb.report.artifact.query", base.p.actor, { engagementId: base.p.engagementId })).rejects.toMatchObject({ code: "report_not_published" });
+    await f.driver.run("UPDATE eb_engagement_control SET execution_generation=? WHERE engagement_id=?", originalGeneration, base.p.engagementId);
+    const invalidUtf8 = Buffer.from([0xff]), invalidDigest = sha256(invalidUtf8);
+    await f.driver.run("UPDATE eb_report_artifacts SET body_base64=?,byte_length=1,artifact_digest=? WHERE engagement_id=? AND report_revision=2", invalidUtf8.toString("base64"), invalidDigest, base.p.engagementId);
+    await f.driver.run("UPDATE eb_report_revisions SET artifact_digest=? WHERE engagement_id=? AND report_revision=2", invalidDigest, base.p.engagementId);
+    const invalidPublication = { ...publication, artifactDigest: invalidDigest };
+    await f.driver.run("UPDATE eb_report_publications SET artifact_digest=?,body=? WHERE engagement_id=? AND report_revision=2", invalidDigest, JSON.stringify(invalidPublication), base.p.engagementId);
+    await expect(f.dispatch("eb.report.artifact.query", base.p.actor, readRequest)).rejects.toMatchObject({ code: "artifact_integrity_failed" });
+    await f.driver.run("UPDATE eb_report_artifacts SET body_base64=?,byte_length=?,artifact_digest=? WHERE engagement_id=? AND report_revision=2", Buffer.from(markdown).toString("base64"), Buffer.byteLength(markdown), artifact.artifactDigest, base.p.engagementId);
+    await f.driver.run("UPDATE eb_report_revisions SET artifact_digest=? WHERE engagement_id=? AND report_revision=2", artifact.artifactDigest, base.p.engagementId);
+    await f.driver.run("UPDATE eb_report_publications SET artifact_digest=?,body=? WHERE engagement_id=? AND report_revision=2", artifact.artifactDigest, JSON.stringify(publication), base.p.engagementId);
+
     const postPublishIr = buildIr(base, 3, base.evidence.content_ref, reportRef);
     const postMarkdown = renderAuthorityMarkdown(postPublishIr as never);
     const postRequest = { requestId: "报告Writer:发布后", expectedRevision: base.sealed.revision + 5, engagementId: base.p.engagementId, ir: postPublishIr, markdownBase64: Buffer.from(postMarkdown).toString("base64"), markdownDigest: sha256(postMarkdown), renderDigest: digest(postPublishIr as never), createdAt: new Date().toISOString() };
@@ -353,5 +415,13 @@ test("权威QA拒绝摘要正确但冻结审核revision不匹配", async () => {
     const ir = buildIr(base, 1, base.evidence.content_ref, `${base.snapshot.reportId}@${base.accepted.reportRevision}`);
     const qa = await qaFixture(base, ir);
     expect(qa).toMatchObject({ status: "qa_failed", issues: [expect.objectContaining({ code: "finding_review_source_mismatch", sourceRefs: [base.query.reviewCaseId] })] });
+  });
+}, 90_000);
+
+
+test("QA行政授权拒绝未登记的审核身份", async () => {
+  await withEbAuthority(async f => {
+    const base = await sealSuccessfulReview(f);
+    await expect(authorize(base, "qa", "未登记QA主体")).rejects.toMatchObject({ code: "qa_not_independent" });
   });
 }, 90_000);

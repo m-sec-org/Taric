@@ -11,7 +11,8 @@ import { canonicalJson, digest } from "./digest.js";
 export function trustedEzBuddyConfiguration(config?: EzBuddyConfiguration): EzBuddyConfiguration | undefined {
   if (!config) return undefined;
   if (!config.approvalVersion?.trim() || !config.reconciliationKey || config.reconciliationKey.byteLength < 32 || !config.approvedBuildDigests.every((value) => /^sha256:[a-f0-9]{64}$/.test(value))) throw new DomainError("validation_error", "生命周期可信配置无效");
-  return { approvedBuildDigests: Object.freeze([...config.approvedBuildDigests]), approvalVersion: config.approvalVersion, reconciliationKey: Uint8Array.from(config.reconciliationKey), approvedProviders: Object.freeze((config.approvedProviders ?? []).map((provider) => ({ ...provider, rates: { ...provider.rates } }))) };
+  if (config.approvedQaReviewerIds && (config.approvedQaReviewerIds.some(id => typeof id !== "string" || !id.trim()) || new Set(config.approvedQaReviewerIds).size !== config.approvedQaReviewerIds.length)) throw new DomainError("validation_error", "可信QA审核身份必须非空且不重复");
+  return { approvedBuildDigests: Object.freeze([...config.approvedBuildDigests]), approvalVersion: config.approvalVersion, reconciliationKey: Uint8Array.from(config.reconciliationKey), approvedProviders: Object.freeze((config.approvedProviders ?? []).map((provider) => ({ ...provider, rates: { ...provider.rates } }))), approvedQaReviewerIds: Object.freeze([...(config.approvedQaReviewerIds ?? [])]) };
 }
 function approved(config: EzBuddyConfiguration | undefined, build: string, approvalVersion?: string): asserts config is EzBuddyConfiguration {
   if (!config || !config.approvedBuildDigests.includes(build) || (approvalVersion !== undefined && approvalVersion !== config.approvalVersion)) throw new DomainError("unapproved_build", "构建未获当前部署批准");

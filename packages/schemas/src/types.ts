@@ -1612,6 +1612,12 @@ export interface ContractTypeMap {
   ebReportPublishRequest: import("./ez-buddy/reporting.js").EbReportPublishRequest;
   ebPublicationRecord: import("./ez-buddy/reporting.js").EbPublicationRecord;
   ebReportRevisionQueryRequest: import("./ez-buddy/reporting.js").EbReportRevisionQueryRequest;
+  ebReportArtifactQueryRequest: import("./ez-buddy/reporting.js").EbReportArtifactQueryRequest;
+  ebFinalizationPreflightRequest: import("./ez-buddy/reporting.js").EbFinalizationPreflightRequest;
+  ebFinalizationPreflightResult: import("./ez-buddy/reporting.js").EbFinalizationPreflightResult;
+  ebReportInputsQueryRequest: import("./ez-buddy/reporting.js").EbReportInputsQueryRequest;
+  ebReportInputs: import("./ez-buddy/reporting.js").EbReportInputs;
+  ebPublishedReportArtifact: import("./ez-buddy/reporting.js").EbPublishedReportArtifact;
 
   scope: Scope;
   scopeRevision: ScopeRevision;

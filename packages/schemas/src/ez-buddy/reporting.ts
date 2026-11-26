@@ -103,7 +103,7 @@ export type EbFinalReportRevision = {
   engagementId: string;
   executionGeneration: number;
   sourceManifestDigest: string;
-  status: "draft" | "qa_running" | "qa_failed" | "qa_passed" | "qa_failed" | "published";
+  status: "draft" | "qa_running" | "qa_failed" | "qa_passed" | "published";
   artifactRef: string | null;
   artifactDigest: string | null;
 };
@@ -240,3 +240,29 @@ export type EbReportPublishRequest = {
 export type EbPublicationRecord = EbReportPublishRequest & { publishedBy: string };
 
 export type EbReportRevisionQueryRequest = { engagementId: string; finalReportRevision: number };
+
+export type EbReportArtifactQueryRequest = { engagementId: string; finalReportRevision?: number };
+
+export type EbPublishedReportArtifact = EbFinalReportRevision & {
+  markdown: string;
+  byteLength: number;
+  publication: EbPublicationRecord;
+};
+
+
+export type EbFinalizationPreflightRequest = { engagementId: string; expectedRevision: number; executionGeneration: number };
+export type EbFinalizationPreflightResult = {
+  engagementId: string; revision: number; executionGeneration: number;
+  scopeRevision: string | null; taskManifestRevision: string | null;
+  plannerJobId: string | null; plannerDecisionRef: string | null;
+  candidateIntakeWatermark: number; dispositionWatermark: number; residualManifestDigest: string;
+  residuals: EbResidualQueryResult[]; blockers: string[];
+};
+export type EbReportInputsQueryRequest = { engagementId: string; executionGeneration: number; sourceManifestDigest: string };
+export type EbReportInput = {
+  snapshot: import("../types.js").EbReviewSnapshot;
+  accepted: import("../types.js").EbReportAcceptResult;
+  reviewResults: import("../types.js").EbReviewerShardResult[];
+  reportMarkdown: string; reportContentHash: string;
+};
+export type EbReportInputs = { nextReportRevision: number; manifest: EbSourceManifest; coverageBindings: import("./engagement.js").CoverageCellBinding[]; reports: EbReportInput[] };

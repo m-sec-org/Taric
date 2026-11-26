@@ -74,3 +74,14 @@ test("未提交归档拒绝过期篡改和ready域证明且允许相同业务请
   expect((await p.call("eb.engagement.archive", p.request)).status).toBe("archived");
  });
 });
+
+
+test("归档请求号与同项目其他操作冲突时不消费证明", async () => {
+ await withEbAuthority(async f => {
+  const p = await archiveFixture(f);
+  await f.driver.run("INSERT INTO eb_authority_requests(engagement_id,request_id,operation,principal,request_hash,result) VALUES(?,?,?,?,?,?)", p.engagementId, p.request.requestId, "eb.processing.authorize", `operator:${f.operator.id}`, ebDigest({}), "{}");
+  await expect(p.call("eb.engagement.archive", p.request)).rejects.toMatchObject({ code: "idempotency_conflict" });
+  expect((await p.query()).active).toBe(true);
+  expect(await f.driver.get("SELECT * FROM eb_archive_receipts WHERE receipt_id=?", p.request.archiveReceipt.receiptId)).toBeNull();
+ });
+});

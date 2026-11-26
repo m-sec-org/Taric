@@ -54,8 +54,9 @@ export async function archiveEngagement(tx: EbTransaction, actor: EbPrincipal, i
 
 /** 只读取已经提交的业务回执；首次归档的物理证明仍由写入口独立验证。 */
 export async function queryArchiveReceipt(sql: AuthoritySqlDriver, actorId: string, request: ArchiveBusinessInput): Promise<{ engagement: EngagementRecord | null }> {
- const previous = await sql.get<{ principal: string; request_hash: string; result: string }>("SELECT principal,request_hash,result FROM eb_authority_requests WHERE operation='eb.engagement.archive' AND request_id=?", request.requestId);
+ const previous = await sql.get<{ operation: string; principal: string; request_hash: string; result: string }>("SELECT operation,principal,request_hash,result FROM eb_authority_requests WHERE request_id=? AND (engagement_id=? OR operation='eb.engagement.archive') ORDER BY CASE WHEN engagement_id=? THEN 0 ELSE 1 END LIMIT 1", request.requestId, request.engagementId, request.engagementId);
  if (!previous) return { engagement: null };
+ if (previous.operation !== "eb.engagement.archive") throw new DomainError("idempotency_conflict", "归档请求号已经绑定同项目其他操作");
  if (previous.principal !== actorId) throw new DomainError("authorization_error", "归档回执不属于当前操作员");
  if (previous.request_hash !== digest(request)) throw new DomainError("idempotency_conflict", "归档请求号已经绑定其他业务内容");
  return { engagement: JSON.parse(previous.result) as EngagementRecord };

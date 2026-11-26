@@ -17,7 +17,7 @@ export async function withEbAuthority(callback, configOverrides = {}, initialDat
   const directory = await mkdtemp(join(tmpdir(), "taric-eb-"));
   const filename = join(directory, "authority.sqlite");
   if (initialDatabase) await writeFile(filename, initialDatabase);
-  const config = { approvedBuildDigests: [approvedBuildDigest], reconciliationKey: receiptKey, approvalVersion: "测试批准一", approvedProviders: [{ approvalRef: "测试批准模型", modelDigest: `sha256:${"b".repeat(64)}`, endpointDigest: `sha256:${"c".repeat(64)}`, rateVersion: "测试费率一", currency: "USD", contextLimit: 10000, maxOutputTokens: 1000, thinking: "required", rates: { inputMicrosPerMillion: 1000000, outputMicrosPerMillion: 2000000, cacheReadMicrosPerMillion: 1000000, cacheWriteMicrosPerMillion: 1000000 } }], ...configOverrides };
+  const config = { approvedBuildDigests: [approvedBuildDigest], reconciliationKey: receiptKey, approvalVersion: "测试批准一", approvedQaReviewerIds: ["QA独立审核员"], approvedProviders: [{ approvalRef: "测试批准模型", modelDigest: `sha256:${"b".repeat(64)}`, endpointDigest: `sha256:${"c".repeat(64)}`, rateVersion: "测试费率一", currency: "USD", contextLimit: 10000, maxOutputTokens: 1000, thinking: "required", rates: { inputMicrosPerMillion: 1000000, outputMicrosPerMillion: 2000000, cacheReadMicrosPerMillion: 1000000, cacheWriteMicrosPerMillion: 1000000 } }], ...configOverrides };
   const services = [];
   let failurePoint;
   let clockOverride;

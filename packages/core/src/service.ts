@@ -2,7 +2,7 @@ import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } fr
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
-import { commitReportQa, commitReportWriter, freezeSource, openSource, pageSource, publishReport, queryFinalization, queryReportRevision, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
+import { commitReportQa, commitReportWriter, finalizationPreflight, prepareReportInputs, readReportInputs, assertSameReportInputs, freezeSource, openSource, pageSource, publishReport, queryFinalization, queryReportArtifact, queryReportRevision, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
 import { beginToolAction, unknownToolAction, queryToolAction, rejectToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
@@ -1915,6 +1915,28 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     }
                 };
                 return safe(async () => {
+                    if (operation === "eb.report.inputs.query") {
+                        const input = request as unknown as import("@taric/schemas").EbReportInputsQueryRequest;
+                        const prepared = await store.withEzBuddyTransaction(actor, operation, async tx => { await checkLifecycleSession(tx); return prepareReportInputs(tx, actor, input); });
+                        const verified = await readReportInputs(prepared, async source => {
+                            const chunks: Buffer[] = []; let offset = 0;
+                            do {
+                                const page = await artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, offset, length: 16384, max_response_bytes: 16384, principal_id: actor.id });
+                                const chunk = Buffer.from(String(page.data ?? ""), "base64");
+                                if (page.content_hash !== source.expectedHash || page.byte_offset !== offset || page.byte_length !== chunk.length || !chunk.length || chunk.length > 16384 || page.chunk_verified !== true) throw new ContractValidationError("artifact_integrity_failed", "报告原文分页绑定不符");
+                                chunks.push(chunk); offset += chunk.length;
+                                if (offset > 1_048_576) throw new ContractValidationError("artifact_integrity_failed", "报告原文超出受控读取上限");
+                                if (!page.next_cursor) break;
+                            } while (true);
+                            return Buffer.concat(chunks);
+                        });
+                        return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async tx => {
+                            await checkLifecycleSession(tx);
+                            assertSameReportInputs(prepared, await prepareReportInputs(tx, actor, input));
+                            return verified;
+                        }) };
+                    }
+
                     if (operation === "eb.action.result") {
                         const input = request as unknown as import("@taric/schemas").EbActionResultRequest;
                         const prepared = await store.withEzBuddyTransaction(actor, "eb.action.query", async tx => { await checkLifecycleSession(tx); return prepareToolResult(tx, actor, input); });
@@ -2032,6 +2054,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.board.patch") return commitBoard(tx, actor, request as unknown as import("@taric/schemas").EbBoardCommitInput) as unknown as JsonObject;
                         if (operation === "eb.finalization.seal") return sealFinalization(tx, actor, request as unknown as import("@taric/schemas").EbSealIntent);
                         if (operation === "eb.finalization.reopen") return reopenFinalization(tx, actor, request as unknown as import("@taric/schemas").EbFinalizationReopenRequest);
+                        if (operation === "eb.finalization.preflight") return finalizationPreflight(tx, actor, request as unknown as import("@taric/schemas").EbFinalizationPreflightRequest);
                         if (operation === "eb.finalization.query") return queryFinalization(tx, actor, request as unknown as import("@taric/schemas").EbFinalizationQueryRequest);
                         if (operation === "eb.source.open") return openSource(tx, actor, request as unknown as import("@taric/schemas").EbSourceOpenRequest);
                         if (operation === "eb.source.page") return pageSource(tx, actor, request as unknown as import("@taric/schemas").EbSourcePageRequest);
@@ -2040,10 +2063,11 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.residual.disposition") return recordResidualDisposition(tx, actor, request as unknown as import("@taric/schemas").EbResidualDisposition);
                         if (operation === "eb.residual.query") return queryResidual(tx, actor, request as unknown as import("@taric/schemas").EbResidualQueryRequest);
                         if (operation === "eb.report.writer.commit") return commitReportWriter(tx, actor, request as unknown as import("@taric/schemas").EbReportWriterCommitRequest);
-                        if (operation === "eb.report.qa.commit") return commitReportQa(tx, actor, request as unknown as import("@taric/schemas").EbReportQaCommitRequest);
+                        if (operation === "eb.report.qa.commit") return commitReportQa(tx, actor, request as unknown as import("@taric/schemas").EbReportQaCommitRequest, ezBuddy);
                         if (operation === "eb.report.publish") return publishReport(tx, actor, request as unknown as import("@taric/schemas").EbReportPublishRequest);
+                        if (operation === "eb.report.artifact.query") return queryReportArtifact(tx, actor, request as unknown as import("@taric/schemas").EbReportArtifactQueryRequest);
                         if (operation === "eb.report.revision.query") return queryReportRevision(tx, actor, request as unknown as import("@taric/schemas").EbReportRevisionQueryRequest);
-                        if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest);
+                        if (operation === "eb.processing.authorize") return authorizeProcessing(tx, actor, request as unknown as EbProcessingAuthorizeRequest, ezBuddy);
                         if (operation === "eb.assignment.create") return createAssignment(tx, actor, request as unknown as EbAssignmentCreateRequest);
                         if (operation === "eb.job.enqueue") return enqueueJob(tx, actor, request as unknown as EbJobEnqueueRequest);
                         if (operation === "eb.job.claim") return claimJob(tx, actor, String(request.jobId));

@@ -1,3 +1,4 @@
+import type { EzBuddyConfiguration } from "./types.js";
 import type {
   EbFinalReportIr,
   EbFinalReportRevision,
@@ -8,6 +9,14 @@ import type {
   EbJobExecution,
   EbPrincipal,
   EbPublicationRecord,
+  EbPublishedReportArtifact,
+  EbFinalizationPreflightRequest,
+  EbFinalizationPreflightResult,
+  EbReportInputsQueryRequest,
+  EbReportInputs,
+  EbReviewSnapshot,
+  EbReviewerShardResult,
+  EbReportAcceptResult,
   EbQaIssue,
   EbReportArtifactCommitRequest,
   EbReportArtifactRecord,
@@ -732,9 +741,10 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
   return issues.sort((a, b) => `${a.code}:${a.sourceRefs.join("\n")}` < `${b.code}:${b.sourceRefs.join("\n")}` ? -1 : 1);
 }
 
-async function requireIndependentQa(tx: EbTransaction, engagementId: string, ir: EbFinalReportIr, input: EbReportQaCommitRequest): Promise<void> {
+async function requireIndependentQa(tx: EbTransaction, engagementId: string, ir: EbFinalReportIr, input: EbReportQaCommitRequest, config?: EzBuddyConfiguration): Promise<void> {
   const qaPrincipalId = input.qaPrincipalId, approvalId = input.reviewerApprovalId;
   const original = String(ir.audit.reviewedBy ?? "");
+  if (!config?.approvedQaReviewerIds?.includes(qaPrincipalId)) throw new DomainError("qa_not_independent", "QA主体没有可信部署审核身份批准");
   if (!qaPrincipalId || !approvalId || qaPrincipalId === original) throw new DomainError("qa_not_independent", "QA主体必须独立于原Reviewer");
   const binding = await tx.sql.get<{ authorization_ref: string }>("SELECT authorization_ref FROM eb_processing_bindings WHERE job_id=?", input.execution.jobId);
   const row = await tx.sql.get<{ approved_by: string; body: string }>("SELECT approved_by,body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, approvalId);
@@ -789,7 +799,7 @@ export async function commitReportWriter(tx: EbTransaction, principal: EbPrincip
   return rememberRequest(tx, principal, "eb.report.writer.commit", input as unknown as JsonObject, output as unknown as JsonObject) as unknown as EbFinalReportRevision;
 }
 
-export async function commitReportQa(tx: EbTransaction, principal: EbPrincipal, input: EbReportQaCommitRequest): Promise<EbReportQaRecord> {
+export async function commitReportQa(tx: EbTransaction, principal: EbPrincipal, input: EbReportQaCommitRequest, config?: EzBuddyConfiguration): Promise<EbReportQaRecord> {
   requireHost(principal, input.engagementId);
   const prior = await priorRequest(tx, principal, "eb.report.qa.commit", input as unknown as JsonObject);
   if (prior) return prior as unknown as EbReportQaRecord;
@@ -802,7 +812,7 @@ export async function commitReportQa(tx: EbTransaction, principal: EbPrincipal, 
   await requireArtifact(tx, input.engagementId, input.finalReportRevision, input.artifactRef, input.artifactDigest);
   const ir = JSON.parse(row.ir_body) as EbFinalReportIr;
   const issues = await authoritativeQa(tx, input.engagementId, ir, JSON.parse((await tx.sql.get<{body:string}>("SELECT body FROM eb_source_manifests WHERE engagement_id=? AND execution_generation=? AND manifest_digest=?", input.engagementId, input.executionGeneration, row.source_manifest_digest))!.body) as EbSourceManifest);
-  await requireIndependentQa(tx, input.engagementId, ir, input);
+  await requireIndependentQa(tx, input.engagementId, ir, input, config);
   const status = issues.length === 0 ? "qa_passed" : "qa_failed";
   const checkedAt = await tx.sql.now();
   requireUtc(checkedAt);
@@ -849,4 +859,100 @@ export async function queryReportRevision(tx: EbTransaction, principal: EbPrinci
   if (principal.role !== "host" && principal.role !== "operator" || principal.engagementId !== input.engagementId) throw new DomainError("authorization_error", "报告查询身份与项目不符");
   const row = await requireReportRow(tx, input.engagementId, input.finalReportRevision);
   return reportRevision(row, input.engagementId, input.finalReportRevision);
+}
+
+export async function queryReportArtifact(tx: EbTransaction, principal: EbPrincipal, input: { engagementId: string; finalReportRevision?: number }): Promise<EbPublishedReportArtifact> {
+  if (principal.role !== "host" && principal.role !== "operator" || principal.engagementId !== input.engagementId) throw new DomainError("authorization_error", "报告正文查询身份与项目不符");
+  const control = await tx.sql.get<ControlRow>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", input.engagementId);
+  const finalization = control ? await tx.sql.get<{ phase: string; selected_report_revision: number | null }>("SELECT phase,selected_report_revision FROM eb_finalizations WHERE engagement_id=? AND execution_generation=?", input.engagementId, control.execution_generation) : undefined;
+  const explicitRevision = input.finalReportRevision !== undefined;
+  const revision = input.finalReportRevision ?? (finalization?.phase === "published" ? finalization.selected_report_revision : null);
+  if (!revision || !control) throw new DomainError("report_not_published", "当前没有可读取的已发布报告修订");
+  const row = await tx.sql.get<Awaited<ReturnType<typeof requireReportRow>>>("SELECT * FROM eb_report_revisions WHERE engagement_id=? AND report_revision=?", input.engagementId, revision);
+  if (row?.status !== "published" || !row.artifact_ref || !row.artifact_digest || !explicitRevision && row.execution_generation !== control.execution_generation) throw new DomainError("report_not_published", "只能读取具有显式发布记录的报告修订");
+  const stored = await tx.sql.get<{ body: string }>("SELECT body FROM eb_report_publications WHERE engagement_id=? AND report_revision=? AND execution_generation=? AND artifact_ref=? AND artifact_digest=?", input.engagementId, revision, row.execution_generation, row.artifact_ref, row.artifact_digest);
+  if (!stored) throw new DomainError("report_not_published", "报告缺少一致的显式发布记录");
+  const publication = JSON.parse(stored.body) as EbPublicationRecord;
+  if (publication.engagementId !== input.engagementId || publication.finalReportRevision !== revision || publication.executionGeneration !== row.execution_generation || publication.artifactRef !== row.artifact_ref || publication.artifactDigest !== row.artifact_digest) throw new DomainError("artifact_integrity_failed", "报告发布记录与权威修订不符");
+  const bytes = await requireArtifact(tx, input.engagementId, revision, row.artifact_ref, row.artifact_digest);
+  if (bytes.byteLength > 16_777_216) throw new DomainError("artifact_integrity_failed", "报告正文超过受控读取上限");
+  let markdown: string;
+  try { markdown = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { throw new DomainError("artifact_integrity_failed", "报告正文不是有效UTF-8"); }
+  return { ...reportRevision(row, input.engagementId, revision), markdown, byteLength: bytes.byteLength, publication };
+}
+
+
+export async function finalizationPreflight(tx: EbTransaction, principal: EbPrincipal, input: EbFinalizationPreflightRequest): Promise<EbFinalizationPreflightResult> {
+  requireHost(principal, input.engagementId);
+  const state = await requireControl(tx.sql, input.engagementId, principal.id);
+  if (state.revision !== input.expectedRevision || state.execution_generation !== input.executionGeneration) throw new DomainError("stale_version", "封板预检控制修订或代际已经变化");
+  const pointer = await tx.sql.get<{ scope_revision: string | null; plan_revision: string | null }>("SELECT json_extract(body,'$.eb_workbench.currentScopeRevision') AS scope_revision,json_extract(body,'$.eb_workbench.currentPlanRevision') AS plan_revision FROM records WHERE id=? AND engagement_id=?", input.engagementId, input.engagementId);
+  const intent = await tx.sql.get<{ job_id: string; decision_body: string; receipt_body: string }>("SELECT job_id,decision_body,receipt_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1", input.engagementId);
+  const decision = intent ? JSON.parse(intent.decision_body) as { kind?: string; scopeRevision?: string; planRevision?: string; snapshotDigest?: string } : null;
+  const receipt = intent ? JSON.parse(intent.receipt_body) as { kind?: string; decisionId?: string; effect?: { kind?: string } } : null;
+  const plannerSnapshot = decision?.snapshotDigest ? await tx.sql.get<{ header: string }>("SELECT header FROM eb_planner_snapshots WHERE engagement_id=? AND json_extract(header,'$.snapshotDigest')=? ORDER BY rowid DESC LIMIT 1", input.engagementId, decision.snapshotDigest) : undefined;
+  const plannerHeader = plannerSnapshot ? JSON.parse(plannerSnapshot.header) as { executionGeneration?: number; managerEpoch?: number } : null;
+  const validIntent = plannerHeader?.executionGeneration === state.execution_generation && plannerHeader.managerEpoch === state.manager_epoch && decision?.kind === "seal_ready" && receipt?.kind === "seal_ready" && receipt.effect?.kind === "seal_intent" && decision.scopeRevision === pointer?.scope_revision && decision.planRevision === pointer?.plan_revision;
+  const watermark = await tx.sql.get<{ value: number }>("SELECT COALESCE(MAX(intake_sequence),0) AS value FROM eb_candidates WHERE engagement_id=? AND execution_generation=?", input.engagementId, input.executionGeneration);
+  const barrier = await readCandidateBarrier(tx, principal, { engagementId: input.engagementId, executionGeneration: input.executionGeneration, expectedIntakeWatermark: Number(watermark?.value ?? 0) });
+  const now = await tx.sql.now();
+  const residuals = (await residualState(tx, input.engagementId, now)).map(subject => ({ ...subject, dispositionStatus: subject.disposition === null ? "not_disposed" as const : "accepted_with_limitations" as const }));
+  const blockers: string[] = [];
+  if (!validIntent) blockers.push("finalization_intent_required");
+  if (!pointer?.scope_revision || !pointer.plan_revision) blockers.push("source_snapshot_changed");
+  if (barrier.unresolvedCount || barrier.archiveGapCount) blockers.push("candidate_incomplete");
+  for (const subject of residuals) if (subject.disposition === null) blockers.push(`residual_incomplete:${subject.subjectId}`);
+  try { await validatePhysicalAndSpool(tx, input.engagementId, state, now); } catch (error) { if (error instanceof DomainError) blockers.push(`${error.code}:${error.message}`); else throw error; }
+  const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status<>'completed' OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);
+  blockers.push(...pendingJobs.map(job => `job_incomplete:${job.job_id}`));
+  const pendingRetries = await tx.sql.all<{ root_job_id: string }>("SELECT root_job_id FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id IS NULL ORDER BY root_job_id", input.engagementId);
+  blockers.push(...pendingRetries.map(job => `planner_retry:${job.root_job_id}`));
+  return { engagementId: input.engagementId, revision: state.revision, executionGeneration: state.execution_generation, scopeRevision: pointer?.scope_revision ?? null, taskManifestRevision: pointer?.plan_revision ?? null, plannerJobId: validIntent ? intent!.job_id : null, plannerDecisionRef: validIntent ? receipt!.decisionId! : null, candidateIntakeWatermark: barrier.intakeWatermark, dispositionWatermark: barrier.dispositionWatermark, residualManifestDigest: await residualManifestDigest(tx, input.engagementId, now), residuals, blockers: [...new Set(blockers)].sort() };
+}
+
+export async function prepareReportInputs(tx: EbTransaction, principal: EbPrincipal, input: EbReportInputsQueryRequest): Promise<EbReportInputs> {
+  requireHost(principal, input.engagementId);
+  const state = await requireControl(tx.sql, input.engagementId, principal.id);
+  if (state.execution_generation !== input.executionGeneration) throw new DomainError("stale_version", "报告冻结材料不是当前执行代际");
+  const manifest = await requireCurrentManifest(tx, input.engagementId, input.executionGeneration);
+  if (manifest.digest !== input.sourceManifestDigest || manifestDigest((({ digest: _digest, ...value }) => value)(manifest)) !== manifest.digest) throw new DomainError("source_snapshot_changed", "报告冻结来源清单摘要已经变化");
+  const reports: EbReportInputs["reports"] = [];
+  for (const source of manifest.entries.filter(entry => entry.kind === "report" && entry.inclusion === "included")) {
+    const row = await tx.sql.get<{ report_id: string; report_revision: number; request_id: string; payload_hash: string; submission_kind: string; session_id: string; report_artifact_ref: string; body: string }>("SELECT * FROM eb_reports WHERE engagement_id=? AND report_id||'@'||report_revision=?", input.engagementId, source.sourceId);
+    const review = row ? await tx.sql.get<{ review_case_id: string; snapshot_revision: number; snapshot_hash: string; snapshot_body: string }>("SELECT review_case_id,snapshot_revision,snapshot_hash,snapshot_body FROM eb_review_cases WHERE engagement_id=? AND report_id=? AND report_revision=?", input.engagementId, row.report_id, row.report_revision) : undefined;
+    const reviewSource = review ? manifest.entries.find(entry => entry.kind === "review" && entry.sourceId === review.review_case_id && entry.inclusion === "included") : undefined;
+    if (!row || row.submission_kind !== "final" || source.contentDigest !== row.payload_hash || source.revision !== String(row.report_revision) || !review?.snapshot_body || reviewSource?.contentDigest !== review.snapshot_hash || reviewSource.revision !== String(review.snapshot_revision)) throw new DomainError("source_snapshot_changed", "报告或审核修订与冻结来源不符");
+    const snapshot = JSON.parse(review.snapshot_body) as EbReviewSnapshot;
+    const { snapshotHash, ...snapshotBody } = snapshot;
+    if (snapshotHash !== review.snapshot_hash || digest(snapshotBody as unknown as JsonObject) !== snapshotHash || snapshot.reportId !== row.report_id || snapshot.reportRevision !== row.report_revision || snapshot.reportArtifactRef !== row.report_artifact_ref || snapshot.payloadHash !== row.payload_hash || snapshot.historyWatermark.sessionId !== row.session_id) throw new DomainError("source_snapshot_changed", "冻结报告审核快照绑定损坏");
+    const executions = await tx.sql.all<{ result_body: string; result_digest: string }>("SELECT result_body,result_digest FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=? AND snapshot_hash=? AND status='completed' ORDER BY shard_id", input.engagementId, review.review_case_id, snapshotHash);
+    const reviewResults = executions.map(execution => {
+      const result = JSON.parse(execution.result_body) as EbReviewerShardResult;
+      if (digest(result as unknown as JsonObject) !== execution.result_digest || result.snapshotHash !== snapshotHash || result.reportRevision !== snapshot.reportRevision || result.assignmentId !== snapshot.assignmentId || result.attemptId !== snapshot.solverFence.attemptId || result.manifestHash !== snapshot.taskManifestHash) throw new DomainError("source_snapshot_changed", "审核分片与冻结报告不符");
+      return result;
+    });
+    const receipt = await tx.sql.get<{ result: string }>("SELECT result FROM eb_authority_requests WHERE engagement_id=? AND request_id=? AND operation='eb.report.accept' UNION ALL SELECT result FROM eb_recovered_report_receipts WHERE engagement_id=? AND request_id=? LIMIT 1", input.engagementId, row.request_id, input.engagementId, row.request_id);
+    const accepted = receipt ? JSON.parse(receipt.result) as EbReportAcceptResult : undefined;
+    if (!accepted || accepted.status !== "REPORT_ACCEPTED" || accepted.reportRevision !== snapshot.reportRevision || accepted.reviewCaseId !== snapshot.reviewCaseId) throw new DomainError("source_snapshot_changed", "报告缺少一致的权威准入回执");
+    reports.push({ snapshot, accepted, reviewResults, reportMarkdown: "", reportContentHash: snapshot.contentHash });
+  }
+  const coverage = await queryCoverage(tx, input.engagementId, manifest.scopeRevision, manifest.taskManifestRevision);
+  const latest = await tx.sql.get<{ value: number }>("SELECT COALESCE(MAX(report_revision),0) AS value FROM eb_report_revisions WHERE engagement_id=?", input.engagementId);
+  return { nextReportRevision: Number(latest?.value ?? 0) + 1, manifest, coverageBindings: coverage.bindings, reports };
+}
+
+
+export async function readReportInputs(prepared: EbReportInputs, readArtifact: (source: { sessionId: string; ref: string; expectedHash: string }) => Promise<Uint8Array>): Promise<EbReportInputs> {
+  const output = structuredClone(prepared);
+  for (const report of output.reports) {
+    const bytes = await readArtifact({ sessionId: report.snapshot.solverSession, ref: report.snapshot.reportArtifactRef, expectedHash: report.reportContentHash });
+    if (bytes.length > 1_048_576 || byteDigest(bytes) !== report.reportContentHash) throw new DomainError("artifact_integrity_failed", "Solver报告原文摘要与冻结快照不符");
+    try { report.reportMarkdown = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new DomainError("artifact_integrity_failed", "Solver报告不是有效UTF-8"); }
+  }
+  return output;
+}
+
+export function assertSameReportInputs(left: EbReportInputs, right: EbReportInputs): void {
+  if (digest(left as unknown as JsonObject) !== digest(right as unknown as JsonObject)) throw new DomainError("source_snapshot_changed", "报告原文读取期间冻结材料发生变化");
 }

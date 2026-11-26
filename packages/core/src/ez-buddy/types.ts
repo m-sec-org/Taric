@@ -16,6 +16,7 @@ export type EzBuddyConfiguration = {
     thinking: "required" | "optional";
     rates: { inputMicrosPerMillion: number; outputMicrosPerMillion: number; cacheReadMicrosPerMillion: number; cacheWriteMicrosPerMillion: number };
   }[];
+  approvedQaReviewerIds?: readonly string[];
 };
 export type EbControlRow = {
   engagement_id: string;
