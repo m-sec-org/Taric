@@ -233,7 +233,7 @@ test("资产重写清空当前范围计划指针后旧意图不能封板", async
   });
 }, 60_000);
 
-test("封板要求全部Job完成且没有活动执行或待重试", async () => {
+test("封板要求没有排队运行Job、活动执行或待重试，终态失败不再阻断", async () => {
   await withEbAuthority(async f => {
     const { p, request } = await prepareDecision(f, "seal_ready");
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
@@ -247,16 +247,23 @@ test("封板要求全部Job完成且没有活动执行或待重试", async () =>
       taskManifestRevision: request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0,
       residualManifestDigest: digest([]), plannerDecisionRef: receipt.decisionId,
     };
-    await f.driver.run("UPDATE eb_jobs SET status='failed' WHERE job_id=?", request.execution.jobId);
-    await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
-    await f.driver.run("UPDATE eb_jobs SET status='cancelled' WHERE job_id=?", request.execution.jobId);
-    await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
+    for (const status of ["queued", "running"]) {
+      await f.driver.run("UPDATE eb_jobs SET status=? WHERE job_id=?", status, request.execution.jobId);
+      await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
+    }
     await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", request.execution.jobId);
     await f.driver.run("UPDATE eb_jobs SET active_run_ref=? WHERE job_id=?", request.execution.fence.runId, request.execution.jobId);
     await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
     await f.driver.run("UPDATE eb_jobs SET active_run_ref=NULL WHERE job_id=?", request.execution.jobId);
     await f.driver.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?)", p.engagementId, request.execution.jobId, new Date().toISOString(), new Date(Date.now() + 60000).toISOString());
     await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
+    await f.driver.run("DELETE FROM eb_planner_retries WHERE engagement_id=? AND root_job_id=?", p.engagementId, request.execution.jobId);
+    // 业务重试吸收后的终态失败/取消任务在域状态收敛时不得阻断封板。
+    for (const status of ["failed", "cancelled"]) {
+      await f.driver.run("UPDATE eb_jobs SET status=? WHERE job_id=?", status, request.execution.jobId);
+      expect(await f.dispatch("eb.finalization.seal", p.host, intent)).toMatchObject({ phase: "source_set_frozen", launchGate: "closed" });
+      await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", request.execution.jobId);
+    }
   });
 }, 60_000);
 

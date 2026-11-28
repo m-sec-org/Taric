@@ -394,7 +394,7 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   if ((await residualManifestDigest(tx, input.engagementId, now)) !== input.residualManifestDigest) throw new DomainError("residual_incomplete", "残余清单摘要与当前权威事实不符");
   for (const subject of await residualState(tx, input.engagementId, now)) if (subject.disposition === null) throw new DomainError("residual_incomplete", `残余事实未获操作员处置：${subject.subjectId}`);
   await validatePhysicalAndSpool(tx, input.engagementId, control, now);
-  const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status<>'completed' OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
+  const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','running') OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
   if (pendingJob) throw new DomainError("conflict", `任务未完成或仍绑定活动执行：${pendingJob.job_id}`);
   const pendingRetry = await tx.sql.get<{ root_job_id: string }>("SELECT root_job_id FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id IS NULL LIMIT 1", input.engagementId);
   if (pendingRetry) throw new DomainError("conflict", `存在待重试规划任务：${pendingRetry.root_job_id}`);
