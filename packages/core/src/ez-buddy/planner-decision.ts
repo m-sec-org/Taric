@@ -243,6 +243,7 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
       const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
       if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) reject("规划目标不满足当前范围目标及协议");
       if (assignments.some(a => JSON.parse(a.task_manifest).coverageCellRefs.includes(cell.cellId) && !["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"].includes(a.phase) && a.status !== "completed")) reject("规划单元已有未解决分派");
+      if (assignments.filter(a => JSON.parse(a.task_manifest).coverageCellRefs.includes(cell.cellId) && a.phase === "cancelled").length >= 2) reject("规划单元重试已达上限");
       selected.push({ asset, testItem, cell });
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;

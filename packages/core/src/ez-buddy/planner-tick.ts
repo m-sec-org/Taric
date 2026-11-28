@@ -161,6 +161,15 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   }
   state = (await tx.sql.get<Schedule>("SELECT * FROM eb_planner_schedule WHERE engagement_id=?", principal.engagementId))!;
   evaluated = true;
+  // Solver Run 已物理终止且从未提交结果时释放并发槽并关闭分派，交由新规划决定按权威事实重派。
+  for (const job of jobs) {
+    if (job.kind !== "solver" || job.status !== "running" || !job.active_run_ref) continue;
+    const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
+    if (!run || !["failed", "cancelled", "lost"].includes(run.status)) continue;
+    const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed' WHERE job_id=? AND status='running'", job.job_id);
+    if (changed.changes === 1) job.status = "failed";
+    await tx.sql.run("UPDATE eb_assignments SET phase='cancelled',revision=revision+1 WHERE engagement_id=? AND job_id=? AND phase='executing'", principal.engagementId, job.job_id);
+  }
   const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200 }, config);
   const header = snapshot.header as unknown as PlannerSnapshotHeader;
   let retryRoot: string | null = null;
