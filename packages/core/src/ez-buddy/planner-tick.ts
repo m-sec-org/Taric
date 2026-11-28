@@ -166,8 +166,8 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     if (job.kind !== "solver" || job.status !== "running" || !job.active_run_ref) continue;
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
     if (!run || !["failed", "cancelled", "lost"].includes(run.status)) continue;
-    const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed' WHERE job_id=? AND status='running'", job.job_id);
-    if (changed.changes === 1) job.status = "failed";
+    const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL WHERE job_id=? AND status='running'", job.job_id);
+    if (changed.changes === 1) { job.status = "failed"; job.active_run_ref = null; }
     await tx.sql.run("UPDATE eb_assignments SET phase='cancelled',revision=revision+1 WHERE engagement_id=? AND job_id=? AND phase='executing'", principal.engagementId, job.job_id);
   }
   const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200 }, config);

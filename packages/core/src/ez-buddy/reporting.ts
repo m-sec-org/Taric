@@ -904,7 +904,7 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   if (barrier.unresolvedCount || barrier.archiveGapCount) blockers.push("candidate_incomplete");
   for (const subject of residuals) if (subject.disposition === null) blockers.push(`residual_incomplete:${subject.subjectId}`);
   try { await validatePhysicalAndSpool(tx, input.engagementId, state, now); } catch (error) { if (error instanceof DomainError) blockers.push(`${error.code}:${error.message}`); else throw error; }
-  const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status<>'completed' OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);
+  const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','running') OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);
   blockers.push(...pendingJobs.map(job => `job_incomplete:${job.job_id}`));
   const pendingRetries = await tx.sql.all<{ root_job_id: string }>("SELECT root_job_id FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id IS NULL ORDER BY root_job_id", input.engagementId);
   blockers.push(...pendingRetries.map(job => `planner_retry:${job.root_job_id}`));

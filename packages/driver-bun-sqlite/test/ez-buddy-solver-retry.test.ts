@@ -26,8 +26,11 @@ test("Solver Run 物理取消后 tick 释放并发槽并关闭分派等待重派
     await 取消Solver执行(f, p.engagementId, p.host, execution.fence);
     const result = await f.dispatch("eb.planner.tick", p.host, request);
     expect(result).toMatchObject({ outcome: "queued" });
-    expect(await f.driver.get("SELECT status FROM eb_jobs WHERE job_id=?", assignment.jobId)).toEqual({ status: "failed" });
+    expect(await f.driver.get("SELECT status,active_run_ref FROM eb_jobs WHERE job_id=?", assignment.jobId)).toEqual({ status: "failed", active_run_ref: null });
     expect(await f.driver.get("SELECT phase FROM eb_assignments WHERE assignment_id=?", assignment.assignmentId)).toEqual({ phase: "cancelled" });
+    const latest = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const preflight = await f.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: Number(latest.revision), executionGeneration: Number(latest.executionGeneration) });
+    expect(preflight.blockers).not.toContain(`job_incomplete:${assignment.jobId}`);
   });
 });
 
