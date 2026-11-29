@@ -13,11 +13,15 @@ async function freeze(f: Fixture, options: {
   events?: Record<string, unknown>[];
   evidence?: string;
   evidenceMediaType?: string;
+  evidenceChunkBytes?: number;
   reportText?: string;
 } = {}) {
   const assignment = await createEbAssignment(f, { acceptanceCriteria: options.criteria ?? ["核对合成记录"] });
   const report = await prepareEbReport(f, { assignment, bytes: options.reportText ?? "合成报告正文", chunkBytes: 8 });
-  const evidence = await uploadEbArtifact(f, report.sessionId, options.evidence ?? "合成证据", report.host, { mediaType: options.evidenceMediaType, chunkBytes: options.evidence !== undefined && options.evidence.length > 8192 ? 8192 : 8 });
+  const evidence = await uploadEbArtifact(f, report.sessionId, options.evidence ?? "合成证据", report.host, {
+    mediaType: options.evidenceMediaType,
+    chunkBytes: options.evidenceChunkBytes ?? (options.evidence !== undefined && options.evidence.length > 8192 ? 8192 : 8),
+  });
   const events = options.events ?? [{ text: "合成历史" }];
   let previousHash: string | null = null;
   for (const [index, event] of events.entries()) {
@@ -418,6 +422,39 @@ test.each(["text/markdown", "text/plain", "application/json"])("HTTP capture sta
     const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
     expect(row).toMatchObject({ limitations: ["not_collected"], text: null });
     expect(JSON.stringify(row)).not.toContain("不可呈现");
+  });
+});
+
+const malformedCapture = JSON.stringify({
+  version: "eb.http.evidence/1",
+  request: { text: "合成请求正文", capture: { state: "not_collected" } },
+  response: { text: "合成响应正文", capture: { state: "not_collected" } },
+});
+
+test.each(["text/plain", "text/markdown", "application/json"].flatMap(mediaType =>
+  [8, 8192].flatMap(chunkBytes => [
+    [mediaType, chunkBytes, "missing closing brace", malformedCapture.slice(0, -1)],
+    [mediaType, chunkBytes, "trailing annotation", malformedCapture + " synthetic annotation"],
+  ] as const),
+))("malformed HTTP capture in %s with %i-byte pages and %s retains only its source identity", async (evidenceMediaType, evidenceChunkBytes, _syntaxError, evidence) => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { evidence, evidenceMediaType, evidenceChunkBytes });
+    const result = await f.dispatch(query, r.operator, r.input);
+    const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row).toMatchObject({ hash: r.evidence.content_hash, limitations: ["unknown"], text: null });
+  });
+});
+
+test.each([
+  '{       "other":"合成结构正文"} annotation',
+  '[0, {"text":"合成结构正文","capture":{"state":"not_collected"}}] annotation',
+  '{version: "eb.http.evidence/1", response: {text: "合成响应正文", capture: {state: "not_collected"}}}',
+])("invalid object-like text remains hidden after parsing fails", async evidence => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { evidence });
+    const result = await f.dispatch(query, r.operator, r.input);
+    const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row).toMatchObject({ limitations: ["unknown"], text: null });
   });
 });
 

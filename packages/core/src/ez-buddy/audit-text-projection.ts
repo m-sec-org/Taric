@@ -48,6 +48,9 @@ export function auditTextCollector(limit: number, mediaType: string) {
   let kind: "undecided" | "json" | "text" | "invalid_json" | "limited_json" = declaredJson ? "json" : "undecided";
   let invalidUtf8 = false;
   let duplicateField = false;
+  let structuredCandidate = false;
+  let pendingObjectOpener = false;
+  let markerTail = "";
 
   function token(value: Token): void {
     const frame = stack.at(-1);
@@ -109,11 +112,21 @@ export function auditTextCollector(limit: number, mediaType: string) {
   }
 
   function accept(value: string): void {
-    if (!declaredJson) raw.write(value);
     if (kind === "undecided") {
       const first = value.trimStart()[0];
-      if (!first) return;
-      kind = first === "{" || first === "[" ? "json" : "text";
+      if (first) kind = first === "{" || first === "[" ? "json" : "text";
+    }
+    if (!declaredJson && !structuredCandidate) {
+      if (kind === "json" || kind === "invalid_json") {
+        // A tokenizer error discards the chunk's tokens. Look for object syntax or
+        // an explicit capture tag separately, carrying only the unfinished cues.
+        const objectPrefix = pendingObjectOpener ? "{" + value : value;
+        const tagInput = markerTail + value;
+        structuredCandidate = /\{\s*["}]/u.test(objectPrefix) || tagInput.includes(marker);
+        pendingObjectOpener = /\{\s*$/u.test(objectPrefix);
+        markerTail = tagInput.slice(-(marker.length - 1));
+      }
+      if (!structuredCandidate) raw.write(value);
     }
     parse(value);
   }
@@ -147,7 +160,7 @@ export function auditTextCollector(limit: number, mediaType: string) {
       }
       const state = getMetadata("capture", "state");
       if (kind === "json" && state) return { raw: null, captured: { state: state.text, text: getText("text") } };
-      const ordinaryText = !declaredJson && kind !== "json";
+      const ordinaryText = !declaredJson && !structuredCandidate && kind !== "json";
       return { raw: ordinaryText ? raw.finish() : null };
     },
   };
