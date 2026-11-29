@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:f1e6f7dd316f69a980ed0ca9f67bdedb26825b4d0a805838b7603d30fbbbea17",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/21",
+      "implementation_digest": "sha256:e094ac130da49df313dca5d0aabd63e9a00840ad78cdcb77ca5dbc086e47a784",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/22",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -77,6 +77,8 @@
         "eb.report.query",
         "eb.review.audit-summary.prepare",
         "eb.review.audit-summary.query",
+        "eb.review.audit-source.page",
+        "eb.review.audit-source.read",
         "eb.review.freeze",
         "eb.review.query",
         "eb.review.execution.begin",
@@ -116,9 +118,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/25",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/25",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/21",
+      "version": "ez-buddy-workbench/26",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/26",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/22",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -272,6 +274,10 @@
         "ebAuditSourceItem",
         "ebAuditSummary",
         "ebAuditSourcePageRequest",
+        "ebAuditSourceReadRequest",
+        "ebAuditSourcePageItem",
+        "ebAuditSourcePage",
+        "ebAuditSourceRead",
         "ebReviewerShardResult",
         "ebReviewerExecutionBeginRequest",
         "ebReviewerExecutionResultRequest",
@@ -340,6 +346,8 @@
         "eb.residual.query",
         "eb.review.audit-summary.prepare",
         "eb.review.audit-summary.query",
+        "eb.review.audit-source.page",
+        "eb.review.audit-source.read",
         "eb.review.freeze",
         "eb.review.query",
         "eb.review.execution.begin",
@@ -372,14 +380,14 @@
         "packages/driver-bun-sqlite/test/ez-buddy-review-audit-summary.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-finalization.test.ts"
       ],
-      "certification_scope": "真实 Bun SQLite 验证工作台项目槽位、原生资源、真实范围正文、不可变计划、原生覆盖单元、授权选择、Board CAS/ACL、Candidate intake/consumer/barrier、Planner 快照、Reviewer/Assignment 决策、操作员冻结审计摘要与 UTF-8 预算、封板/来源冻结/残余处置合同；PostgreSQL 授权选择布局门和只读就绪检查使用本地夹具验证；宿主认证另行执行"
+      "certification_scope": "真实 Bun SQLite 验证工作台项目槽位、原生资源、真实范围正文、不可变计划、原生覆盖单元、授权选择、Board CAS/ACL、Candidate intake/consumer/barrier、Planner 快照、Reviewer/Assignment 决策、操作员冻结审计摘要、签名来源分页、审阅正文 UTF-8 预算、封板/来源冻结/残余处置合同；PostgreSQL 授权选择布局门和只读就绪检查使用本地夹具验证；宿主认证另行执行"
     }
   ],
   "schema_version": "1.0.0",
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/25",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/26",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -1946,6 +1954,54 @@
       ],
       "request_schema": "ebReviewAuditSummaryQueryRequest",
       "response_schema": "ebAuditSummary",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "archive_pending",
+        "source_incomplete",
+        "source_snapshot_changed",
+        "source_acl_denied",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.review.audit-source.page",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebAuditSourcePageRequest",
+      "response_schema": "ebAuditSourcePage",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "archive_pending",
+        "source_incomplete",
+        "source_snapshot_changed",
+        "source_acl_denied",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.review.audit-source.read",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebAuditSourceReadRequest",
+      "response_schema": "ebAuditSourceRead",
       "errors": [
         "validation_error",
         "authorization_error",

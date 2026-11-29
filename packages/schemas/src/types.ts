@@ -49,6 +49,11 @@ export type FrozenAuditSource = { reviewCaseId: string; snapshotRevision: number
 export type AuditSourceItem = { ref: string; revision: string; hash: string; limitations: string[]; text: string | null; availability?: "expired" | "unavailable" };
 export type AuditSummary = { source: FrozenAuditSource; policyVersion: "review-audit/1"; inputBudgetBytes: 16384; view: "full" | "summary" | "paged"; totalCount: number; rows: AuditSourceItem[]; omittedCount: number; digest: string; projectionDigest: string };
 export type AuditSourcePageRequest = EbReviewAuditSummaryQueryRequest & { summaryDigest: string; cursor?: string };
+export type AuditSourceReadRequest = AuditSourcePageRequest & { sourceRef: string };
+export type AuditSourceAvailability = "available" | "expired" | "unavailable" | "not_collected" | "unknown";
+export type AuditSourcePageItem = Omit<AuditSourceItem, "availability"> & { availability: AuditSourceAvailability };
+export type AuditSourcePage = { items: AuditSourcePageItem[]; nextCursor: string | null };
+export type AuditSourceRead = { availability: AuditSourceAvailability; text: string | null; nextCursor: string | null };
 export type EbReviewSnapshot = {
   version: "eb.review.snapshot/1"; reviewCaseId: string; snapshotRevision: number; assignmentId: string; reportId: string; reportRevision: number;
   solverFence: EbFence; fenceHash: string; solverSession: string; taskManifest: EbTaskManifest; taskManifestHash: string;
@@ -1703,6 +1708,10 @@ export interface ContractTypeMap {
   ebAuditSourceItem: AuditSourceItem;
   ebAuditSummary: AuditSummary;
   ebAuditSourcePageRequest: AuditSourcePageRequest;
+  ebAuditSourceReadRequest: AuditSourceReadRequest;
+  ebAuditSourcePageItem: AuditSourcePageItem;
+  ebAuditSourcePage: AuditSourcePage;
+  ebAuditSourceRead: AuditSourceRead;
   ebReviewerShardResult: EbReviewerShardResult;
   ebReviewerExecutionBeginRequest: EbReviewerExecutionBeginRequest;
   ebReviewerExecutionResultRequest: EbReviewerExecutionResultRequest;

@@ -7,7 +7,7 @@ type State = "text" | "key" | "value" | "header" | "bare" | "quoted";
 export type RedactedAuditText = { text: string; truncated: boolean; redacted: boolean };
 
 /** Buffer approved text only. A matched sensitive value can span any number of input chunks. */
-export function auditRedactor(limit: number) {
+export function auditRedactor(limit: number, startByte = 0) {
   const output: RedactedAuditText = { text: "", truncated: false, redacted: false };
   let size = 0;
   let state: State = "text";
@@ -22,11 +22,14 @@ export function auditRedactor(limit: number) {
   function emit(point: string): void {
     if (output.truncated) return;
     const bytes = Buffer.byteLength(point, "utf8");
-    if (size + bytes > limit) output.truncated = true;
-    else {
+    if (size >= startByte) {
+      if (size + bytes - startByte > limit) {
+        output.truncated = true;
+        return;
+      }
       output.text += point;
-      size += bytes;
     }
+    size += bytes;
   }
 
   function mask(): void {

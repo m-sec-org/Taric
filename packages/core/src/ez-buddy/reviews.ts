@@ -157,24 +157,50 @@ export async function prepareReview(tx: EbTransaction, principal: EbPrincipal, r
   return { source, sourceDigest: digest({ source, report: body, catalogs: sources.map((item) => item.catalogDigest) }), report: body, sources };
 }
 
+type VerifiedReviewSource = { ref: string; hash: string; size: number; revision?: string };
+
+export async function* verifyReviewSourceBytes(
+  source: VerifiedReviewSource,
+  read: (cursor?: string) => Promise<Record<string, unknown>>,
+): AsyncGenerator<Buffer> {
+  const hash = createHash("sha256");
+  let cursor: string | undefined;
+  let length = 0;
+  do {
+    const page = await read(cursor);
+    const bytes = Buffer.from(String(page.data), "base64");
+    if (page.content_ref !== source.ref || page.content_hash !== source.hash ||
+        source.revision !== undefined && String(page.version) !== source.revision ||
+        page.chunk_verified !== true || page.byte_offset !== length || page.byte_length !== bytes.length ||
+        length + bytes.length > source.size) {
+      throw new DomainError("source_snapshot_changed", "证据页与冻结版本或读取位置不符");
+    }
+    if (!bytes.length && (source.size !== 0 || page.next_cursor)) {
+      throw new DomainError("source_incomplete", "冻结证据缺少正文页");
+    }
+    length += bytes.length;
+    hash.update(bytes);
+    yield bytes;
+    cursor = typeof page.next_cursor === "string" && page.next_cursor ? page.next_cursor : undefined;
+  } while (cursor !== undefined);
+  if (length !== source.size) throw new DomainError("source_incomplete", "冻结证据缺少正文尾页");
+  if (`sha256:${hash.digest("hex")}` !== source.hash) throw new DomainError("source_snapshot_changed", "完整证据正文摘要不符");
+}
+
 export async function verifyReviewBytes(preparation: ReviewPreparation, read: (source: CatalogSource, cursor?: string) => Promise<Record<string, unknown>>): Promise<ReviewPreparation> {
   const materials = new Map<string, string>();
   for (const source of preparation.sources!) {
     const parts: Buffer[] = [];
-    const hash = createHash("sha256");
-    let cursor: string | undefined;
-    let length = 0;
-    do {
-      const page = await read(source, cursor);
-      const bytes = Buffer.from(String(page.data), "base64");
-      if (page.content_ref !== source.ref || page.content_hash !== source.row.content_hash || page.chunk_verified !== true || page.byte_offset !== length || page.byte_length !== bytes.length || bytes.length === 0 && Number(source.row.byte_length) !== 0) throw new DomainError("conflict", "审核正文分页不连续或校验失败");
-      length += bytes.length;
-      if (length > Number(source.row.byte_length)) throw new DomainError("conflict", "审核正文超出持久长度");
-      hash.update(bytes);
-      parts.push(bytes);
-      cursor = typeof page.next_cursor === "string" ? page.next_cursor : undefined;
-    } while (cursor);
-    if (length !== source.row.byte_length || `sha256:${hash.digest("hex")}` !== source.row.content_hash) throw new DomainError("conflict", "审核完整正文长度或摘要不符");
+    try {
+      for await (const bytes of verifyReviewSourceBytes({
+        ref: source.ref, hash: String(source.row.content_hash), size: Number(source.row.byte_length),
+      }, cursor => read(source, cursor))) parts.push(bytes);
+    } catch (error) {
+      if (error instanceof DomainError && (error.code === "source_snapshot_changed" || error.code === "source_incomplete")) {
+        throw new DomainError("conflict", error.message);
+      }
+      throw error;
+    }
     materials.set(source.ref, Buffer.concat(parts).toString("utf8"));
   }
   return { ...preparation, materials };

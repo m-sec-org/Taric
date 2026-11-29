@@ -447,6 +447,92 @@ const malformedCapture = JSON.stringify({
   response: { text: "合成响应正文", capture: { state: "not_collected" } },
 });
 
+test.each(["text/plain", "text/markdown"].flatMap(mediaType =>
+  [",", "/* saved capture */"].map(prefix => [mediaType, prefix] as const),
+))("malformed %s capture with first-member prefix %s withholds body text", async (evidenceMediaType, prefix) => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { evidence: "{" + prefix + malformedCapture.slice(1), evidenceMediaType, evidenceChunkBytes: 8 });
+    const result = await f.dispatch(query, r.operator, r.input);
+    expect(result.rows.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({
+      limitations: ["unknown"], text: null,
+    });
+    const input = { ...r.input, summaryDigest: result.digest };
+    const page = await f.dispatch("eb.review.audit-source.page", r.operator, input);
+    expect(page.items.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({
+      availability: "unknown", text: null,
+    });
+    expect(await f.dispatch("eb.review.audit-source.read", r.operator, { ...input, sourceRef: r.evidence.content_ref })).toEqual({
+      availability: "unknown", text: null, nextCursor: null,
+    });
+  });
+});
+
+test("source continuations verify the whole artifact and bind the reader, source and manifest", async () => {
+  await withEbAuthority(async f => {
+    const evidence = "界".repeat(2200);
+    const r = await freeze(f, { evidence, evidenceChunkBytes: 4096, events: Array.from({ length: 20 }, (_, i) => ({ text: `合成记录 ${i}` })) });
+    const summary = await f.dispatch(query, r.operator, r.input);
+    const input = { ...r.input, summaryDigest: summary.digest };
+    const page = await f.dispatch("eb.review.audit-source.page", r.operator, input);
+    expect(page.nextCursor).toBeString();
+    expect(page.items[0].ref).toBe("criterion:1");
+    const continuation = { ...input, cursor: page.nextCursor };
+    const secondPage = await f.dispatch("eb.review.audit-source.page", r.operator, continuation);
+    expect(secondPage.items.length).toBe(7);
+    expect(secondPage.items.every((item: { ref: string }) => !page.items.some((previous: { ref: string }) => previous.ref === item.ref))).toBe(true);
+    expect(secondPage.nextCursor).toBeNull();
+    await f.closeAndReopen();
+    expect(await f.dispatch("eb.review.audit-source.page", r.operator, continuation)).toEqual(secondPage);
+    for (const actor of [f.host, f.operator]) {
+      await expect(f.dispatch("eb.review.audit-source.page", actor, input)).rejects.toMatchObject({ code: "authorization_error" });
+      await expect(f.dispatch("eb.review.audit-source.read", actor, { ...input, sourceRef: r.evidence.content_ref })).rejects.toMatchObject({ code: "authorization_error" });
+    }
+    for (const field of [{ offset: 0 }, { length: 8192 }, { path: "internal" }, { version: 2 }, { sessionId: r.report.sessionId }]) {
+      await expect(f.dispatch("eb.review.audit-source.read", r.operator, { ...input, sourceRef: r.evidence.content_ref, ...field })).rejects.toMatchObject({ code: "validation_error" });
+    }
+    const body = { ...input, sourceRef: r.evidence.content_ref };
+    const first = await f.dispatch("eb.review.audit-source.read", r.operator, body);
+    expect(first.nextCursor).toBeString();
+    expect(Buffer.byteLength(first.text, "utf8")).toBeLessThanOrEqual(4096);
+    const second = await f.dispatch("eb.review.audit-source.read", r.operator, { ...body, cursor: first.nextCursor });
+    expect(first.text + second.text).toBe(evidence);
+    expect(second.nextCursor).toBeNull();
+    const another = createPrincipal("operator", "另一个测试操作员", f.engagementId, ["operator", "read"]);
+    registerTransportPrincipal(another);
+    await expect(f.dispatch("eb.review.audit-source.page", another, { ...input, cursor: page.nextCursor })).rejects.toMatchObject({ code: "invalid_cursor" });
+    for (const cursor of [page.nextCursor, first.nextCursor + "a"]) {
+      await expect(f.dispatch("eb.review.audit-source.read", r.operator, { ...body, cursor })).rejects.toMatchObject({ code: "invalid_cursor" });
+    }
+    await expect(f.dispatch("eb.review.audit-source.read", r.operator, { ...body, sourceRef: r.evidence.content_ref.replace(/@v1$/, "@v2") })).rejects.toMatchObject({ code: "source_snapshot_changed" });
+    await expect(f.dispatch("eb.review.audit-source.page", r.operator, { ...input, summaryDigest: "sha256:" + "0".repeat(64) })).rejects.toMatchObject({ code: "source_snapshot_changed" });
+
+    const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
+    await unlink(join(f.contentRoot, r.report.sessionId, tail.relative_path));
+    await expect(f.dispatch("eb.review.audit-source.read", r.operator, body)).rejects.toMatchObject({ code: "source_incomplete" });
+    await expect(f.dispatch("eb.review.audit-source.read", r.operator, { ...body, cursor: first.nextCursor })).rejects.toMatchObject({ code: "source_incomplete" });
+  });
+});
+
+test("oversized body pages return a bounded UTF-8 continuation, including JSON escape overhead", async () => {
+  await withEbAuthority(async f => {
+    const beginning = "\u0001".repeat(5000);
+    const evidence = beginning + "合成".repeat(175000);
+    const r = await freeze(f, { evidence, evidenceChunkBytes: 8192 });
+    const summary = await f.dispatch(query, r.operator, r.input);
+    const request = { ...r.input, summaryDigest: summary.digest, sourceRef: r.evidence.content_ref };
+    const first = await f.dispatch("eb.review.audit-source.read", r.operator, request);
+    expect(first.availability).toBe("available");
+    expect(first.nextCursor).toBeString();
+    expect(byteLength(first)).toBeLessThanOrEqual(16384);
+    expect(Buffer.byteLength(first.text, "utf8")).toBeLessThanOrEqual(4096);
+    const second = await f.dispatch("eb.review.audit-source.read", r.operator, { ...request, cursor: first.nextCursor });
+    expect(second.availability).toBe("available");
+    expect(second.nextCursor).toBeString();
+    expect(byteLength(second)).toBeLessThanOrEqual(16384);
+    expect(evidence.startsWith(first.text + second.text)).toBe(true);
+  });
+});
+
 test.each(["text/plain", "text/markdown", "application/json"].flatMap(mediaType =>
   [8, 8192].flatMap(chunkBytes => [
     [mediaType, chunkBytes, "missing closing brace", malformedCapture.slice(0, -1)],

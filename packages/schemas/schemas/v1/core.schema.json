@@ -3940,7 +3940,9 @@
           "$ref": "#/$defs/sha256"
         },
         "cursor": {
-          "$ref": "#/$defs/nonEmptyString"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       },
       "required": [
@@ -3948,6 +3950,146 @@
         "reviewCaseId",
         "snapshotRevision",
         "summaryDigest"
+      ],
+      "additionalProperties": false
+    },
+    "ebAuditSourceReadRequest": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "snapshotRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "summaryDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sourceRef": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "engagementId",
+        "reviewCaseId",
+        "snapshotRevision",
+        "summaryDigest",
+        "sourceRef"
+      ],
+      "additionalProperties": false
+    },
+    "ebAuditSourcePageItem": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "revision": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "uniqueItems": true
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "availability": {
+          "enum": [
+            "available",
+            "expired",
+            "unavailable",
+            "not_collected",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "revision",
+        "hash",
+        "limitations",
+        "text",
+        "availability"
+      ],
+      "additionalProperties": false
+    },
+    "ebAuditSourcePage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/ebAuditSourcePageItem"
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor"
+      ],
+      "additionalProperties": false
+    },
+    "ebAuditSourceRead": {
+      "type": "object",
+      "properties": {
+        "availability": {
+          "enum": [
+            "available",
+            "expired",
+            "unavailable",
+            "not_collected",
+            "unknown"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "availability",
+        "text",
+        "nextCursor"
       ],
       "additionalProperties": false
     },

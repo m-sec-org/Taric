@@ -19,7 +19,8 @@ import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecu
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
 import { prepareReview, verifyReviewBytes, freezeReview, queryReview, type ReviewPreparation } from "./ez-buddy/reviews.js";
-import { assertAuditSourcesUnchanged, auditSummaryResponse, buildAuditSummary, loadAuditSummary, readAuditHistoryEvent, saveAuditSummary } from "./ez-buddy/review-audit-summary.js";
+import { assertAuditSourcesUnchanged, buildAuditSummary, loadAuditSummary, readAuditHistoryEvent, saveAuditSummary } from "./ez-buddy/review-audit-summary.js";
+import { readReviewAuditSources } from "./ez-buddy/review-audit-source.js";
 import { applyAssignmentDecision, beginReviewerExecution, cancelReviewerExecution, commitReviewerExecutionResult, queryReviewerExecution, unknownReviewerExecution } from "./ez-buddy/reviewers.js";
 import type { EbReviewFreezeRequest, EbReviewQueryRequest, EbReviewAuditSummaryPrepareRequest } from "@taric/schemas";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
@@ -1883,23 +1884,34 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             }
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
-                if (operation === "eb.review.audit-summary.query" || operation === "eb.review.audit-summary.prepare") {
+                if (operation === "eb.review.audit-summary.query" || operation === "eb.review.audit-summary.prepare" ||
+                    operation === "eb.review.audit-source.page" || operation === "eb.review.audit-source.read") {
                     if (principal.engagement_id !== actor.engagementId) return error("authorization_error", "审计来源需要明确绑定同项目操作员");
+                    const readOperation = operation === "eb.review.audit-summary.prepare" ? "eb.review.audit-summary.query" : operation;
                     const input = request as EbReviewAuditSummaryPrepareRequest;
-                    const readOperation = "eb.review.audit-summary.query";
-                    return safe(async () => {
-                        const first = await store.readEzBuddyTransaction(actor, readOperation, tx => loadAuditSummary(tx, actor, input));
-                        const summary = await buildAuditSummary(first, (source, chunk_cursor) => artifactStore.read({
+                    return safe<import("@taric/schemas").AuditSummary | import("@taric/schemas").AuditSourcePage | import("@taric/schemas").AuditSourceRead>(async () => {
+                        const load = (tx: EbTransaction) => loadAuditSummary(tx, actor, input);
+                        const first = await store.readEzBuddyTransaction(actor, readOperation, load);
+                        const readArtifact: Parameters<typeof buildAuditSummary>[1] = (source, chunk_cursor) => artifactStore.read({
                             engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, chunk_cursor, principal_id: actor.id,
-                        }, false), source => store.readEzBuddyTransaction(actor, readOperation, tx => readAuditHistoryEvent(tx, actor.engagementId, source)));
+                        }, false);
+                        const readHistory: Parameters<typeof buildAuditSummary>[2] = source =>
+                            store.readEzBuddyTransaction(actor, readOperation, tx => readAuditHistoryEvent(tx, actor.engagementId, source));
                         const recheck = async (tx: EbTransaction) => {
-                            const current = await loadAuditSummary(tx, actor, input);
+                            const current = await load(tx);
                             assertAuditSourcesUnchanged(first.manifest, current.manifest);
-                            return operation === readOperation ? auditSummaryResponse(current, summary) : saveAuditSummary(tx, actor, input, current, summary);
+                            return current;
                         };
+                        if (operation === "eb.review.audit-source.page" || operation === "eb.review.audit-source.read") {
+                            const selection = request as import("@taric/schemas").AuditSourcePageRequest | import("@taric/schemas").AuditSourceReadRequest;
+                            const data = await readReviewAuditSources(first.manifest, actor, selection, { root: contentRoot, authority: store.authorityId }, readArtifact, readHistory);
+                            await store.readEzBuddyTransaction(actor, operation, recheck);
+                            return { ok: true as const, data };
+                        }
+                        const summary = await buildAuditSummary(first, readArtifact, readHistory);
                         const data = operation === readOperation
-                            ? await store.readEzBuddyTransaction(actor, operation, recheck)
-                            : await store.withEzBuddyTransaction(actor, operation, recheck);
+                            ? await store.readEzBuddyTransaction(actor, operation, async tx => { await recheck(tx); return summary; })
+                            : await store.withEzBuddyTransaction(actor, operation, async tx => saveAuditSummary(tx, actor, input, await recheck(tx), summary));
                         return { ok: true as const, data };
                     });
                 }

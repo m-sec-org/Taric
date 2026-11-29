@@ -5,6 +5,13 @@ import { auditRedactor, type RedactedAuditText } from "./audit-text-redaction.js
 type Prefix = { text: string; truncated: boolean };
 type Field = { path: string; metadata: Prefix } | { path: string; redactor: ReturnType<typeof auditRedactor> };
 const marker = "eb.http.evidence/1";
+const textPrefixLimit = 8192;
+
+function clearProse(prefix: string): boolean {
+  if (prefix.startsWith("{")) return /^\{\p{L}[\p{L}\p{M}\p{N}_ -]*(?: "[^"{}[\]:,]*")?\}(?:\s|$)/u.test(prefix);
+  if (prefix.startsWith("[")) return /^\[[^\r\n{}[\]]+\]\([^\r\n{}[\]()]+\)/u.test(prefix);
+  return true;
+}
 
 export function appendAuditText(prefix: Prefix, value: string, limit: number): void {
   if (prefix.truncated || !value) return;
@@ -25,10 +32,10 @@ export function appendAuditText(prefix: Prefix, value: string, limit: number): v
 }
 
 /** Read only approved JSON fields, including capture metadata that follows a large string. */
-export function auditTextCollector(limit: number, mediaType: string) {
+export function auditTextCollector(limit: number, mediaType: string, startByte = 0) {
   const contentType = mediaType.split(";", 1)[0]!.trim().toLowerCase();
   const declaredJson = contentType === "application/json" || contentType.endsWith("+json");
-  const raw = auditRedactor(limit);
+  const raw = auditRedactor(limit, startByte);
   const metadata = new Map<string, Prefix>();
   const text = new Map<string, RedactedAuditText>();
   const selected = new Set([
@@ -48,15 +55,13 @@ export function auditTextCollector(limit: number, mediaType: string) {
   let kind: "undecided" | "json" | "text" | "invalid_json" | "limited_json" = declaredJson ? "json" : "undecided";
   let invalidUtf8 = false;
   let duplicateField = false;
-  let structuredCandidate = false;
-  let firstObjectKey: "start" | "bare_key" | "after_bare_key" | undefined;
+  const prefix: Prefix = { text: "", truncated: false };
 
   function token(value: Token): void {
     const frame = stack.at(-1);
     switch (value.name) {
       case "startObject":
       case "startArray":
-        if (value.name === "startObject" && !declaredJson && !structuredCandidate) firstObjectKey = "start";
         stack.push({ key: null, array: value.name === "startArray", seen: new Set() });
         break;
       case "endObject":
@@ -82,7 +87,7 @@ export function auditTextCollector(limit: number, mediaType: string) {
         const path = JSON.stringify(stack.map(item => item.key));
         if (selected.has(path)) {
           field = path.endsWith('"text"]')
-            ? { path, redactor: auditRedactor(limit) }
+            ? { path, redactor: auditRedactor(limit, startByte) }
             : { path, metadata: { text: "", truncated: false } };
         }
         break;
@@ -108,58 +113,17 @@ export function auditTextCollector(limit: number, mediaType: string) {
     } catch (error) {
       // The tokenizer uses RangeError for its depth and packed-value limits.
       kind = error instanceof RangeError ? "limited_json" : "invalid_json";
-      if (!structuredCandidate && value === "{" && stack.at(-1)?.array &&
-          error instanceof Error && error.message === "Parser cannot parse input: expected ','") {
-        firstObjectKey = "start";
-      }
-    }
-  }
-
-  function inspectFirstObjectKey(value: string): void {
-    if (firstObjectKey === "start") {
-      value = value.trimStart();
-      if (!value) return;
-      if (/^["}]/u.test(value)) {
-        structuredCandidate = true;
-        firstObjectKey = undefined;
-        return;
-      }
-      firstObjectKey = /^[\p{ID_Start}$_]/u.test(value) ? "bare_key" : undefined;
-    }
-    if (firstObjectKey === "bare_key") {
-      value = value.replace(/^[\p{ID_Continue}$]+/u, "");
-      if (!value) return;
-      firstObjectKey = "after_bare_key";
-    }
-    if (firstObjectKey === "after_bare_key") {
-      value = value.trimStart();
-      if (!value) return;
-      structuredCandidate = value.startsWith(":");
-      firstObjectKey = undefined;
     }
   }
 
   function accept(value: string): void {
-    if (!declaredJson && !structuredCandidate) raw.write(value);
+    if (!declaredJson) raw.write(value);
     if (kind === "undecided") {
       value = value.trimStart();
       if (!value) return;
       kind = value[0] === "{" || value[0] === "[" ? "json" : "text";
     }
-    let offset = 0;
-    while (kind === "json" && !declaredJson && !structuredCandidate && firstObjectKey === undefined) {
-      // Feed a potential object opener by itself. A syntax error in the same
-      // call would otherwise discard the tokens describing its context.
-      const opener = value.indexOf("{", offset);
-      if (opener === -1) break;
-      parse(value.slice(offset, opener));
-      parse("{");
-      offset = opener + 1;
-    }
-    value = value.slice(offset);
-    // The first member distinguishes an object from a brace note. Its unquoted
-    // form also counts, even if the tokenizer already rejected it.
-    inspectFirstObjectKey(value);
+    if (!declaredJson && kind !== "text") appendAuditText(prefix, value, textPrefixLimit);
     parse(value);
   }
 
@@ -192,7 +156,7 @@ export function auditTextCollector(limit: number, mediaType: string) {
       }
       const state = getMetadata("capture", "state");
       if (kind === "json" && state) return { raw: null, captured: { state: state.text, text: getText("text") } };
-      const ordinaryText = !declaredJson && !structuredCandidate && kind !== "json";
+      const ordinaryText = !declaredJson && (kind === "text" || kind === "undecided" || kind === "invalid_json" && clearProse(prefix.text));
       return { raw: ordinaryText ? raw.finish() : null };
     },
   };
