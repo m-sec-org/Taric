@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { auditRedactor } from "../../core/dist/ez-buddy/audit-text-redaction.js";
+import { redactText } from "../../core/dist/ez-buddy/reviews.js";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createPrincipal, registerTransportPrincipal, uuidv7 } from "@taric/core";
@@ -10,11 +12,12 @@ async function freeze(f: Fixture, options: {
   criteria?: string[];
   events?: Record<string, unknown>[];
   evidence?: string;
+  evidenceMediaType?: string;
   reportText?: string;
 } = {}) {
   const assignment = await createEbAssignment(f, { acceptanceCriteria: options.criteria ?? ["核对合成记录"] });
   const report = await prepareEbReport(f, { assignment, bytes: options.reportText ?? "合成报告正文", chunkBytes: 8 });
-  const evidence = await uploadEbArtifact(f, report.sessionId, options.evidence ?? "合成证据", report.host, { chunkBytes: options.evidence !== undefined && options.evidence.length > 8192 ? 8192 : 8 });
+  const evidence = await uploadEbArtifact(f, report.sessionId, options.evidence ?? "合成证据", report.host, { mediaType: options.evidenceMediaType, chunkBytes: options.evidence !== undefined && options.evidence.length > 8192 ? 8192 : 8 });
   const events = options.events ?? [{ text: "合成历史" }];
   let previousHash: string | null = null;
   for (const [index, event] of events.entries()) {
@@ -388,5 +391,77 @@ test("Markdown and brace-prefixed plain-text artifacts retain their approved tex
     const result = await f.dispatch(query, r.operator, r.input);
     expect(result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref).text).toBe(evidence);
     expect(result.rows.find((item: { ref: string }) => item.ref === r.report.artifact.content_ref).text).toBe(reportText);
+  });
+});
+
+test.each([
+  ['["引号标签"](notes) 可见正文', '{note "引号"} 可见正文'],
+  ['[' + "x".repeat(520) + '](notes) 可见正文', '{' + "文".repeat(190) + '} 可见正文'],
+])("malformed JSON candidates preserve ordinary plain text", async (reportText, evidence) => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { reportText, evidence });
+    const result = await f.dispatch(query, r.operator, r.input);
+    expect(result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref).text).toBe(evidence);
+    expect(result.rows.find((item: { ref: string }) => item.ref === r.report.artifact.content_ref).text).toBe(reportText);
+  });
+});
+
+test.each(["text/markdown", "text/plain", "application/json"])("HTTP capture state controls projection for %s", async evidenceMediaType => {
+  await withEbAuthority(async f => {
+    const evidence = JSON.stringify({
+      version: "eb.http.evidence/1",
+      request: { text: "不可呈现的请求占位", capture: { state: "not_collected" } },
+      response: { text: "不可呈现的响应占位", capture: { state: "not_collected" } },
+    });
+    const r = await freeze(f, { evidence, evidenceMediaType });
+    const result = await f.dispatch(query, r.operator, r.input);
+    const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row).toMatchObject({ limitations: ["not_collected"], text: null });
+    expect(JSON.stringify(row)).not.toContain("不可呈现");
+  });
+});
+
+test("Unicode line separators introduce full header redaction in archived artifacts", async () => {
+  await withEbAuthority(async f => {
+    const evidence = "可见前段\u2028Authorization: Bearer 合成不可见一\r\n可见中段\u2029\tCookie: first=公开占位; second=合成不可见二\r可见尾项";
+    const r = await freeze(f, { evidence });
+    const result = await f.dispatch(query, r.operator, r.input);
+    const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row.text).toBe('可见前段\u2028Authorization: "[已脱敏]"\r\n可见中段\u2029\tCookie: "[已脱敏]"\r可见尾项');
+    expect(row.limitations).toEqual(["unknown", "redacted"]);
+    expect(JSON.stringify(row)).not.toContain("合成不可见");
+  });
+});
+
+test("bounded redaction agrees with the existing header and assignment rules across chunk splits", () => {
+  const inputs = [
+    ...["\r", "\n", "\r\n", "\u2028", "\u2029"].flatMap(line => [
+      '首段' + line + ' Authorization: Bearer 合成占位; 其余值\r\n可见尾段',
+      '首段' + line + '\tCOOKIE \t: first=合成占位; second=合成占位\r可见尾段',
+    ]),
+    '前缀 token=合成占位; "password" : "合成 值" 后段',
+    "前缀 'secret' = '合成 值' 后段\nreauthorization: 合成占位 可见尾段",
+    'Authorization:\t\r\n可见尾段',
+    '首段\u2028Authorization: Bearer 合成占位\u2029仍属头正文\r结束',
+  ];
+  for (const input of inputs) {
+    for (let split = 0; split <= input.length; split++) {
+      const redactor = auditRedactor(4096);
+      redactor.write(input.slice(0, split));
+      redactor.write(input.slice(split));
+      expect(redactor.finish().text).toBe(redactText(input));
+    }
+  }
+});
+
+test("structured payloads beyond the parser depth remain hidden", async () => {
+  await withEbAuthority(async f => {
+    let nested: unknown = "不可呈现的深层结构";
+    for (let depth = 0; depth < 80; depth++) nested = [nested];
+    const r = await freeze(f, { evidence: JSON.stringify({ nested, capture: { state: "not_collected" } }) });
+    const result = await f.dispatch(query, r.operator, r.input);
+    const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row).toMatchObject({ limitations: ["unknown"], text: null });
+    expect(JSON.stringify(row)).not.toContain("不可呈现");
   });
 });

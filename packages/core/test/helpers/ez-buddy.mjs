@@ -77,9 +77,9 @@ export async function enqueueEbJob(f, kind, input) {
 export async function uploadEbArtifact(f, sessionId, text, principal = f.host, extra = {}) {
   const bytes = Buffer.from(text);
   const contentHash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-  const { category, history_content_class, chunkBytes = 64 * 1024 * 1024, ...fence } = extra;
+  const { category, history_content_class, mediaType = "text/plain", chunkBytes = 64 * 1024 * 1024, ...fence } = extra;
   const common = { engagement_id: f.engagementId, session_id: sessionId, ...fence };
-  const begun = await f.dispatch("artifact.store.begin", principal, { ...common, ...(category ? { category } : {}), ...(history_content_class ? { history_content_class } : {}), payload_kind: "text", media_type: "text/plain", expected_bytes: bytes.length, expected_hash: contentHash });
+  const begun = await f.dispatch("artifact.store.begin", principal, { ...common, ...(category ? { category } : {}), ...(history_content_class ? { history_content_class } : {}), payload_kind: "text", media_type: mediaType, expected_bytes: bytes.length, expected_hash: contentHash });
   let ordinal = 0;
   for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
     const chunk = bytes.subarray(offset, offset + chunkBytes);

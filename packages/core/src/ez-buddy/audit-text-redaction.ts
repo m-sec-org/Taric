@@ -1,5 +1,6 @@
 const sensitiveKeys = ["authorization", "password", "passwd", "secret", "token", "cookie"];
 const longestKey = Math.max(...sensitiveKeys.map(key => key.length));
+const lineStartBoundary = /[\r\n\u2028\u2029]/u;
 const replacement = '"[已脱敏]"';
 
 type State = "text" | "key" | "value" | "header" | "bare" | "quoted";
@@ -40,7 +41,7 @@ export function auditRedactor(limit: number) {
     } else {
       firstWordBytes = 0;
     }
-    if (point === "\r" || point === "\n") lineIndent = true;
+    if (lineStartBoundary.test(point)) lineIndent = true;
     else if (point !== " " && point !== "\t") lineIndent = false;
 
     emit(point);
@@ -77,7 +78,7 @@ export function auditRedactor(limit: number) {
           keyQuote = true;
           tail = "";
           firstWordBytes = 0;
-          if (point === "\n" || point === "\r") lineIndent = true;
+          if (lineStartBoundary.test(point)) lineIndent = true;
           emit(point);
           return;
         }
