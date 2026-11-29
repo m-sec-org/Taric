@@ -1,7 +1,7 @@
 import type { AuthorityStore, CanonicalRecord, DoctorReport, ReadSnapshot, TrustLevel, AuditEvent } from "./store.js";
 import type { PostgresAuthorityStore } from "./postgres.js";
 
-export const AUTHORITY_STORAGE_CONTRACT_VERSION = "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/24" as const;
+export const AUTHORITY_STORAGE_CONTRACT_VERSION = "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/25" as const;
 
 /** 扩展认证单独执行，既有十二场景不构成生命周期认证。 */
 export const EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION = "ez-buddy-lifecycle-conformance/1" as const;

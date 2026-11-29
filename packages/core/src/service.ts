@@ -19,7 +19,7 @@ import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecu
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
 import { prepareReview, verifyReviewBytes, freezeReview, queryReview, type ReviewPreparation } from "./ez-buddy/reviews.js";
-import { assertAuditSourcesUnchanged, auditSummaryResponse, buildAuditSummary, loadAuditSummary, saveAuditSummary } from "./ez-buddy/review-audit-summary.js";
+import { assertAuditSourcesUnchanged, auditSummaryResponse, buildAuditSummary, loadAuditSummary, readAuditHistoryEvent, saveAuditSummary } from "./ez-buddy/review-audit-summary.js";
 import { applyAssignmentDecision, beginReviewerExecution, cancelReviewerExecution, commitReviewerExecutionResult, queryReviewerExecution, unknownReviewerExecution } from "./ez-buddy/reviewers.js";
 import type { EbReviewFreezeRequest, EbReviewQueryRequest, EbReviewAuditSummaryPrepareRequest } from "@taric/schemas";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
@@ -1891,7 +1891,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         const first = await store.readEzBuddyTransaction(actor, readOperation, tx => loadAuditSummary(tx, actor, input));
                         const summary = await buildAuditSummary(first, (source, chunk_cursor) => artifactStore.read({
                             engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, chunk_cursor, principal_id: actor.id,
-                        }, false));
+                        }, false), source => store.readEzBuddyTransaction(actor, readOperation, tx => readAuditHistoryEvent(tx, actor.engagementId, source)));
                         const recheck = async (tx: EbTransaction) => {
                             const current = await loadAuditSummary(tx, actor, input);
                             assertAuditSourcesUnchanged(first.manifest, current.manifest);

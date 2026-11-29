@@ -27,7 +27,9 @@
     "@taric/schemas": "1.1.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "stream-chain": "4.4.2",
+    "stream-json": "3.9.0"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

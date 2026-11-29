@@ -1,0 +1,140 @@
+import { jsonParser, type Token } from "stream-json/core/parser.js";
+import { none } from "stream-chain/core";
+
+type Prefix = { text: string; truncated: boolean };
+type Field = { value: Prefix; key: string };
+const marker = "eb.http.evidence/1";
+
+export function appendAuditText(prefix: Prefix, value: string, limit: number): void {
+  if (prefix.truncated || !value) return;
+  const remaining = limit - Buffer.byteLength(prefix.text, "utf8");
+  if (Buffer.byteLength(value, "utf8") <= remaining) {
+    prefix.text += value;
+    return;
+  }
+  let bytes = 0;
+  let end = 0;
+  for (const point of value) {
+    bytes += Buffer.byteLength(point, "utf8");
+    if (bytes > remaining) break;
+    end += point.length;
+  }
+  prefix.text += value.slice(0, end);
+  prefix.truncated = true;
+}
+
+/** Read only approved JSON fields, including capture metadata that follows a large string. */
+export function auditTextCollector(limit: number) {
+  const raw: Prefix = { text: "", truncated: false };
+  const fields = new Map<string, Prefix>();
+  const selected = new Set([
+    '["version"]', '["text"]', '["capture","state"]',
+    '["request","text"]', '["request","capture","state"]',
+    '["response","text"]', '["response","capture","state"]',
+  ]);
+  const selectedPrefixes = new Set([
+    '["request"]', '["response"]', '["capture"]', '["request","capture"]', '["response","capture"]',
+    ...selected,
+  ]);
+  const parser = jsonParser({ packValues: false, streamNumbers: false, maxDepth: 64 });
+  const stack: Array<{ key: string | null; array: boolean; seen: Set<string> }> = [];
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let key: Prefix | undefined;
+  let field: Field | undefined;
+  let kind: "undecided" | "json" | "text" | "invalid_json" = "undecided";
+  let invalidUtf8 = false;
+  let duplicateField = false;
+
+  function token(value: Token): void {
+    const frame = stack.at(-1);
+    switch (value.name) {
+      case "startObject":
+      case "startArray":
+        stack.push({ key: null, array: value.name === "startArray", seen: new Set() });
+        break;
+      case "endObject":
+      case "endArray":
+        stack.pop();
+        break;
+      case "startKey":
+        key = { text: "", truncated: false };
+        break;
+      case "endKey":
+        if (frame && key) {
+          frame.key = key.truncated ? null : key.text;
+          const path = JSON.stringify(stack.map(item => item.key));
+          if (!stack.some(item => item.array) && selectedPrefixes.has(path)) {
+            if (frame.seen.has(path)) duplicateField = true;
+            frame.seen.add(path);
+          }
+        }
+        key = undefined;
+        break;
+      case "startString": {
+        if (!stack.length || stack.some(item => item.array || item.key === null)) break;
+        const path = JSON.stringify(stack.map(item => item.key));
+        if (selected.has(path)) field = { key: path, value: { text: "", truncated: false } };
+        break;
+      }
+      case "stringChunk":
+        if (key) appendAuditText(key, value.value, 64);
+        if (field) appendAuditText(field.value, value.value, field.key.endsWith('"text"]') ? limit : 64);
+        break;
+      case "endString":
+        if (field) fields.set(field.key, field.value);
+        field = undefined;
+        break;
+    }
+  }
+
+  function parse(value: string | typeof none): void {
+    if (kind !== "json") return;
+    try {
+      const tokens = parser(value as string);
+      if (tokens !== none) for (const item of tokens.values) token(item);
+    } catch {
+      kind = "invalid_json";
+    }
+  }
+
+  function accept(value: string): void {
+    appendAuditText(raw, value, limit);
+    if (kind === "undecided") {
+      const first = value.trimStart()[0];
+      if (!first) return;
+      kind = first === "{" || first === "[" ? "json" : "text";
+    }
+    parse(value);
+  }
+
+  return {
+    write(bytes: Buffer) {
+      if (invalidUtf8) return;
+      // Bound the parser's per-input token list even when the underlying artifact page is large.
+      for (let offset = 0; offset < bytes.length; offset += 8192) {
+        let text: string;
+        try { text = decoder.decode(bytes.subarray(offset, offset + 8192), { stream: true }); }
+        catch { invalidUtf8 = true; return; }
+        accept(text);
+      }
+    },
+    finish() {
+      try { accept(decoder.decode()); }
+      catch { invalidUtf8 = true; }
+      parse(none);
+      const get = (...path: string[]) => fields.get(JSON.stringify(path));
+      if (invalidUtf8) return { raw: null, invalidUtf8: true };
+      if (duplicateField) return { raw: null };
+      if (kind === "json" && get("version")?.text === marker) {
+        return {
+          raw, http: true,
+          request: { state: get("request", "capture", "state")?.text, text: get("request", "text") },
+          response: { state: get("response", "capture", "state")?.text, text: get("response", "text") },
+        };
+      }
+      const state = get("capture", "state");
+      if (kind === "json" && state) return { raw, captured: { state: state.text, text: get("text") } };
+      return { raw: kind === "text" || kind === "undecided" ? raw : null };
+    },
+  };
+}

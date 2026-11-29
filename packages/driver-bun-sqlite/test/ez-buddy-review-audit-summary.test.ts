@@ -13,7 +13,7 @@ async function freeze(f: Fixture, options: {
 } = {}) {
   const assignment = await createEbAssignment(f, { acceptanceCriteria: options.criteria ?? ["核对合成记录"] });
   const report = await prepareEbReport(f, { assignment, bytes: "合成报告正文" });
-  const evidence = await uploadEbArtifact(f, report.sessionId, options.evidence ?? "合成证据", report.host, { chunkBytes: 8 });
+  const evidence = await uploadEbArtifact(f, report.sessionId, options.evidence ?? "合成证据", report.host, { chunkBytes: options.evidence !== undefined && options.evidence.length > 8192 ? 8192 : 8 });
   const events = options.events ?? [{ text: "合成历史" }];
   let previousHash: string | null = null;
   for (const [index, event] of events.entries()) {
@@ -63,8 +63,9 @@ test("query returns a full approved projection and preserves authority state", a
     expect(result.rows).toHaveLength(4);
     expect(result.rows.every((row: { hash: string }) => /^sha256:[a-f0-9]{64}$/.test(row.hash))).toBe(true);
     expect(result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref)).toMatchObject({ limitations: ["unknown"], text: "合成证据" });
-    const { digest, ...body } = result;
-    expect(digest).toBe(ebDigest(body));
+    const { digest, projectionDigest, ...body } = result;
+    expect(digest).toBe(ebDigest({ source: body.source, policyVersion: body.policyVersion }));
+    expect(projectionDigest).toBe(ebDigest(body));
     expect(await f.driver.get("SELECT MAX(commit_seq) AS seq FROM events")).toEqual(before);
     expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(0);
   });
@@ -222,5 +223,129 @@ test("a same-session history commit between source reads aborts prepare atomical
     expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(0);
     expect((await f.driver.get("SELECT sequence FROM eb_history_heads WHERE session_id=?", r.report.sessionId)).sequence).toBe(2);
     expect((await f.dispatch(query, r.operator, r.input)).totalCount).toBe(4);
+  });
+});
+
+test("uncached summary identity survives retention changes and each visible body is independently verifiable", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    const original = await f.dispatch(query, r.operator, r.input);
+    await f.driver.run("UPDATE artifact_catalog SET body=json_set(body,'$.content_status','expired') WHERE content_ref=?", r.evidence.content_ref);
+    const projected = await f.dispatch(query, r.operator, r.input);
+    expect(projected.source).toEqual(original.source);
+    expect(projected.digest).toBe(original.digest);
+    expect(projected.projectionDigest).not.toBe(original.projectionDigest);
+    const { digest: _digest, projectionDigest, ...body } = projected;
+    expect(projectionDigest).toBe(ebDigest(body));
+    expect(projected.rows.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({ availability: "expired", text: null });
+    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(0);
+  });
+});
+
+test("prepare after known unavailability saves a checked body and binds the request ID across recovery", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    await f.driver.run("UPDATE artifact_catalog SET body=json_set(body,'$.content_status','unavailable') WHERE content_ref=?", r.evidence.content_ref);
+    const request = { ...r.input, requestId: uuidv7() };
+    const prepared = await f.dispatch(prepare, r.operator, request);
+    expect(prepared.view).toBe("full");
+    const saved = await f.driver.get("SELECT * FROM eb_review_audit_summaries");
+    expect(saved).toBeDefined();
+    expect(saved.body_checksum).toBe(ebDigest(prepared));
+    expect((await f.driver.get("SELECT operation FROM eb_authority_requests WHERE request_id=?", request.requestId)).operation).toBe(prepare);
+    await expect(f.dispatch(prepare, r.operator, { ...request, snapshotRevision: 2 })).rejects.toMatchObject({ code: "idempotency_conflict" });
+
+    await f.driver.run("UPDATE artifact_catalog SET body=json_set(body,'$.content_status','available') WHERE content_ref=?", r.evidence.content_ref);
+    const recovered = await f.dispatch(query, r.operator, r.input);
+    expect(recovered.digest).toBe(prepared.digest);
+    expect(recovered.projectionDigest).not.toBe(prepared.projectionDigest);
+    const row = recovered.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row.text).toBe("合成证据");
+    expect(row.availability).toBeUndefined();
+    expect(await f.dispatch(prepare, r.operator, request)).toEqual(recovered);
+    expect(await f.driver.get("SELECT * FROM eb_review_audit_summaries")).toEqual(saved);
+
+    await f.driver.run("UPDATE eb_review_audit_summaries SET body=json_set(body,'$.rows[0].text','tampered')");
+    await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_snapshot_changed" });
+  });
+});
+
+test.each(["paged", "cached"] as const)("%s checks the complete large artifact before returning a bounded response", async mode => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { evidence: "可见前缀" + "A".repeat(96 * 1024), ...(mode === "paged" ? { criteria: ["文".repeat(1500)] } : {}) });
+    if (mode === "cached") await f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() });
+    const summary = await f.dispatch(query, r.operator, r.input);
+    expect(summary.view).toBe(mode === "paged" ? "paged" : "summary");
+    expect(byteLength(summary)).toBeLessThanOrEqual(16384);
+    if (mode === "cached") {
+      const row = summary.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+      expect(row.text).toMatch(/^可见前缀.*…$/);
+      expect(Buffer.byteLength(row.text, "utf8")).toBeLessThanOrEqual(256);
+    }
+    const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
+    await unlink(join(f.contentRoot, r.report.sessionId, tail.relative_path));
+    await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_incomplete" });
+  });
+});
+
+test("oversized HTTP evidence keeps capture limits that follow the response text", async () => {
+  await withEbAuthority(async f => {
+    const evidence = JSON.stringify({
+      version: "eb.http.evidence/1",
+      request: { text: "未采集正文", capture: { state: "not_collected" } },
+      response: { text: "合成响应" + "文".repeat(20_000), capture: { state: "redacted" } },
+    });
+    const r = await freeze(f, { evidence });
+    const summary = await f.dispatch(query, r.operator, r.input);
+    expect(summary.view).toBe("summary");
+    const row = summary.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row.limitations).toEqual(["not_collected", "redacted", "summary_excerpt"]);
+    expect(row.text).toMatch(/^合成响应.*…$/);
+    expect(Buffer.byteLength(row.text, "utf8")).toBeLessThanOrEqual(256);
+    expect(JSON.stringify(summary)).not.toContain("未采集正文");
+  });
+});
+
+test("streamed HTTP projection handles split UTF-8 and suppresses a late not_collected field", async () => {
+  await withEbAuthority(async f => {
+    const version = '{"version":"eb.http.evidence/1","response":{"text":"';
+    const padding = " ".repeat((7 - Buffer.byteLength(version) % 8 + 8) % 8);
+    const start = version + padding + "汉字🙂";
+    const r = await freeze(f, { evidence: start + '","capture":{"state":"redacted"}}}' });
+    const rows = (await f.dispatch(query, r.operator, r.input)).rows;
+    expect(rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref).text).toBe(padding + "汉字🙂");
+
+    const uncollected = await freeze(f, { evidence: start + "文".repeat(10_000) + '","capture":{"state":"not_collected"}}}' });
+    const summary = await f.dispatch(query, uncollected.operator, uncollected.input);
+    const row = summary.rows.find((item: { ref: string }) => item.ref === uncollected.evidence.content_ref);
+    expect(row.text).toBeNull();
+    expect(row.limitations).toEqual(["unknown", "not_collected"]);
+  });
+});
+
+test("bounded history projections stop before tool arguments and suppress cut-off sensitive text", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, {
+      events: [{ message: { content: [
+        { type: "toolCall", arguments: { harmlessMarker: "不应进入正文" } },
+        { type: "text", text: '正文\npassword="' + "合成占位".repeat(8000) + '"' },
+      ] } }],
+    });
+    const result = await f.dispatch(query, r.operator, r.input);
+    const row = result.rows.find((item: { ref: string }) => item.ref.startsWith("history:"));
+    expect(row.text).toMatch(/^正文\npassword="\[已脱敏\]"…$/);
+    expect(row.limitations).toContain("redacted");
+    expect(JSON.stringify(result)).not.toContain("不应进入正文");
+    expect(JSON.stringify(result)).not.toContain("合成占位");
+  });
+});
+
+test("unknown JSON does not disclose a partial or unapproved structure", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { evidence: '{"text":"不应进入正文","kind":"其他结构"}' });
+    const result = await f.dispatch(query, r.operator, r.input);
+    const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row.text).toBeNull();
+    expect(row.limitations).toEqual(["unknown"]);
   });
 });

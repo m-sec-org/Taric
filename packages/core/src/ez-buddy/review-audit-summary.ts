@@ -7,13 +7,13 @@ import { ContractValidationError as DomainError, validateContract } from "../val
 import { canonicalJson, digest } from "./digest.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
 import { readReviewCase, redactText, storedReviewSnapshot } from "./reviews.js";
+import { appendAuditText, auditTextCollector } from "./audit-text-projection.js";
 import type { EbTransaction } from "./transaction.js";
 
 const policyVersion = "review-audit/1";
 const inputBudgetBytes = 16384;
 const mandatoryBudgetBytes = 4096;
 const summaryTextBytes = 256;
-const historyPageSize = 128;
 const prepareOperation = "eb.review.audit-summary.prepare";
 
 type Availability = NonNullable<AuditSourceItem["availability"]>;
@@ -24,16 +24,17 @@ type CatalogRow = {
 type SessionRow = { mode: string; work_run_id: string | null; attempt_id: string | null; generation: number | null; owner_host: string | null };
 type HistoryRow = { sequence: number; content_ref: string; content_hash: string; previous_hash: string | null; body: string };
 type HistoryHead = { sequence: number; head_hash: string | null };
-type CachedSummary = { source_read_seq: number; source_manifest_digest: string; summary_digest: string; body: string };
+type CachedSummary = { source_read_seq: number; source_manifest_digest: string; summary_digest: string; body_checksum: string; body: string };
 type SourceIdentity = Pick<AuditSourceItem, "ref" | "revision" | "hash">;
 type ArtifactSource = SourceIdentity & {
   kind: "report" | "evidence"; mandatory: false; sessionId: string;
   size: number; textPayload: boolean; availability: Availability | null; catalogDigest: string;
 };
-type InlineSource = SourceIdentity & {
-  kind: "checklist" | "history"; mandatory: boolean; projection: Pick<AuditSourceItem, "text" | "limitations">;
+type ChecklistSource = SourceIdentity & {
+  kind: "checklist"; mandatory: true; requirement: string; conclusion: string | null;
 };
-export type FrozenReviewAuditEntry = ArtifactSource | InlineSource;
+type HistorySource = SourceIdentity & { kind: "history"; mandatory: false; sessionId: string; sequence: number };
+export type FrozenReviewAuditEntry = ArtifactSource | ChecklistSource | HistorySource;
 export type FrozenReviewAuditManifest = {
   source: FrozenAuditSource; entries: FrozenReviewAuditEntry[]; historyHead: HistoryHead;
 };
@@ -45,46 +46,61 @@ function parseJson(body: string): JsonValue {
   catch { throw new DomainError("source_snapshot_changed", "冻结来源无法解析"); }
 }
 
+function archivedBodyHash(body: string): string {
+  // History append stores canonical JSON, whose exact UTF-8 bytes are the committed digest.
+  return `sha256:${createHash("sha256").update(body, "utf8").digest("hex")}`;
+}
+
 function object(value: JsonValue | undefined): JsonObject | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 }
 
-function evidenceText(value: JsonObject): Pick<AuditSourceItem, "text" | "limitations"> {
-  const capture = object(value.capture);
-  const state = capture?.state;
-  const text = typeof value.text === "string" ? value.text : null;
-  if (state === "not_collected") return { text: null, limitations: [state] };
-  const approvedText = text === null ? null : redactText(text);
+type TextProjection = Pick<AuditSourceItem, "text" | "limitations"> & { truncated: boolean };
+type TextPrefix = { text: string; truncated: boolean };
+
+function approvedText(state: JsonValue | undefined, value?: TextPrefix): TextProjection {
+  if (state === "not_collected") return { text: null, limitations: [state], truncated: false };
+  // Treat an unfinished quoted value as sensitive when a bounded prefix cuts it off.
+  const text = value?.truncated
+    ? redactText(value.text.replace(/((?:["']?)(?:authorization|password|passwd|secret|token|cookie)(?:["']?)\s*[:=]\s*)(?:"[^"]*|'[^']*)$/gi, '$1"[已脱敏]"'))
+    : value === undefined ? null : redactText(value.text);
   const limitations = state === "preview_only" || state === "redacted" ? [state] : state === "collected" ? [] : ["unknown"];
-  if (approvedText !== text && !limitations.includes("redacted")) limitations.push("redacted");
-  return { text: approvedText, limitations };
+  if (value && text !== value.text && !limitations.includes("redacted")) limitations.push("redacted");
+  return { text, limitations, truncated: value?.truncated ?? false };
 }
 
-function historyProjection(event: JsonObject): Pick<AuditSourceItem, "text" | "limitations"> {
+function historyProjection(event: JsonObject, limit: number): TextProjection {
   const message = object(event.message);
-  if (!message) return evidenceText(event);
-  const content = message.content;
-  const parts = Array.isArray(content) ? content.flatMap(part => {
-    const value = object(part);
-    return value?.type === "text" && typeof value.text === "string" ? [value.text] : [];
-  }) : [];
-  const text = typeof content === "string" ? content : parts.length ? parts.join("\n") : null;
-  return evidenceText({ text, ...(message.capture === undefined ? {} : { capture: message.capture }) });
+  const content = message ? message.content : event.text;
+  const capture = object((message ?? event).capture)?.state;
+  const prefix: TextPrefix = { text: "", truncated: false };
+  if (typeof content === "string") {
+    appendAuditText(prefix, content, limit);
+    return approvedText(capture, prefix);
+  }
+  let hasText = false;
+  if (message && Array.isArray(content)) {
+    for (const part of content) {
+      const value = object(part);
+      if (value?.type !== "text" || typeof value.text !== "string") continue;
+      if (hasText) appendAuditText(prefix, "\n", limit);
+      appendAuditText(prefix, value.text, limit);
+      hasText = true;
+      if (prefix.truncated) break;
+    }
+  }
+  return approvedText(capture, hasText ? prefix : undefined);
 }
 
-function artifactProjection(text: string): Pick<AuditSourceItem, "text" | "limitations"> {
-  let json: JsonObject | undefined;
-  if (text.trimStart().startsWith("{")) {
-    try { json = object(JSON.parse(text) as JsonValue); }
-    catch { /* A plain-text artifact may start with a brace. */ }
+function artifactProjection(result: ReturnType<ReturnType<typeof auditTextCollector>["finish"]>): TextProjection {
+  if (result.http) {
+    const request = approvedText(result.request.state, result.request.text);
+    const response = approvedText(result.response.state, result.response.text);
+    return { ...response, limitations: [...new Set([...request.limitations, ...response.limitations])] };
   }
-  if (json?.version === "eb.http.evidence/1") {
-    const request = evidenceText(object(json.request) ?? {});
-    const response = evidenceText(object(json.response) ?? {});
-    return { text: response.text, limitations: [...new Set([...request.limitations, ...response.limitations])] };
-  }
-  if (json && object(json.capture)) return evidenceText(json);
-  return evidenceText({ text });
+  if (result.captured) return approvedText(result.captured.state, result.captured.text);
+  if (result.raw) return approvedText(undefined, result.raw);
+  return { text: null, limitations: [result.invalidUtf8 ? "non_text" : "unknown"], truncated: false };
 }
 
 function compareEntries(left: SourceIdentity, right: SourceIdentity): number {
@@ -148,7 +164,7 @@ function assertRunBinding(session: SessionRow, snapshot: EbReviewSnapshot): void
 
 async function readHistory(
   tx: EbTransaction, engagementId: string, snapshot: EbReviewSnapshot,
-): Promise<{ head: HistoryHead; entries: InlineSource[] }> {
+): Promise<{ head: HistoryHead; entries: HistorySource[] }> {
   const { sessionId, branchId, throughSequence } = snapshot.historyWatermark;
   if (sessionId !== snapshot.solverSession || branchId !== "main") throw new DomainError("source_snapshot_changed", "历史水位不属于审核会话");
   assertRunBinding(await readSession(tx, engagementId, sessionId), snapshot);
@@ -169,29 +185,25 @@ async function readHistory(
     if (!currentHead) throw new DomainError("source_incomplete", "历史水位缺少对应尾段");
     if (currentHead.content_hash !== head.head_hash) throw new DomainError("source_snapshot_changed", "当前历史水位的摘要不符");
   }
-  const entries: InlineSource[] = [];
+  const entries: HistorySource[] = [];
   let last = 0;
   let previousHash: string | null = null;
   while (last < throughSequence) {
-    const page = await tx.sql.all<HistoryRow>(
-      "SELECT sequence,content_ref,content_hash,previous_hash,body FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id=? AND sequence>? AND sequence<=? ORDER BY sequence LIMIT ?",
-      engagementId, sessionId, branchId, last, throughSequence, historyPageSize,
+    const row = await tx.sql.get<HistoryRow>(
+      "SELECT sequence,content_ref,content_hash,previous_hash,body FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id=? AND sequence=?",
+      engagementId, sessionId, branchId, last + 1,
     );
-    if (!page.length) throw new DomainError("source_incomplete", "连续历史缺少尾页");
-    for (const row of page) {
-      const expected = snapshot.historySegments[last];
-      const ref = `history:${engagementId}:${sessionId}:${branchId}:${last + 1}`;
-      if (row.sequence !== last + 1) throw new DomainError("source_incomplete", "连续历史缺少归档段");
-      const event = object(parseJson(row.body));
-      if (!event || !expected || expected.sequence !== row.sequence || row.content_ref !== ref || expected.ref !== ref ||
-          row.previous_hash !== previousHash || expected.previousHash !== previousHash ||
-          row.content_hash !== expected.hash || row.content_hash !== digest(event)) {
-        throw new DomainError("source_snapshot_changed", "归档段与冻结历史摘要不符");
-      }
-      entries.push({ kind: "history", mandatory: false, ref, revision: String(row.sequence), hash: row.content_hash, projection: historyProjection(event) });
-      previousHash = row.content_hash;
-      last = row.sequence;
+    if (!row) throw new DomainError("source_incomplete", "连续历史缺少归档段");
+    const expected = snapshot.historySegments[last];
+    const ref = `history:${engagementId}:${sessionId}:${branchId}:${last + 1}`;
+    if (!expected || expected.sequence !== row.sequence || row.content_ref !== ref || expected.ref !== ref ||
+        row.previous_hash !== previousHash || expected.previousHash !== previousHash ||
+        row.content_hash !== expected.hash || row.content_hash !== archivedBodyHash(row.body)) {
+      throw new DomainError("source_snapshot_changed", "归档段与冻结历史摘要不符");
     }
+    entries.push({ kind: "history", mandatory: false, ref, revision: String(row.sequence), hash: row.content_hash, sessionId, sequence: row.sequence });
+    previousHash = row.content_hash;
+    last = row.sequence;
   }
   if (previousHash !== snapshot.historyHeadHash) throw new DomainError("source_snapshot_changed", "归档历史与冻结头摘要不符");
   return { head, entries };
@@ -253,12 +265,12 @@ export async function readFrozenReviewAuditManifest(
   }
   const { head, entries: history } = await readHistory(tx, principal.engagementId, snapshot);
   const checklist = new Map(snapshot.checklistResults.map(item => [item.itemId, item.conclusion]));
-  const criteria: InlineSource[] = snapshot.criteria.map<InlineSource>(criterion => {
+  const criteria = snapshot.criteria.map<ChecklistSource>(criterion => {
     const conclusion = checklist.get(criterion.itemId) ?? null;
-    const text = JSON.stringify({ requirement: criterion.text, conclusion });
-    const projection = { text: JSON.stringify({ requirement: redactText(criterion.text), conclusion: conclusion === null ? null : redactText(conclusion) }), limitations: conclusion === null ? ["missing_checklist_result"] : [] };
-    if (projection.text !== text) projection.limitations.push("redacted");
-    return { kind: "checklist", mandatory: true, ref: criterion.itemId, revision: String(snapshot.snapshotRevision), hash: digest({ requirement: criterion.text, conclusion }), projection };
+    return {
+      kind: "checklist", mandatory: true, ref: criterion.itemId, revision: String(snapshot.snapshotRevision),
+      hash: digest({ requirement: criterion.text, conclusion }), requirement: criterion.text, conclusion,
+    };
   }).sort(compareEntries);
   const report = await readArtifact(tx, principal.engagementId, snapshot, "report", snapshot.reportArtifactRef, snapshot.contentHash);
   const artifacts = [report];
@@ -285,14 +297,13 @@ export async function readFrozenReviewAuditManifest(
   return { source, entries, historyHead: head };
 }
 
-/** Verify the whole artifact before releasing even a shortened approved projection. */
-export async function readAuditSourceProjection(source: FrozenReviewAuditEntry, read: ReadArtifactPage): Promise<AuditSourceItem> {
-  const identity = { ref: source.ref, revision: source.revision, hash: source.hash };
-  if ("projection" in source) return { ...identity, ...source.projection };
-  if (source.availability) return { ...identity, availability: source.availability, limitations: [source.availability], text: null };
-  const parts: Buffer[] = [];
+const isArtifact = (item: FrozenReviewAuditEntry): item is ArtifactSource => item.kind === "report" || item.kind === "evidence";
+const sourceIdentity = ({ ref, revision, hash }: SourceIdentity): SourceIdentity => ({ ref, revision, hash });
+
+/** Consume to completion before using any bytes, since the source hash is checked after the final page. */
+export async function* verifyAuditArtifact(source: ArtifactSource, read: ReadArtifactPage): AsyncGenerator<Buffer> {
+  if (source.availability) return;
   const hash = createHash("sha256");
-  const cursors = new Set<string>();
   let cursor: string | undefined;
   let offset = 0;
   do {
@@ -313,92 +324,102 @@ export async function readAuditSourceProjection(source: FrozenReviewAuditEntry, 
     if (bytes.length === 0 && source.size !== 0) throw new DomainError("source_incomplete", "冻结证据缺少正文页");
     offset += bytes.length;
     hash.update(bytes);
-    if (source.textPayload) parts.push(bytes);
+    yield bytes;
     cursor = typeof page.next_cursor === "string" ? page.next_cursor : undefined;
-    if (cursor !== undefined && cursors.has(cursor)) throw new DomainError("source_incomplete", "冻结证据页游标循环");
-    if (cursor !== undefined) cursors.add(cursor);
   } while (cursor !== undefined);
   if (offset !== source.size) throw new DomainError("source_incomplete", "冻结证据缺少正文尾页");
   if (`sha256:${hash.digest("hex")}` !== source.hash) throw new DomainError("source_snapshot_changed", "完整证据正文摘要不符");
-  if (!source.textPayload) return { ...identity, limitations: ["non_text"], text: null };
-  let text: string;
-  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(parts)); }
-  catch { return { ...identity, limitations: ["non_text"], text: null }; }
-  return { ...identity, ...artifactProjection(text) };
+}
+
+export async function readAuditHistoryEvent(tx: EbTransaction, engagementId: string, source: HistorySource): Promise<JsonObject> {
+  const stored = await tx.sql.get<HistoryRow>(
+    "SELECT * FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?",
+    engagementId, source.sessionId, source.sequence,
+  );
+  if (!stored) throw new DomainError("source_incomplete", "冻结历史缺少正文");
+  const event = object(parseJson(stored.body));
+  if (!event || stored.content_ref !== source.ref || stored.content_hash !== source.hash || archivedBodyHash(stored.body) !== source.hash) {
+    throw new DomainError("source_snapshot_changed", "冻结历史正文摘要不符");
+  }
+  return event;
+}
+
+type ReadHistoryEvent = (source: HistorySource) => Promise<JsonObject>;
+
+async function readAuditSourceProjection(
+  source: FrozenReviewAuditEntry, readArtifactPage: ReadArtifactPage, readHistoryEvent: ReadHistoryEvent, limit: number,
+): Promise<{ row: AuditSourceItem; truncated: boolean }> {
+  const identity = sourceIdentity(source);
+  let projection: TextProjection;
+  if (source.kind === "checklist") {
+    const { requirement, conclusion } = source;
+    if (Buffer.byteLength(requirement, "utf8") + Buffer.byteLength(conclusion ?? "", "utf8") > limit) {
+      return { row: { ...identity, text: null, limitations: [] }, truncated: true };
+    }
+    const text = JSON.stringify({ requirement: redactText(requirement), conclusion: conclusion === null ? null : redactText(conclusion) });
+    const truncated = Buffer.byteLength(text, "utf8") > limit;
+    const limitations = conclusion === null ? ["missing_checklist_result"] : [];
+    if (text !== JSON.stringify({ requirement, conclusion })) limitations.push("redacted");
+    projection = { text, limitations, truncated };
+  } else if (source.kind === "history") {
+    projection = historyProjection(await readHistoryEvent(source), limit);
+  } else if (source.availability) {
+    return { row: { ...identity, availability: source.availability, limitations: [source.availability], text: null }, truncated: false };
+  } else {
+    const collector = source.textPayload ? auditTextCollector(limit) : undefined;
+    for await (const bytes of verifyAuditArtifact(source, readArtifactPage)) collector?.write(bytes);
+    projection = collector ? artifactProjection(collector.finish()) : { text: null, limitations: ["non_text"], truncated: false };
+  }
+  const { truncated, ...display } = projection;
+  return { row: { ...identity, ...display }, truncated };
 }
 
 const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
 
-function assemble(
-  source: FrozenAuditSource, view: AuditSummary["view"], totalCount: number, rows: AuditSourceItem[], frozenDigest?: string,
-): AuditSummary {
+/** Cursor identity commits to immutable input and policy. Displayed bytes have their own digest. */
+export function auditSummaryDigest(source: FrozenAuditSource): string {
+  return digest({ source, policyVersion });
+}
+
+function assemble(source: FrozenAuditSource, view: AuditSummary["view"], totalCount: number, rows: AuditSourceItem[]): AuditSummary {
   const body = { source, policyVersion, inputBudgetBytes, view, totalCount, rows, omittedCount: totalCount - rows.length } as const;
-  const checksum = digest(body);
-  return frozenDigest ? { ...body, digest: frozenDigest, projectionDigest: checksum } : { ...body, digest: checksum };
+  return { ...body, digest: auditSummaryDigest(source), projectionDigest: digest(body) };
 }
 
 const digestPlaceholder = `sha256:${"0".repeat(64)}`;
 function fits(
   summary: Pick<AuditSummary, "source" | "totalCount">, view: AuditSummary["view"], rows: AuditSourceItem[],
-  budget: number, projected = false, omittedCount = summary.totalCount - rows.length,
+  budget: number,
 ): boolean {
   return jsonBytes({
-    ...summary, policyVersion, inputBudgetBytes, view, rows, omittedCount, digest: digestPlaceholder,
-    ...(projected ? { projectionDigest: digestPlaceholder } : {}),
+    ...summary, policyVersion, inputBudgetBytes, view, rows, omittedCount: summary.totalCount - rows.length,
+    digest: digestPlaceholder, projectionDigest: digestPlaceholder,
   }) <= budget;
 }
 
-function shortProjection(row: AuditSourceItem): AuditSourceItem {
-  if (row.text === null || Buffer.byteLength(row.text, "utf8") <= summaryTextBytes) return row;
-  let text = "";
-  let bytes = 0;
-  for (const codePoint of row.text) {
-    bytes += Buffer.byteLength(codePoint, "utf8");
-    if (bytes + 3 > summaryTextBytes) break;
-    text += codePoint;
-  }
-  return { ...row, text: `${text}…`, limitations: [...row.limitations, "summary_excerpt"] };
-}
-
-function boundedSummary(
-  source: FrozenAuditSource, all: AuditSourceItem[], mandatoryCount: number,
-): AuditSummary {
-  const header = { source, totalCount: all.length };
-  const mandatory = all.slice(0, mandatoryCount);
-  if (!fits(header, "summary", mandatory, mandatoryBudgetBytes)) return assemble(source, "paged", all.length, []);
-  if (fits(header, "full", all, inputBudgetBytes)) return assemble(source, "full", all.length, all);
-  const rows = mandatory;
-  for (const item of all.slice(mandatoryCount)) {
-    const candidate = shortProjection(item);
-    rows.push(candidate);
-    if (!fits(header, "summary", rows, inputBudgetBytes, false, Math.max(1, all.length - rows.length))) {
-      rows.pop();
-      break;
-    }
-    // A summary that shows every identity can still contain shortened text.
-    if (rows.length === all.length) break;
-  }
-  return assemble(source, "summary", all.length, rows);
+function shortProjection(row: AuditSourceItem, truncated: boolean): AuditSourceItem {
+  if (row.text === null || !truncated && Buffer.byteLength(row.text, "utf8") <= summaryTextBytes) return row;
+  const prefix = { text: "", truncated: false };
+  appendAuditText(prefix, row.text, summaryTextBytes - 3);
+  return { ...row, text: `${prefix.text}…`, limitations: [...row.limitations, "summary_excerpt"] };
 }
 
 function currentProjection(summary: AuditSummary, manifest: FrozenReviewAuditManifest): AuditSummary {
-  const unavailable = new Map(manifest.entries.flatMap(item => "availability" in item && item.availability ? [[item.ref, item.availability] as const] : []));
+  const unavailable = new Map<string, Availability>();
+  for (const item of manifest.entries) {
+    if (isArtifact(item) && item.availability) unavailable.set(item.ref, item.availability);
+  }
   if (summary.rows.every(item => !unavailable.has(item.ref) || item.availability === unavailable.get(item.ref))) return summary;
   const header = { source: summary.source, totalCount: summary.totalCount };
   const rows = summary.rows.map(row => {
     const availability = unavailable.get(row.ref);
     if (!availability) return row;
-    return { ...row, availability, limitations: [...new Set([...row.limitations, availability])], text: null };
+    const limitations = row.limitations.filter(item => item !== "expired" && item !== "unavailable");
+    return { ...row, availability, limitations: [...limitations, availability], text: null };
   });
-  const mandatory = rows.filter(row => row.ref.startsWith("criterion:"));
-  if (!fits(header, "summary", mandatory, mandatoryBudgetBytes, true)) {
-    return assemble(summary.source, "paged", summary.totalCount, [], summary.digest);
-  }
-  if (fits(header, summary.view, rows, inputBudgetBytes, true)) {
-    return assemble(summary.source, summary.view, summary.totalCount, rows, summary.digest);
-  }
-  while (rows.length > mandatory.length && !fits(header, "summary", rows, inputBudgetBytes, true)) rows.pop();
-  return assemble(summary.source, "summary", summary.totalCount, rows, summary.digest);
+  if (fits(header, summary.view, rows, inputBudgetBytes)) return assemble(summary.source, summary.view, summary.totalCount, rows);
+  while (rows.length && !fits(header, "summary", rows, inputBudgetBytes)) rows.pop();
+  return assemble(summary.source, "summary", summary.totalCount, rows);
 }
 
 function readCache(row: CachedSummary): AuditSummary {
@@ -406,9 +427,10 @@ function readCache(row: CachedSummary): AuditSummary {
   try { validateContract("ebAuditSummary", value); }
   catch { throw new DomainError("source_snapshot_changed", "持久审计摘要不符合严格合同"); }
   const summary = value as unknown as AuditSummary;
-  const { digest: storedDigest, ...body } = summary;
-  if (summary.view === "paged" || summary.projectionDigest !== undefined || storedDigest !== row.summary_digest ||
-      digest(body) !== storedDigest || summary.source.sourceReadSeq !== Number(row.source_read_seq) ||
+  const { digest: storedDigest, projectionDigest, ...body } = summary;
+  if (summary.view === "paged" || storedDigest !== row.summary_digest || storedDigest !== auditSummaryDigest(summary.source) ||
+      digest(body) !== projectionDigest || digest(summary) !== row.body_checksum ||
+      summary.source.sourceReadSeq !== Number(row.source_read_seq) ||
       summary.source.sourceManifestDigest !== row.source_manifest_digest || jsonBytes(summary) > inputBudgetBytes) {
     throw new DomainError("source_snapshot_changed", "持久审计摘要或绑定损坏");
   }
@@ -422,7 +444,7 @@ export async function loadAuditSummary(
   await readReviewCase(tx, principal, input.reviewCaseId);
   if ("requestId" in input) await priorRequest(tx, principal, prepareOperation, input as EbReviewAuditSummaryPrepareRequest);
   const rows = await tx.sql.all<CachedSummary>(
-    "SELECT source_read_seq,source_manifest_digest,summary_digest,body FROM eb_review_audit_summaries WHERE engagement_id=? AND review_case_id=? AND snapshot_revision=? AND policy_version=? LIMIT 2",
+    "SELECT source_read_seq,source_manifest_digest,summary_digest,body_checksum,body FROM eb_review_audit_summaries WHERE engagement_id=? AND review_case_id=? AND snapshot_revision=? AND policy_version=? LIMIT 2",
     principal.engagementId, input.reviewCaseId, input.snapshotRevision, policyVersion,
   );
   if (rows.length > 1) throw new DomainError("source_snapshot_changed", "审核摘要有多个冻结来源绑定");
@@ -441,22 +463,59 @@ export function assertAuditSourcesUnchanged(first: FrozenReviewAuditManifest, cu
   }
 }
 
-export async function buildAuditSummary(state: AuditReadState, read: ReadArtifactPage): Promise<AuditSummary> {
+async function verifyArtifactWithoutProjection(source: ArtifactSource, read: ReadArtifactPage): Promise<void> {
+  for await (const _page of verifyAuditArtifact(source, read)) { /* Verify all pages. */ }
+}
+
+export async function buildAuditSummary(state: AuditReadState, read: ReadArtifactPage, readHistory: ReadHistoryEvent): Promise<AuditSummary> {
   const { entries, source } = state.manifest;
-  if (state.cached) {
-    for (const item of entries) if (!("projection" in item)) await readAuditSourceProjection(item, read);
+  const artifacts = entries.filter(isArtifact);
+  const cachedUnavailable = new Set(state.cached?.rows.filter(row => row.availability !== undefined).map(row => row.ref));
+  if (state.cached && artifacts.every(item => !cachedUnavailable.has(item.ref) || item.availability)) {
+    for (const item of artifacts) await verifyArtifactWithoutProjection(item, read);
     return state.cached;
   }
-  const mandatory = entries.filter(item => item.mandatory);
-  const mandatoryRows = [];
-  for (const item of mandatory) mandatoryRows.push(await readAuditSourceProjection(item, read));
-  const rows = mandatoryRows;
-  for (const item of entries.slice(mandatory.length)) rows.push(await readAuditSourceProjection(item, read));
-  return boundedSummary(source, rows, mandatory.length);
+
+  const header = { source, totalCount: entries.length };
+  const mandatory: AuditSourceItem[] = [];
+  for (const item of entries) {
+    if (!item.mandatory) break;
+    const { row, truncated } = await readAuditSourceProjection(item, read, readHistory, mandatoryBudgetBytes);
+    mandatory.push(row);
+    if (truncated || !fits(header, "summary", mandatory, mandatoryBudgetBytes)) {
+      for (const artifact of artifacts) await verifyArtifactWithoutProjection(artifact, read);
+      return assemble(source, "paged", entries.length, []);
+    }
+  }
+
+  let fullRows: AuditSourceItem[] | undefined = [...mandatory];
+  const summaryRows = [...mandatory];
+  let summaryComplete = false;
+  for (const item of entries.slice(mandatory.length)) {
+    if (summaryComplete && !fullRows) {
+      if (isArtifact(item)) await verifyArtifactWithoutProjection(item, read);
+      continue;
+    }
+    const { row, truncated } = await readAuditSourceProjection(item, read, readHistory, fullRows ? inputBudgetBytes : summaryTextBytes);
+    if (fullRows) {
+      fullRows.push(row);
+      if (truncated || !fits(header, "full", fullRows, inputBudgetBytes)) fullRows = undefined;
+    }
+    if (!summaryComplete) {
+      summaryRows.push(shortProjection(row, truncated));
+      if (!fits(header, "summary", summaryRows, inputBudgetBytes)) {
+        summaryRows.pop();
+        summaryComplete = true;
+      }
+    }
+  }
+  return fullRows
+    ? assemble(source, "full", entries.length, fullRows)
+    : assemble(source, "summary", entries.length, summaryRows);
 }
 
 export function auditSummaryResponse(state: AuditReadState, prepared: AuditSummary): AuditSummary {
-  return currentProjection(state.cached ?? prepared, state.manifest);
+  return currentProjection(prepared, state.manifest);
 }
 
 export async function saveAuditSummary(
@@ -468,12 +527,12 @@ export async function saveAuditSummary(
     if (prior.digest !== current.digest) throw new DomainError("source_snapshot_changed", "请求回执与已冻结摘要不符");
     tx.auditSuppressed = true;
   } else {
-    const persist = current.view !== "paged" && !state.manifest.entries.some(item => "availability" in item && item.availability);
+    const persist = current.view !== "paged";
     if (persist && !state.cached) {
       await tx.sql.run(
-        "INSERT INTO eb_review_audit_summaries(engagement_id,review_case_id,snapshot_revision,source_manifest_digest,policy_version,source_read_seq,summary_digest,body) VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO eb_review_audit_summaries(engagement_id,review_case_id,snapshot_revision,source_manifest_digest,policy_version,source_read_seq,summary_digest,body_checksum,body) VALUES(?,?,?,?,?,?,?,?,?)",
         principal.engagementId, input.reviewCaseId, input.snapshotRevision, current.source.sourceManifestDigest, policyVersion,
-        current.source.sourceReadSeq, current.digest, canonicalJson(current),
+        current.source.sourceReadSeq, current.digest, digest(current), canonicalJson(current),
       );
     }
     tx.auditSuppressed = !persist;

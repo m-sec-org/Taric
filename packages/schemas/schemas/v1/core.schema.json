@@ -3917,7 +3917,8 @@
         "totalCount",
         "rows",
         "omittedCount",
-        "digest"
+        "digest",
+        "projectionDigest"
       ],
       "additionalProperties": false
     },

@@ -2,7 +2,7 @@ import { SCHEMA_VERSION } from "@taric/schemas";
 import type { PostgresQueryable } from "./sql-driver.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/20";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/21";
 /** 两条 PostgreSQL 布局门共享只读检查；不创建或修复关系。 */
 export async function missingPlannerAuthorizationSelectionLayout(client: PostgresQueryable, schema: string, columns: readonly { table_name: string; column_name: string; data_type?: string }[]): Promise<string[]> {
   const table = "eb_planner_authorization_selections";
@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS eb_evidence_assemblies (assembly_id TEXT PRIMARY KEY,
       CREATE TABLE IF NOT EXISTS eb_review_audit_summaries (
         engagement_id TEXT NOT NULL, review_case_id TEXT NOT NULL, snapshot_revision INTEGER NOT NULL,
         source_manifest_digest TEXT NOT NULL, policy_version TEXT NOT NULL, source_read_seq BIGINT NOT NULL,
-        summary_digest TEXT NOT NULL, body TEXT NOT NULL,
+        summary_digest TEXT NOT NULL, body_checksum TEXT NOT NULL, body TEXT NOT NULL,
         PRIMARY KEY(engagement_id,review_case_id,snapshot_revision,source_manifest_digest,policy_version)
       );
       CREATE TABLE IF NOT EXISTS eb_reviewer_executions (engagement_id TEXT NOT NULL, execution_id TEXT NOT NULL, review_case_id TEXT NOT NULL, assignment_id TEXT NOT NULL, shard_id TEXT NOT NULL, reviewer_principal TEXT NOT NULL, snapshot_revision INTEGER NOT NULL, snapshot_hash TEXT NOT NULL, manifest_hash TEXT NOT NULL, policy_digest TEXT NOT NULL, item_ids TEXT NOT NULL, request_digest TEXT NOT NULL, lease_expires_at TEXT NOT NULL, job_id TEXT NOT NULL, run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, generation INTEGER NOT NULL, manager_epoch INTEGER NOT NULL, host_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('begun','unknown','completed','cancelled')), revision INTEGER NOT NULL, execution_body TEXT NOT NULL, result_body TEXT, result_digest TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(engagement_id,execution_id), UNIQUE(engagement_id,job_id));

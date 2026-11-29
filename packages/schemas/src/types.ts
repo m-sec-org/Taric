@@ -47,7 +47,7 @@ export type EbReviewAuditSummaryQueryRequest = { engagementId: string; reviewCas
 export type EbReviewAuditSummaryPrepareRequest = EbReviewAuditSummaryQueryRequest & { requestId: string };
 export type FrozenAuditSource = { reviewCaseId: string; snapshotRevision: number; snapshotHash: string; sourceReadSeq: number; sourceManifestDigest: string };
 export type AuditSourceItem = { ref: string; revision: string; hash: string; limitations: string[]; text: string | null; availability?: "expired" | "unavailable" };
-export type AuditSummary = { source: FrozenAuditSource; policyVersion: "review-audit/1"; inputBudgetBytes: 16384; view: "full" | "summary" | "paged"; totalCount: number; rows: AuditSourceItem[]; omittedCount: number; digest: string; projectionDigest?: string };
+export type AuditSummary = { source: FrozenAuditSource; policyVersion: "review-audit/1"; inputBudgetBytes: 16384; view: "full" | "summary" | "paged"; totalCount: number; rows: AuditSourceItem[]; omittedCount: number; digest: string; projectionDigest: string };
 export type AuditSourcePageRequest = EbReviewAuditSummaryQueryRequest & { summaryDigest: string; cursor?: string };
 export type EbReviewSnapshot = {
   version: "eb.review.snapshot/1"; reviewCaseId: string; snapshotRevision: number; assignmentId: string; reportId: string; reportRevision: number;
