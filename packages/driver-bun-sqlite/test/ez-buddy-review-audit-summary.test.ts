@@ -175,8 +175,32 @@ test("HTTP legacy omissions stay unknown and explicit capture limits control the
       evidence: JSON.stringify(http),
     });
     const summary = await f.dispatch(query, r.operator, r.input);
-    expect(summary.rows.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({ text: "批准的响应", limitations: ["unknown"] });
+    expect(summary.rows.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({ text: "批准的响应", limitations: ["request_unknown", "unknown"] });
     expect(summary.rows.find((row: { ref: string }) => row.ref.startsWith("history:"))).toMatchObject({ text: null, limitations: ["not_collected"] });
+  });
+});
+
+test("a missing HTTP request capture does not determine legacy response availability", async () => {
+  await withEbAuthority(async f => {
+    const evidence = JSON.stringify({
+      version: "eb.http.evidence/1",
+      request: { capture: { state: "not_collected" } },
+      response: { bodyHash: ebDigest("合成响应") },
+    });
+    const r = await freeze(f, { evidence, evidenceMediaType: "application/json" });
+    const summary = await f.dispatch(query, r.operator, r.input);
+    const input = { ...r.input, summaryDigest: summary.digest };
+    const page = await f.dispatch("eb.review.audit-source.page", r.operator, input);
+    expect(page.items.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({
+      availability: "unknown", text: null,
+    });
+    expect(await f.dispatch("eb.review.audit-source.read", r.operator, { ...input, sourceRef: r.evidence.content_ref })).toEqual({
+      availability: "unknown", text: null, nextCursor: null,
+    });
+    expect(summary.rows.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({
+      limitations: ["request_not_collected", "unknown"], text: null,
+    });
+    expect(page.items.find((row: { ref: string }) => row.ref === r.evidence.content_ref).limitations).toEqual(["request_not_collected", "unknown"]);
   });
 });
 
@@ -308,7 +332,7 @@ test("oversized HTTP evidence keeps capture limits that follow the response text
     const summary = await f.dispatch(query, r.operator, r.input);
     expect(summary.view).toBe("summary");
     const row = summary.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
-    expect(row.limitations).toEqual(["not_collected", "redacted", "summary_excerpt"]);
+    expect(row.limitations).toEqual(["request_not_collected", "redacted", "summary_excerpt"]);
     expect(row.text).toMatch(/^合成响应.*…$/);
     expect(Buffer.byteLength(row.text, "utf8")).toBeLessThanOrEqual(256);
     expect(JSON.stringify(summary)).not.toContain("未采集正文");
@@ -328,7 +352,7 @@ test("streamed HTTP projection handles split UTF-8 and suppresses a late not_col
     const summary = await f.dispatch(query, uncollected.operator, uncollected.input);
     const row = summary.rows.find((item: { ref: string }) => item.ref === uncollected.evidence.content_ref);
     expect(row.text).toBeNull();
-    expect(row.limitations).toEqual(["unknown", "not_collected"]);
+    expect(row.limitations).toEqual(["request_unknown", "not_collected"]);
   });
 });
 
@@ -436,7 +460,7 @@ test.each(["text/markdown", "text/plain", "application/json"])("HTTP capture sta
     const r = await freeze(f, { evidence, evidenceMediaType });
     const result = await f.dispatch(query, r.operator, r.input);
     const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
-    expect(row).toMatchObject({ limitations: ["not_collected"], text: null });
+    expect(row).toMatchObject({ limitations: ["request_not_collected", "not_collected"], text: null });
     expect(JSON.stringify(row)).not.toContain("不可呈现");
   });
 });

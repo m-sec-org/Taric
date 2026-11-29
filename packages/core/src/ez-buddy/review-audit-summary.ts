@@ -94,7 +94,7 @@ function artifactProjection(result: ReturnType<ReturnType<typeof auditTextCollec
   if (result.http) {
     const request = approvedText(result.request.state, result.request.text);
     const response = approvedText(result.response.state, result.response.text);
-    return { ...response, limitations: [...new Set([...request.limitations, ...response.limitations])] };
+    return { ...response, limitations: [...request.limitations.map(state => `request_${state}`), ...response.limitations] };
   }
   if (result.captured) return approvedText(result.captured.state, result.captured.text);
   if (result.raw) return approvedText(undefined, result.raw);
