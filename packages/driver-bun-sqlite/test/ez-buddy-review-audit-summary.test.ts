@@ -180,6 +180,25 @@ test("HTTP legacy omissions stay unknown and explicit capture limits control the
   });
 });
 
+test("stored HTTP capture metadata is projected by the summary and source page", async () => {
+  await withEbAuthority(async f => {
+    const evidence = JSON.stringify({
+      version: "eb.http.evidence/1",
+      response: { status: 403, text: "合成回环正文" },
+      capture: { body: "redacted_full", customResponseHeaders: "not_captured" },
+    });
+    const r = await freeze(f, { evidence, evidenceMediaType: "application/json" });
+    const expected = {
+      ref: r.evidence.content_ref, hash: r.evidence.content_hash, text: "合成回环正文",
+      limitations: ["request_unknown", "redacted", "custom_response_headers_not_captured"],
+    };
+    const summary = await f.dispatch(query, r.operator, r.input);
+    expect(summary.rows).toContainEqual(expect.objectContaining(expected));
+    const page = await f.dispatch("eb.review.audit-source.page", r.operator, { ...r.input, summaryDigest: summary.digest });
+    expect(page.items).toContainEqual(expect.objectContaining(expected));
+  });
+});
+
 test("a missing HTTP request capture does not determine legacy response availability", async () => {
   await withEbAuthority(async f => {
     const evidence = JSON.stringify({

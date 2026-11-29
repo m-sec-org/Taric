@@ -93,8 +93,14 @@ function historyProjection(event: JsonObject, limit: number, startByte: number):
 function artifactProjection(result: ReturnType<ReturnType<typeof auditTextCollector>["finish"]>): TextProjection {
   if (result.http) {
     const request = approvedText(result.request.state, result.request.text);
-    const response = approvedText(result.response.state, result.response.text);
-    return { ...response, limitations: [...request.limitations.map(state => `request_${state}`), ...response.limitations] };
+    const { body, customResponseHeaders } = result.capture;
+    const bodyState = body === "redacted_full" && result.response.text ? "redacted" : undefined;
+    const response = approvedText(result.response.state ?? bodyState, result.response.text);
+    const limitations = [...request.limitations.map(state => `request_${state}`), ...response.limitations];
+    if (customResponseHeaders === "not_captured" || customResponseHeaders === "captured_redacted") {
+      limitations.push(`custom_response_headers_${customResponseHeaders}`);
+    }
+    return { ...response, limitations };
   }
   if (result.captured) return approvedText(result.captured.state, result.captured.text);
   if (result.raw) return approvedText(undefined, result.raw);

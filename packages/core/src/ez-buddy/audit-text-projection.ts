@@ -40,6 +40,7 @@ export function auditTextCollector(limit: number, mediaType: string, startByte =
   const text = new Map<string, RedactedAuditText>();
   const selected = new Set([
     '["version"]', '["text"]', '["capture","state"]',
+    '["capture","body"]', '["capture","customResponseHeaders"]',
     '["request","text"]', '["request","capture","state"]',
     '["response","text"]', '["response","capture","state"]',
   ]);
@@ -150,6 +151,10 @@ export function auditTextCollector(limit: number, mediaType: string, startByte =
       if (kind === "json" && getMetadata("version")?.text === marker) {
         return {
           raw: null, http: true,
+          capture: {
+            body: getMetadata("capture", "body")?.text,
+            customResponseHeaders: getMetadata("capture", "customResponseHeaders")?.text,
+          },
           request: { state: getMetadata("request", "capture", "state")?.text, text: getText("request", "text") },
           response: { state: getMetadata("response", "capture", "state")?.text, text: getText("response", "text") },
         };
