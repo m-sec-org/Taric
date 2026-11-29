@@ -51,10 +51,13 @@ test("records a missing observation before freeze and replays its receipt withou
     expect(audit.payload).not.toContain("not_captured");
     expect(await f.dispatch("eb.review.query", f.host, r.input)).toEqual(before);
     await f.closeAndReopen();
-    expect(await f.dispatch(query, r.operator, r.input)).toMatchObject({
-      items: [{ ...saved, observation: "响应头未采集", reason: null, submittedBy: r.operator.id, submittedAt: expect.any(String), source: r.request.source, escalatedLeadId: null }],
-      nextCursor: null,
+    const page = await f.dispatch(query, r.operator, r.input);
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toEqual({
+      ...saved, observation: "响应头未采集", reason: null, submittedBy: r.operator.id,
+      submittedAt: expect.any(String), source: r.request.source,
     });
+    expect(page.nextCursor).toBeNull();
   });
 });
 
@@ -197,5 +200,44 @@ test("rolls back the revision and idempotency receipt if audit insertion fails",
     expect((await f.driver.get("SELECT COUNT(*) AS total FROM eb_authority_requests WHERE request_id=?", r.request.requestId)).total).toBe(0);
     await f.driver.exec("DROP TRIGGER reject_observation_event");
     expect(await f.dispatch(record, r.operator, r.request)).toMatchObject({ revision: 1, status: "open" });
+  });
+});
+
+test.each(["a", "审"])("paginates with a 768-character authenticated operator ID beginning with %s", async character => {
+  await withEbAuthority(async f => {
+    const r = await review(f, false);
+    const operator = createPrincipal("operator", character.repeat(768), f.engagementId);
+    const first = await f.dispatch(record, operator, r.request);
+    const second = await f.dispatch(record, operator, { ...r.request, requestId: uuidv7() });
+    const page = await f.dispatch(query, operator, { ...r.input, limit: 1 });
+    expect(page.items[0]).toMatchObject(first);
+    expect(typeof page.nextCursor).toBe("string");
+    expect(page.nextCursor.length).toBeLessThanOrEqual(1024);
+    const continuation = { ...r.input, limit: 1, cursor: page.nextCursor };
+    await expect(f.dispatch(query, r.operator, continuation)).rejects.toMatchObject({ code: "invalid_cursor" });
+    const next = await f.dispatch(query, operator, continuation);
+    expect(next.items[0]).toMatchObject(second);
+    expect(next.readSeq).toBe(page.readSeq);
+    expect(next.nextCursor).toBeNull();
+  });
+});
+
+test("rejects equivalent JSON reserializations of an observation cursor", async () => {
+  await withEbAuthority(async f => {
+    const r = await review(f, false);
+    await f.dispatch(record, r.operator, r.request);
+    await f.dispatch(record, r.operator, { ...r.request, requestId: uuidv7() });
+    const page = await f.dispatch(query, r.operator, { ...r.input, limit: 1 });
+    const raw = Buffer.from(page.nextCursor, "base64url").toString("utf8");
+    const parsed = JSON.parse(raw);
+    const equivalent = [
+      " " + raw,
+      JSON.stringify(Object.fromEntries(Object.entries(parsed).reverse())),
+      raw.replace('"readSeq":', '"readSeq":0,"readSeq":'),
+    ];
+    for (const json of equivalent) {
+      const cursor = Buffer.from(json).toString("base64url");
+      await expect(f.dispatch(query, r.operator, { ...r.input, cursor })).rejects.toMatchObject({ code: "invalid_cursor" });
+    }
   });
 });

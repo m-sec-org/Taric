@@ -4037,16 +4037,6 @@
               "additionalProperties": false
             }
           ]
-        },
-        "escalatedLeadId": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uuidV7"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -4057,8 +4047,7 @@
         "reason",
         "submittedBy",
         "submittedAt",
-        "source",
-        "escalatedLeadId"
+        "source"
       ],
       "additionalProperties": false
     },

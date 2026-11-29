@@ -48,7 +48,6 @@ export type ObservationItem = ObservationReceipt & {
   submittedAt: string;
   source: Extract<ObservationSource, { kind: "missing" }>
     | { kind: "archived"; position: EvidencePosition; availability: "available" | "unavailable" };
-  escalatedLeadId: string | null;
 };
 
 export type ObservationPage = {

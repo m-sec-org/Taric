@@ -4,6 +4,7 @@ import type {
 } from "@taric/schemas";
 import { uuidv7 } from "../identity.js";
 import { ContractValidationError as DomainError, validateContract } from "../validation.js";
+import { digest } from "./digest.js";
 import { decodeCursor, encodeCursor } from "./manager-snapshot.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
 import { readFrozenReviewArtifact, readFrozenReviewSnapshot } from "./review-audit-summary.js";
@@ -36,7 +37,6 @@ type ObservationRow = {
   submitted_by: string;
   submitted_at: string;
   source_body: string;
-  escalated_lead_id: string | null;
 };
 
 async function caseFor(tx: EbTransaction, principal: EbPrincipal, input: Pick<RecordObservation, "engagementId" | "reviewCaseId">) {
@@ -157,10 +157,16 @@ export async function queryObservations(
   tx: EbTransaction, principal: EbPrincipal, input: QueryObservations, config: EzBuddyConfiguration,
 ): Promise<ObservationPage> {
   await caseFor(tx, principal, input);
+  // Keep the signed cursor bounded independently of the transport's actor ID length.
+  const cursorPrincipal = { ...principal, id: digest(principal.id) };
+  const cursorFor = (readSeq: number, afterSeq: number, afterId: string) => encodeCursor({
+    operation: queryOperation, engagementId: cursorPrincipal.engagementId, principalId: cursorPrincipal.id,
+    principalRole: cursorPrincipal.role, reviewCaseId: input.reviewCaseId, readSeq, afterSeq, afterId,
+  }, config);
   const limit = input.limit ?? 20;
   let readSeq = await ledgerSequence(tx), afterSeq = 0, afterId = "";
   if (input.cursor) {
-    const cursor = decodeCursor(input.cursor, queryOperation, principal, config);
+    const cursor = decodeCursor(input.cursor, queryOperation, cursorPrincipal, config);
     if (cursor.reviewCaseId !== input.reviewCaseId || typeof cursor.afterSeq !== "number" ||
       !Number.isSafeInteger(cursor.afterSeq) || cursor.afterSeq < 1 || cursor.afterSeq > Number(cursor.readSeq) ||
       Number(cursor.readSeq) > readSeq || typeof cursor.afterId !== "string" || !cursor.afterId) {
@@ -169,6 +175,9 @@ export async function queryObservations(
     readSeq = Number(cursor.readSeq);
     afterSeq = cursor.afterSeq;
     afterId = cursor.afterId;
+    if (input.cursor !== cursorFor(readSeq, afterSeq, afterId)) {
+      throw new DomainError("invalid_cursor", "人工观察游标编码不符");
+    }
   }
 
   const rows = await tx.sql.all<ObservationRow>(
@@ -190,15 +199,10 @@ export async function queryObservations(
       observationId: row.observation_id, revision: row.revision, status: row.status,
       observation: row.observation, reason: row.reason, submittedBy: row.submitted_by, submittedAt: row.submitted_at,
       source: await currentSource(tx, principal, input.reviewCaseId, JSON.parse(row.source_body) as StoredSource),
-      escalatedLeadId: row.escalated_lead_id,
     });
   }
   const last = selected.at(-1);
-  const nextCursor = rows.length > limit && last ? encodeCursor({
-    operation: queryOperation, engagementId: principal.engagementId, principalId: principal.id,
-    principalRole: principal.role, reviewCaseId: input.reviewCaseId, readSeq,
-    afterSeq: Number(last.commit_seq), afterId: last.observation_id,
-  }, config) : null;
+  const nextCursor = rows.length > limit && last ? cursorFor(readSeq, Number(last.commit_seq), last.observation_id) : null;
   const output = { items, nextCursor, readSeq };
   validateContract("ebObservationPage", output);
   return output;
