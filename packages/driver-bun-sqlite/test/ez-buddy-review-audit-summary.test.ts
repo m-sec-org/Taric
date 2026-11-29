@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { auditTextCollector } from "../../core/dist/ez-buddy/audit-text-projection.js";
 import { auditRedactor } from "../../core/dist/ez-buddy/audit-text-redaction.js";
 import { redactText } from "../../core/dist/ez-buddy/reviews.js";
 import { unlink } from "node:fs/promises";
@@ -410,6 +411,21 @@ test.each([
   });
 });
 
+const ordinaryNotesWithExamples = [
+  ["text/markdown", "[Setup](#setup) 示例对象 {}"],
+  ["text/plain", '{note} 列出 {"format":"text"} 示例'],
+  ["text/markdown", '["版本"](notes) 说明 eb.http.evidence/1'],
+] as const;
+
+test.each(ordinaryNotesWithExamples)("ordinary %s notes retain examples after a bracket or brace prefix", async (evidenceMediaType, evidence) => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { evidence, evidenceMediaType });
+    const result = await f.dispatch(query, r.operator, r.input);
+    const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row).toMatchObject({ limitations: ["unknown"], text: evidence });
+  });
+});
+
 test.each(["text/markdown", "text/plain", "application/json"])("HTTP capture state controls projection for %s", async evidenceMediaType => {
   await withEbAuthority(async f => {
     const evidence = JSON.stringify({
@@ -456,6 +472,30 @@ test.each([
     const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
     expect(row).toMatchObject({ limitations: ["unknown"], text: null });
   });
+});
+
+test("the initial artifact syntax determines fallback across every split of the input", () => {
+  const hidden = [
+    malformedCapture.slice(0, -1),
+    malformedCapture + " annotation",
+    '[0, ' + malformedCapture + '] annotation',
+    '[0 ' + malformedCapture + ']',
+    '{       "other":"合成结构正文"} annotation',
+    '{version: "eb.http.evidence/1", response: {text: "合成响应正文", capture: {state: "not_collected"}}}',
+  ];
+  const fixtures = [
+    ...ordinaryNotesWithExamples.map(([mediaType, text]) => ({ mediaType, input: text, text })),
+    ...["text/plain", "text/markdown", "application/json"].flatMap(mediaType => hidden.map(input => ({ mediaType, input, text: null }))),
+  ];
+  for (const { mediaType, input, text } of fixtures) {
+    const bytes = Buffer.from(input);
+    for (let split = 0; split <= bytes.length; split++) {
+      const collector = auditTextCollector(4096, mediaType);
+      collector.write(bytes.subarray(0, split));
+      collector.write(bytes.subarray(split));
+      expect(collector.finish().raw?.text ?? null).toBe(text);
+    }
+  }
 });
 
 test("Unicode line separators introduce full header redaction in archived artifacts", async () => {

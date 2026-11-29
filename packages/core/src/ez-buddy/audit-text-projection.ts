@@ -49,14 +49,14 @@ export function auditTextCollector(limit: number, mediaType: string) {
   let invalidUtf8 = false;
   let duplicateField = false;
   let structuredCandidate = false;
-  let pendingObjectOpener = false;
-  let markerTail = "";
+  let firstObjectKey: "start" | "bare_key" | "after_bare_key" | undefined;
 
   function token(value: Token): void {
     const frame = stack.at(-1);
     switch (value.name) {
       case "startObject":
       case "startArray":
+        if (value.name === "startObject" && !declaredJson && !structuredCandidate) firstObjectKey = "start";
         stack.push({ key: null, array: value.name === "startArray", seen: new Set() });
         break;
       case "endObject":
@@ -108,26 +108,58 @@ export function auditTextCollector(limit: number, mediaType: string) {
     } catch (error) {
       // The tokenizer uses RangeError for its depth and packed-value limits.
       kind = error instanceof RangeError ? "limited_json" : "invalid_json";
+      if (!structuredCandidate && value === "{" && stack.at(-1)?.array &&
+          error instanceof Error && error.message === "Parser cannot parse input: expected ','") {
+        firstObjectKey = "start";
+      }
+    }
+  }
+
+  function inspectFirstObjectKey(value: string): void {
+    if (firstObjectKey === "start") {
+      value = value.trimStart();
+      if (!value) return;
+      if (/^["}]/u.test(value)) {
+        structuredCandidate = true;
+        firstObjectKey = undefined;
+        return;
+      }
+      firstObjectKey = /^[\p{ID_Start}$_]/u.test(value) ? "bare_key" : undefined;
+    }
+    if (firstObjectKey === "bare_key") {
+      value = value.replace(/^[\p{ID_Continue}$]+/u, "");
+      if (!value) return;
+      firstObjectKey = "after_bare_key";
+    }
+    if (firstObjectKey === "after_bare_key") {
+      value = value.trimStart();
+      if (!value) return;
+      structuredCandidate = value.startsWith(":");
+      firstObjectKey = undefined;
     }
   }
 
   function accept(value: string): void {
+    if (!declaredJson && !structuredCandidate) raw.write(value);
     if (kind === "undecided") {
-      const first = value.trimStart()[0];
-      if (first) kind = first === "{" || first === "[" ? "json" : "text";
+      value = value.trimStart();
+      if (!value) return;
+      kind = value[0] === "{" || value[0] === "[" ? "json" : "text";
     }
-    if (!declaredJson && !structuredCandidate) {
-      if (kind === "json" || kind === "invalid_json") {
-        // A tokenizer error discards the chunk's tokens. Look for object syntax or
-        // an explicit capture tag separately, carrying only the unfinished cues.
-        const objectPrefix = pendingObjectOpener ? "{" + value : value;
-        const tagInput = markerTail + value;
-        structuredCandidate = /\{\s*["}]/u.test(objectPrefix) || tagInput.includes(marker);
-        pendingObjectOpener = /\{\s*$/u.test(objectPrefix);
-        markerTail = tagInput.slice(-(marker.length - 1));
-      }
-      if (!structuredCandidate) raw.write(value);
+    let offset = 0;
+    while (kind === "json" && !declaredJson && !structuredCandidate && firstObjectKey === undefined) {
+      // Feed a potential object opener by itself. A syntax error in the same
+      // call would otherwise discard the tokens describing its context.
+      const opener = value.indexOf("{", offset);
+      if (opener === -1) break;
+      parse(value.slice(offset, opener));
+      parse("{");
+      offset = opener + 1;
     }
+    value = value.slice(offset);
+    // The first member distinguishes an object from a brace note. Its unquoted
+    // form also counts, even if the tokenizer already rejected it.
+    inspectFirstObjectKey(value);
     parse(value);
   }
 
