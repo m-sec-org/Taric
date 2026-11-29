@@ -3749,6 +3749,354 @@
       ],
       "additionalProperties": false
     },
+    "ebObservationSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "archived"
+            },
+            "snapshotRevision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "evidenceRef": {
+              "$ref": "#/$defs/nonEmptyString"
+            }
+          },
+          "required": [
+            "kind",
+            "snapshotRevision",
+            "evidenceRef"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "missing"
+            },
+            "reason": {
+              "enum": [
+                "not_captured",
+                "redacted",
+                "archive_unavailable"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ebRecordObservation": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "reportRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "observation": {
+          "type": "string",
+          "pattern": "^\\s*\\S(?:[\\s\\S]{0,510}\\S)?\\s*$"
+        },
+        "source": {
+          "$ref": "#/$defs/ebObservationSource"
+        }
+      },
+      "required": [
+        "engagementId",
+        "reviewCaseId",
+        "requestId",
+        "reportRevision",
+        "observation",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "ebDisposeObservation": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "observationId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "open",
+            "deferred",
+            "resolved"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^\\s*\\S(?:[\\s\\S]{0,510}\\S)?\\s*$"
+        }
+      },
+      "required": [
+        "engagementId",
+        "reviewCaseId",
+        "requestId",
+        "observationId",
+        "expectedRevision",
+        "status",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "ebEvidencePosition": {
+      "type": "object",
+      "properties": {
+        "snapshotRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "evidenceRef": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "hash": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "snapshotRevision",
+        "snapshotHash",
+        "evidenceRef",
+        "hash"
+      ],
+      "additionalProperties": false
+    },
+    "ebQueryObservations": {
+      "type": "object",
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "engagementId",
+        "reviewCaseId"
+      ],
+      "additionalProperties": false
+    },
+    "ebObservationReceipt": {
+      "type": "object",
+      "properties": {
+        "observationId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "open",
+            "deferred",
+            "resolved"
+          ]
+        }
+      },
+      "required": [
+        "observationId",
+        "revision",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "ebObservationItem": {
+      "type": "object",
+      "properties": {
+        "observationId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "open",
+            "deferred",
+            "resolved"
+          ]
+        },
+        "observation": {
+          "type": "string",
+          "pattern": "^\\s*\\S(?:[\\s\\S]{0,510}\\S)?\\s*$"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\s*\\S(?:[\\s\\S]{0,510}\\S)?\\s*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "submittedBy": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "missing"
+                },
+                "reason": {
+                  "enum": [
+                    "not_captured",
+                    "redacted",
+                    "archive_unavailable"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "archived"
+                },
+                "position": {
+                  "$ref": "#/$defs/ebEvidencePosition"
+                },
+                "availability": {
+                  "enum": [
+                    "available",
+                    "unavailable"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "position",
+                "availability"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "escalatedLeadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuidV7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "observationId",
+        "revision",
+        "status",
+        "observation",
+        "reason",
+        "submittedBy",
+        "submittedAt",
+        "source",
+        "escalatedLeadId"
+      ],
+      "additionalProperties": false
+    },
+    "ebObservationPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebObservationItem"
+          },
+          "maxItems": 100
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "readSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor",
+        "readSeq"
+      ],
+      "additionalProperties": false
+    },
     "ebReviewAuditSummaryQueryRequest": {
       "type": "object",
       "properties": {

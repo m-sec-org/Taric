@@ -21,6 +21,8 @@ import { prepareReport, verifyReportBytes, acceptReport, queryReport, type Repor
 import { prepareReview, verifyReviewBytes, freezeReview, queryReview, type ReviewPreparation } from "./ez-buddy/reviews.js";
 import { assertAuditSourcesUnchanged, buildAuditSummary, loadAuditSummary, readAuditHistoryEvent, saveAuditSummary } from "./ez-buddy/review-audit-summary.js";
 import { readReviewAuditSources } from "./ez-buddy/review-audit-source.js";
+import { disposeObservation, queryObservations, recordObservation } from "./ez-buddy/review-observations.js";
+import type { DisposeObservation, ObservationPage, ObservationReceipt, QueryObservations, RecordObservation } from "@taric/schemas";
 import { applyAssignmentDecision, beginReviewerExecution, cancelReviewerExecution, commitReviewerExecutionResult, queryReviewerExecution, unknownReviewerExecution } from "./ez-buddy/reviewers.js";
 import type { EbReviewFreezeRequest, EbReviewQueryRequest, EbReviewAuditSummaryPrepareRequest } from "@taric/schemas";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
@@ -1884,6 +1886,21 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             }
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
+                if (operation === "eb.review.observation.record" || operation === "eb.review.observation.dispose" || operation === "eb.review.observation.query") {
+                    if (principal.engagement_id !== actor.engagementId) return error("authorization_error", "人工观察需要明确绑定同项目操作员");
+                    return safe<ObservationPage | ObservationReceipt>(async () => {
+                        if (operation === "eb.review.observation.query") {
+                            if (!ezBuddy) return error("unapproved_build", "人工观察查询需要部署签名配置");
+                            const input = request as unknown as QueryObservations;
+                            const data = await store.readEzBuddyTransaction(actor, operation, tx => queryObservations(tx, actor, input, ezBuddy));
+                            return { ok: true, data };
+                        }
+                        const data = await store.withEzBuddyTransaction(actor, operation, tx => operation === "eb.review.observation.record"
+                            ? recordObservation(tx, actor, request as unknown as RecordObservation)
+                            : disposeObservation(tx, actor, request as unknown as DisposeObservation));
+                        return { ok: true, data };
+                    });
+                }
                 if (operation === "eb.review.audit-summary.query" || operation === "eb.review.audit-summary.prepare" ||
                     operation === "eb.review.audit-source.page" || operation === "eb.review.audit-source.read") {
                     if (principal.engagement_id !== actor.engagementId) return error("authorization_error", "审计来源需要明确绑定同项目操作员");

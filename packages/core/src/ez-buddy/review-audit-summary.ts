@@ -107,7 +107,7 @@ function compareEntries(left: SourceIdentity, right: SourceIdentity): number {
   return left.revision < right.revision ? -1 : 1;
 }
 
-async function readSnapshot(tx: EbTransaction, principal: EbPrincipal, input: EbReviewAuditSummaryQueryRequest): Promise<EbReviewSnapshot> {
+export async function readFrozenReviewSnapshot(tx: EbTransaction, principal: EbPrincipal, input: EbReviewAuditSummaryQueryRequest): Promise<EbReviewSnapshot> {
   if (principal.role !== "operator" || principal.engagementId !== input.engagementId) {
     throw new DomainError("authorization_error", "审计来源只允许当前项目操作员读取");
   }
@@ -207,7 +207,7 @@ async function readHistory(
   return { head, entries };
 }
 
-async function readArtifact(
+export async function readFrozenReviewArtifact(
   tx: EbTransaction, engagementId: string, snapshot: EbReviewSnapshot, kind: ArtifactSource["kind"],
   ref: string, hash: string, frozenCatalog?: JsonObject,
 ): Promise<ArtifactSource> {
@@ -257,7 +257,7 @@ async function readArtifact(
 export async function readFrozenReviewAuditManifest(
   tx: EbTransaction, principal: EbPrincipal, input: EbReviewAuditSummaryQueryRequest, binding?: FrozenAuditSource,
 ): Promise<FrozenReviewAuditManifest> {
-  const snapshot = await readSnapshot(tx, principal, input);
+  const snapshot = await readFrozenReviewSnapshot(tx, principal, input);
   const sourceReadSeq = await freezeSequence(tx, principal.engagementId, snapshot);
   if (binding && (binding.snapshotHash !== snapshot.snapshotHash || binding.sourceReadSeq !== sourceReadSeq)) {
     throw new DomainError("source_snapshot_changed", "审核快照与来源读取序号绑定不符");
@@ -271,14 +271,14 @@ export async function readFrozenReviewAuditManifest(
       hash: digest({ requirement: criterion.text, conclusion }), requirement: criterion.text, conclusion,
     };
   }).sort(compareEntries);
-  const report = await readArtifact(tx, principal.engagementId, snapshot, "report", snapshot.reportArtifactRef, snapshot.contentHash);
+  const report = await readFrozenReviewArtifact(tx, principal.engagementId, snapshot, "report", snapshot.reportArtifactRef, snapshot.contentHash);
   const artifacts = [report];
   for (const item of snapshot.evidence) {
     if (item.ref === report.ref) {
       if (item.hash !== report.hash) throw new DomainError("source_snapshot_changed", "重复的报告引用带有不同摘要");
       continue;
     }
-    artifacts.push(await readArtifact(tx, principal.engagementId, snapshot, "evidence", item.ref, item.hash, item.catalog));
+    artifacts.push(await readFrozenReviewArtifact(tx, principal.engagementId, snapshot, "evidence", item.ref, item.hash, item.catalog));
   }
   const entries = [...criteria, ...[...artifacts, ...history].sort(compareEntries)];
   if (new Set(entries.map(item => item.ref)).size !== entries.length) throw new DomainError("source_snapshot_changed", "冻结来源包含重复引用");

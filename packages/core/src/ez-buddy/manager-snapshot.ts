@@ -13,7 +13,10 @@ export function encodeCursor(body: JsonObject, config: EzBuddyConfiguration): st
 }
 export function decodeCursor(value: string, operation: string, principal: EbPrincipal, config: EzBuddyConfiguration): JsonObject {
   try {
-    const { signature, ...body } = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    const raw = Buffer.from(value, "base64url");
+    if (raw.toString("base64url") !== value) throw new Error();
+    const { signature, ...body } = JSON.parse(raw.toString("utf8"));
+    if (typeof signature !== "string" || !/^[a-f0-9]{64}$/.test(signature)) throw new Error();
     const expected = createHmac("sha256", config.reconciliationKey).update(canonicalJson(body)).digest();
     const supplied = Buffer.from(signature, "hex");
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected) || body.operation !== operation || body.engagementId !== principal.engagementId || body.principalId !== principal.id || body.principalRole !== principal.role || !Number.isSafeInteger(body.readSeq) || body.readSeq < 0) throw new Error();

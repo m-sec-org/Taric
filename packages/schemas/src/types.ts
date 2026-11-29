@@ -1704,6 +1704,14 @@ export interface ContractTypeMap {
   ebReviewSnapshot: EbReviewSnapshot;
   ebReviewAuditSummaryQueryRequest: EbReviewAuditSummaryQueryRequest;
   ebReviewAuditSummaryPrepareRequest: EbReviewAuditSummaryPrepareRequest;
+  ebObservationSource: import("./ez-buddy/review-observation.js").ObservationSource;
+  ebRecordObservation: import("./ez-buddy/review-observation.js").RecordObservation;
+  ebDisposeObservation: import("./ez-buddy/review-observation.js").DisposeObservation;
+  ebEvidencePosition: import("./ez-buddy/review-observation.js").EvidencePosition;
+  ebQueryObservations: import("./ez-buddy/review-observation.js").QueryObservations;
+  ebObservationReceipt: import("./ez-buddy/review-observation.js").ObservationReceipt;
+  ebObservationItem: import("./ez-buddy/review-observation.js").ObservationItem;
+  ebObservationPage: import("./ez-buddy/review-observation.js").ObservationPage;
   ebFrozenAuditSource: FrozenAuditSource;
   ebAuditSourceItem: AuditSourceItem;
   ebAuditSummary: AuditSummary;

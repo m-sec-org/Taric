@@ -11,6 +11,7 @@ export * from "./ez-buddy/planner.js";
 export * from "./ez-buddy/candidate.js";
 export * from "./ez-buddy/board.js";
 export * from "./ez-buddy/reporting.js";
+export * from "./ez-buddy/review-observation.js";
 
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
@@ -30,6 +31,7 @@ export const contractNames = [
   "ebApplicationCommand", "ebSystemJobInput", "ebAssignmentStateProjection",
   "ebRuntimeIdentity", "ebPhysicalObservation", "ebPhysicalProof", "ebEffectRequest", "ebEffectClaimRequest", "ebEffectClaimResult", "ebEffectAckRequest", "ebEffectResult", "ebExecutionReconcileRequest", "ebExecutionReconcileResult", "ebRecoveryEntry", "ebSpoolProof", "ebRecoveryIngestRequest", "ebRecoveryIngestResult", "ebRecoveryCommitRequest", "ebRecoveryCommitResult",
   "ebReviewAuditSummaryQueryRequest", "ebReviewAuditSummaryPrepareRequest", "ebFrozenAuditSource", "ebAuditSourceItem", "ebAuditSummary", "ebAuditSourcePageRequest",
+  "ebObservationSource", "ebRecordObservation", "ebDisposeObservation", "ebEvidencePosition", "ebQueryObservations", "ebObservationReceipt", "ebObservationItem", "ebObservationPage",
   "ebAuditSourceReadRequest", "ebAuditSourcePageItem", "ebAuditSourcePage", "ebAuditSourceRead",
   "ebChecklistResult", "ebEvidenceDeclaration", "ebReportHistoryWatermark", "ebReportContent", "ebReportAcceptRequest", "ebReportAcceptResult", "ebReportQueryRequest", "ebReviewFreezeRequest", "ebReviewFreezeResult", "ebReviewQueryRequest", "ebReviewQueryResult", "ebReviewSnapshot", "ebReviewerShardResult", "ebReviewerExecutionBeginRequest", "ebReviewerExecutionResultRequest", "ebReviewerExecutionUnknownRequest", "ebReviewerExecutionCancelRequest", "ebReviewerExecutionQueryRequest", "ebAssignmentDecision", "ebPhysicalStopProof", "ebAssignmentDecisionApplyRequest", "ebAssignmentQueryRequest", "ebAssignmentQueryResult",
   "ebProcessingAuthorizeRequest", "ebProcessingAuthorizeResult", "ebJobInput", "ebJobRef", "ebJobClaimRequest", "ebJobCommitRequest", "ebJobQueryRequest", "ebJobQueryResult", "ebTaskManifest", "ebAssignmentCreateRequest", "ebAssignmentCreateResult", "ebProcessingReadRequest", "ebJobEnqueueRequest",

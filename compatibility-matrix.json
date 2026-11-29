@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:b8843a4903f5945c5516c482c55fce578f5c7bdea2dee2b91c2d2064fed6ae8e",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/22",
+      "implementation_digest": "sha256:06fbfd3c6ecc3c44ae983d30edfed802a24407bb09e450b4ee243ed9b3f2a253",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/23",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -79,6 +79,9 @@
         "eb.review.audit-summary.query",
         "eb.review.audit-source.page",
         "eb.review.audit-source.read",
+        "eb.review.observation.record",
+        "eb.review.observation.dispose",
+        "eb.review.observation.query",
         "eb.review.freeze",
         "eb.review.query",
         "eb.review.execution.begin",
@@ -118,9 +121,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/26",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/26",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/22",
+      "version": "ez-buddy-workbench/27",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/27",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/23",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -274,6 +277,14 @@
         "ebAuditSourceItem",
         "ebAuditSummary",
         "ebAuditSourcePageRequest",
+        "ebObservationSource",
+        "ebRecordObservation",
+        "ebDisposeObservation",
+        "ebEvidencePosition",
+        "ebQueryObservations",
+        "ebObservationReceipt",
+        "ebObservationItem",
+        "ebObservationPage",
         "ebAuditSourceReadRequest",
         "ebAuditSourcePageItem",
         "ebAuditSourcePage",
@@ -348,6 +359,9 @@
         "eb.review.audit-summary.query",
         "eb.review.audit-source.page",
         "eb.review.audit-source.read",
+        "eb.review.observation.record",
+        "eb.review.observation.dispose",
+        "eb.review.observation.query",
         "eb.review.freeze",
         "eb.review.query",
         "eb.review.execution.begin",
@@ -378,16 +392,17 @@
         "packages/driver-bun-sqlite/test/ez-buddy-candidate-consumer.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-reviewer.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-review-audit-summary.test.ts",
+        "packages/driver-bun-sqlite/test/ez-buddy-review-observations.test.ts",
         "packages/driver-bun-sqlite/test/ez-buddy-finalization.test.ts"
       ],
-      "certification_scope": "真实 Bun SQLite 验证工作台项目槽位、原生资源、真实范围正文、不可变计划、原生覆盖单元、授权选择、Board CAS/ACL、Candidate intake/consumer/barrier、Planner 快照、Reviewer/Assignment 决策、操作员冻结审计摘要、签名来源分页、审阅正文 UTF-8 预算、封板/来源冻结/残余处置合同；PostgreSQL 授权选择布局门和只读就绪检查使用本地夹具验证；宿主认证另行执行"
+      "certification_scope": "真实 Bun SQLite 验证工作台项目槽位、原生资源、真实范围正文、不可变计划、原生覆盖单元、授权选择、Board CAS/ACL、Candidate intake/consumer/barrier、Planner 快照、Reviewer/Assignment 决策、操作员冻结审计摘要、签名来源分页、人工观察修订与并发 CAS、审阅正文 UTF-8 预算、封板/来源冻结/残余处置合同；PostgreSQL 授权选择布局门和只读就绪检查使用本地夹具验证；宿主认证另行执行"
     }
   ],
   "schema_version": "1.0.0",
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/26",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/27",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -2013,6 +2028,82 @@
         "source_snapshot_changed",
         "source_acl_denied",
         "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.review.observation.record",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebRecordObservation",
+      "response_schema": "ebObservationReceipt",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "archive_pending",
+        "source_incomplete",
+        "source_snapshot_changed",
+        "source_acl_denied",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.review.observation.dispose",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebDisposeObservation",
+      "response_schema": "ebObservationReceipt",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "archive_pending",
+        "source_incomplete",
+        "source_snapshot_changed",
+        "source_acl_denied",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.review.observation.query",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebQueryObservations",
+      "response_schema": "ebObservationPage",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build",
+        "archive_pending",
+        "source_incomplete",
+        "source_snapshot_changed",
+        "source_acl_denied"
       ],
       "idempotent": false,
       "mutates_authority": false,
