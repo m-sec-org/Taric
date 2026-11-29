@@ -306,13 +306,15 @@ const isArtifact = (item: FrozenReviewAuditEntry): item is ArtifactSource => ite
 const sourceIdentity = ({ ref, revision, hash }: SourceIdentity): SourceIdentity => ({ ref, revision, hash });
 
 /** Consume to completion before using any bytes, since the source hash is checked after the final page. */
-export async function* verifyAuditArtifact(source: ArtifactSource, read: ReadArtifactPage): AsyncGenerator<Buffer> {
+export async function* verifyAuditArtifact(
+  source: ArtifactSource, read: ReadArtifactPage, { preserveUnavailable = false } = {},
+): AsyncGenerator<Buffer> {
   if (source.availability) return;
   yield* verifyReviewSourceBytes(source, async cursor => {
     try { return await read(source, cursor); }
     catch (error) {
       if (error instanceof DomainError && error.code === "conflict") throw new DomainError("source_snapshot_changed", "证据页摘要或完整性不符");
-      if (error instanceof DomainError && (error.code === "unavailable_host" || error.code === "validation_error")) {
+      if (error instanceof DomainError && (error.code === "validation_error" || error.code === "unavailable_host" && !preserveUnavailable)) {
         throw new DomainError("source_incomplete", "冻结证据缺少正文页");
       }
       throw error;
@@ -368,7 +370,12 @@ export async function readAuditSourceProjection(
     return { row: { ...identity, availability: source.availability, limitations: [source.availability], text: null }, truncated: false };
   } else {
     const collector = source.textPayload ? auditTextCollector(limit, source.mediaType, startByte) : undefined;
-    for await (const bytes of verifyAuditArtifact(source, readArtifactPage)) collector?.write(bytes);
+    try {
+      for await (const bytes of verifyAuditArtifact(source, readArtifactPage, { preserveUnavailable: sourcePage })) collector?.write(bytes);
+    } catch (error) {
+      if (!sourcePage || !(error instanceof DomainError) || error.code !== "unavailable_host") throw error;
+      return { row: { ...identity, availability: "unavailable", limitations: ["unavailable"], text: null }, truncated: false };
+    }
     projection = collector ? artifactProjection(collector.finish()) : { text: null, limitations: ["non_text"], truncated: false };
   }
   const { truncated, ...display } = projection;

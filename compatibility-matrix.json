@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:f67423ba3a7e8ccd38cb8f30763cdec0992458a17421778f6adca6e753f55a83",
+      "implementation_digest": "sha256:fcd5811b75100bdcfd85224d69e46ea88ff5a5af3663de734482a5af14fdc08c",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/24",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",

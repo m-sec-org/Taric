@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { auditTextCollector } from "../../core/dist/ez-buddy/audit-text-projection.js";
 import { auditRedactor } from "../../core/dist/ez-buddy/audit-text-redaction.js";
 import { redactText } from "../../core/dist/ez-buddy/reviews.js";
-import { unlink } from "node:fs/promises";
+import { readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createPrincipal, registerTransportPrincipal, uuidv7 } from "@taric/core";
 import { createEbAssignment, ebDigest, prepareEbReport, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
@@ -242,14 +242,63 @@ test("cached text is suppressed after retention expires and the frozen audit dig
   });
 });
 
-test("a missing artifact tail invalidates even a prepared summary", async () => {
+test("source browsing preserves frozen identity when an artifact tail is missing", async () => {
   await withEbAuthority(async f => {
     const r = await freeze(f);
-    await f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() });
+    const original = await f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() });
+    const readPage = "eb.review.audit-source.page";
+    const readBody = "eb.review.audit-source.read";
+    const pageInput = { ...r.input, summaryDigest: original.digest };
+    const bodyInput = { ...pageInput, sourceRef: r.evidence.content_ref };
+    const cache = () => f.driver.all("SELECT * FROM eb_review_audit_summaries");
+    const catalog = () => f.driver.get("SELECT body FROM artifact_catalog WHERE content_ref=?", r.evidence.content_ref);
+    const before = await cache();
+    const savedCatalog = await catalog();
+    expect(JSON.parse(savedCatalog.body).content_status).toBe("available");
     const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
-    await unlink(join(f.contentRoot, r.report.sessionId, tail.relative_path));
+    const path = join(f.contentRoot, r.report.sessionId, tail.relative_path);
+    const bytes = await readFile(path);
+    await unlink(path);
+
     await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_incomplete" });
-    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(1);
+    await expect(f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() })).rejects.toMatchObject({ code: "source_incomplete" });
+    expect(await cache()).toEqual(before);
+    const row = (await f.dispatch(readPage, r.operator, pageInput)).items.find(item => item.ref === r.evidence.content_ref);
+    expect(row).toMatchObject({
+      ref: r.evidence.content_ref, revision: String(r.evidence.version), hash: r.evidence.content_hash,
+      availability: "unavailable", text: null, limitations: ["unavailable"],
+    });
+    expect(await f.dispatch(readBody, r.operator, bodyInput)).toEqual({ availability: "unavailable", text: null, nextCursor: null });
+    expect(await catalog()).toEqual(savedCatalog);
+
+    await writeFile(path, Buffer.alloc(bytes.length));
+    for (const [operation, input] of [[readPage, pageInput], [readBody, bodyInput]] as const) {
+      await expect(f.dispatch(operation, r.operator, input)).rejects.toMatchObject({ code: "source_snapshot_changed" });
+    }
+
+    await writeFile(path, bytes);
+    expect(await f.dispatch(query, r.operator, r.input)).toEqual(original);
+    expect(await f.dispatch(readBody, r.operator, bodyInput)).toEqual({ availability: "available", text: "合成证据", nextCursor: null });
+    expect(await cache()).toEqual(before);
+    expect(await catalog()).toEqual(savedCatalog);
+  });
+});
+
+test("source browsing rejects artifact paths outside the bound session", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    const summary = await f.dispatch(query, r.operator, r.input);
+    const pageInput = { ...r.input, summaryDigest: summary.digest };
+    const bodyInput = { ...pageInput, sourceRef: r.evidence.content_ref };
+    const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
+    const path = join(f.contentRoot, r.report.sessionId, tail.relative_path);
+    const outsideSession = join(f.contentRoot, "synthetic-outside-session");
+    await writeFile(outsideSession, await readFile(path));
+    await unlink(path);
+    await symlink(outsideSession, path);
+
+    await expect(f.dispatch("eb.review.audit-source.page", r.operator, pageInput)).rejects.toMatchObject({ code: "authorization_error" });
+    await expect(f.dispatch("eb.review.audit-source.read", r.operator, bodyInput)).rejects.toMatchObject({ code: "authorization_error" });
   });
 });
 
@@ -551,8 +600,9 @@ test("source continuations verify the whole artifact and bind the reader, source
 
     const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
     await unlink(join(f.contentRoot, r.report.sessionId, tail.relative_path));
-    await expect(f.dispatch("eb.review.audit-source.read", r.operator, body)).rejects.toMatchObject({ code: "source_incomplete" });
-    await expect(f.dispatch("eb.review.audit-source.read", r.operator, { ...body, cursor: first.nextCursor })).rejects.toMatchObject({ code: "source_incomplete" });
+    const unavailable = { availability: "unavailable", text: null, nextCursor: null };
+    expect(await f.dispatch("eb.review.audit-source.read", r.operator, body)).toEqual(unavailable);
+    expect(await f.dispatch("eb.review.audit-source.read", r.operator, { ...body, cursor: first.nextCursor })).toEqual(unavailable);
   });
 });
 
