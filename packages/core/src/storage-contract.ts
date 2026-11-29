@@ -1,7 +1,7 @@
 import type { AuthorityStore, CanonicalRecord, DoctorReport, ReadSnapshot, TrustLevel, AuditEvent } from "./store.js";
 import type { PostgresAuthorityStore } from "./postgres.js";
 
-export const AUTHORITY_STORAGE_CONTRACT_VERSION = "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/23" as const;
+export const AUTHORITY_STORAGE_CONTRACT_VERSION = "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/24" as const;
 
 /** 扩展认证单独执行，既有十二场景不构成生命周期认证。 */
 export const EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION = "ez-buddy-lifecycle-conformance/1" as const;
@@ -29,6 +29,7 @@ export type AuthorityStorageInvariant = typeof AUTHORITY_STORAGE_INVARIANTS[numb
 export interface AuthorityStorageContract {
   withEngagementBootstrapTransaction: AuthorityStore["withEngagementBootstrapTransaction"];
   withEzBuddyTransaction: AuthorityStore["withEzBuddyTransaction"];
+  readEzBuddyTransaction: AuthorityStore["readEzBuddyTransaction"];
   queryPlannerAuthorizationSelection: AuthorityStore["queryPlannerAuthorizationSelection"];
   close(): Promise<void>;
   commit(record: CanonicalRecord, trustLevel?: TrustLevel, idempotencyKey?: string, context?: { operation?: string; principal?: string; engagement_id?: string; expected_version?: number }): Promise<CanonicalRecord>;
@@ -58,7 +59,7 @@ export type MaybePromise<T> = T | Promise<T>;
 
 /** Core's complete asynchronous persistence surface. Policy remains shared. */
 export const AUTHORITY_BACKEND_METHODS = [
-  "withEngagementBootstrapTransaction", "withEzBuddyTransaction", "queryPlannerAuthorizationSelection", "close", "commit", "createRecord", "initializeEngagement", "reviseScope", "invalidateScope", "scopeQuery", "commitCoverageManifest", "coverageSnapshotPage", "actionAuditQuery", "commitReportSnapshot", "closeEngagement", "reopenEngagement", "get", "getAt", "list", "recordsPage", "compareAndSet", "snapshot", "exportSnapshot", "importSnapshot",
+  "withEngagementBootstrapTransaction", "withEzBuddyTransaction", "readEzBuddyTransaction", "queryPlannerAuthorizationSelection", "close", "commit", "createRecord", "initializeEngagement", "reviseScope", "invalidateScope", "scopeQuery", "commitCoverageManifest", "coverageSnapshotPage", "actionAuditQuery", "commitReportSnapshot", "closeEngagement", "reopenEngagement", "get", "getAt", "list", "recordsPage", "compareAndSet", "snapshot", "exportSnapshot", "importSnapshot",
   "submitProposal", "proposals", "proposalsPage", "submitReview", "reviewPack", "admitProposal", "evaluateAdmission", "promoteFinding",
   "createResourceRevision", "applyPatchSet", "addRelation", "impact",
   "claimWorkRun", "renewWorkRun", "reclaimWorkRun", "getWorkRun", "activeWorkRuns", "workItemsPage", "commitCheckpoint", "resumePacket",

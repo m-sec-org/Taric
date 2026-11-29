@@ -1,0 +1,226 @@
+import { expect, test } from "bun:test";
+import { unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { createPrincipal, registerTransportPrincipal, uuidv7 } from "@taric/core";
+import { createEbAssignment, ebDigest, prepareEbReport, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
+
+type Fixture = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
+
+async function freeze(f: Fixture, options: {
+  criteria?: string[];
+  events?: Record<string, unknown>[];
+  evidence?: string;
+} = {}) {
+  const assignment = await createEbAssignment(f, { acceptanceCriteria: options.criteria ?? ["核对合成记录"] });
+  const report = await prepareEbReport(f, { assignment, bytes: "合成报告正文" });
+  const evidence = await uploadEbArtifact(f, report.sessionId, options.evidence ?? "合成证据", report.host, { chunkBytes: 8 });
+  const events = options.events ?? [{ text: "合成历史" }];
+  let previousHash: string | null = null;
+  for (const [index, event] of events.entries()) {
+    const result = await f.dispatch("eb.history.append", f.host, {
+      engagementId: f.engagementId, requestId: uuidv7(), sessionId: report.sessionId, branchId: "main",
+      sequence: index + 1, previousHash, event,
+    });
+    previousHash = result.hash;
+  }
+  const content = {
+    ...report.content,
+    checklistResults: [{ itemId: "criterion:1", conclusion: "已记录", evidenceRefs: [evidence.content_ref] }],
+    evidenceRefs: [{ ref: evidence.content_ref, hash: evidence.content_hash }],
+    historyWatermark: { sessionId: report.sessionId, branchId: "main", throughSequence: events.length },
+  };
+  const { reportBytesBase64: _bytes, ...fields } = content;
+  const accepted = await f.dispatch("eb.report.accept", report.host, {
+    ...fields, reportArtifactRef: report.artifact.content_ref, payloadHash: ebDigest(content),
+  });
+  const frozen = await f.dispatch("eb.review.freeze", f.host, {
+    engagementId: f.engagementId, reviewCaseId: accepted.reviewCaseId, requestId: uuidv7(),
+    expectedSnapshotRevision: 0, sourceWatermark: content.historyWatermark,
+  });
+  return {
+    report, evidence, frozen,
+    input: { engagementId: f.engagementId, reviewCaseId: accepted.reviewCaseId, snapshotRevision: frozen.snapshotRevision },
+    operator: createPrincipal("operator", f.operator.id, f.engagementId),
+  };
+}
+
+const query = "eb.review.audit-summary.query";
+const prepare = "eb.review.audit-summary.prepare";
+const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+
+test("query returns a full approved projection and preserves authority state", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    const before = await f.driver.get("SELECT MAX(commit_seq) AS seq FROM events");
+    const result = await f.dispatch(query, r.operator, r.input);
+    expect(result).toMatchObject({
+      source: { reviewCaseId: r.input.reviewCaseId, snapshotRevision: 1, snapshotHash: r.frozen.snapshotHash, sourceReadSeq: before.seq },
+      policyVersion: "review-audit/1", inputBudgetBytes: 16384, view: "full", totalCount: 4, omittedCount: 0,
+    });
+    expect(result.rows[0].ref).toBe("criterion:1");
+    expect(result.rows[0].revision).toBe("1");
+    expect(result.rows[0].text).toContain("核对合成记录");
+    expect(result.rows).toHaveLength(4);
+    expect(result.rows.every((row: { hash: string }) => /^sha256:[a-f0-9]{64}$/.test(row.hash))).toBe(true);
+    expect(result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref)).toMatchObject({ limitations: ["unknown"], text: "合成证据" });
+    const { digest, ...body } = result;
+    expect(digest).toBe(ebDigest(body));
+    expect(await f.driver.get("SELECT MAX(commit_seq) AS seq FROM events")).toEqual(before);
+    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(0);
+  });
+});
+
+test("prepare and query agree on an ordered, bounded summary after concurrent retries and cold reopen", async () => {
+  await withEbAuthority(async f => {
+    const events = Array.from({ length: 256 }, (_, i) => ({
+      text: `合成正文 ${i} ${"字".repeat(120)}`,
+      capture: { state: i % 2 === 0 ? "preview_only" : "redacted" },
+    }));
+    const r = await freeze(f, { events });
+    const long = await f.dispatch(query, r.operator, r.input);
+    expect(long).toMatchObject({ view: "summary", totalCount: 259 });
+    expect(long.rows[0].ref).toBe("criterion:1");
+    expect(long.omittedCount).toBe(259 - long.rows.length);
+    expect(long.omittedCount).toBeGreaterThan(0);
+    expect(byteLength(long)).toBeLessThanOrEqual(16384);
+    expect(long.rows.some((row: { limitations: string[] }) => row.limitations.includes("preview_only"))).toBe(true);
+    expect(await f.dispatch(query, r.operator, r.input)).toEqual(long);
+    const second = await f.secondConnection();
+    const request = { ...r.input, requestId: uuidv7() };
+    expect(await Promise.all([f.dispatch(prepare, r.operator, request), second.dispatch(prepare, r.operator, request)])).toEqual([long, long]);
+    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(1);
+    await f.dispatch("eb.history.append", f.host, {
+      engagementId: f.engagementId, sessionId: r.report.sessionId, branchId: "main", sequence: events.length + 1,
+      requestId: uuidv7(), previousHash: ebDigest(events.at(-1)), event: { text: "冻结水位后的新增原文" },
+    });
+    await f.closeAndReopen();
+    expect(await f.dispatch(query, r.operator, r.input)).toEqual(long);
+    expect(f.dispatch(prepare, r.operator, { ...request, snapshotRevision: 2 })).rejects.toMatchObject({ code: "idempotency_conflict" });
+  });
+});
+
+test("mandatory criteria over the reserve return paged without saving a summary", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { criteria: ["字".repeat(1600)] });
+    const result = await f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() });
+    expect(result).toMatchObject({ view: "paged", rows: [], totalCount: 4, omittedCount: 4, source: { reviewCaseId: r.input.reviewCaseId } });
+    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(0);
+  });
+});
+
+test("the complete UTF-8 response switches view at 16384 bytes", async () => {
+  let baseline = 0;
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { events: [{ text: "文" }] });
+    baseline = byteLength(await f.dispatch(query, r.operator, r.input));
+  });
+  for (const target of [16383, 16384, 16385]) {
+    await withEbAuthority(async f => {
+      const extra = target - baseline;
+      const r = await freeze(f, { events: [{ text: "文".repeat(1 + Math.floor(extra / 3)) + "x".repeat(extra % 3) }] });
+      const result = await f.dispatch(query, r.operator, r.input);
+      expect(result.view).toBe(target <= 16384 ? "full" : "summary");
+      if (target <= 16384) expect(byteLength(result)).toBe(target);
+      else expect(byteLength(result)).toBeLessThanOrEqual(16384);
+    });
+  }
+});
+
+test.each([
+  ["missing history tail", "DELETE FROM eb_history_segments WHERE sequence=2", "source_incomplete"],
+  ["pending archive", "UPDATE eb_history_heads SET sequence=1", "archive_pending"],
+  ["mismatching watermark", "UPDATE eb_history_heads SET head_hash='corrupt'", "source_snapshot_changed"],
+  ["mismatching source digest", "UPDATE eb_history_segments SET body='{}' WHERE sequence=2", "source_snapshot_changed"],
+])("%s fails closed without writing derived rows", async (_label, sql, code) => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { events: [{ text: "开始" }, { text: "结束" }] });
+    await f.driver.run(sql);
+    await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code });
+    await expect(f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() })).rejects.toMatchObject({ code });
+    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(0);
+  });
+});
+
+test("cached rows require current operator scope and source visibility, including on request replay", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    const request = { ...r.input, requestId: uuidv7() };
+    const prepared = await f.dispatch(prepare, r.operator, request);
+    for (const other of [f.host, f.operator, createPrincipal("operator", f.operator.id, uuidv7()), registerTransportPrincipal({ role: "operator", id: f.operator.id, engagement_id: f.engagementId, capabilities: [], transport_verified: true })]) {
+      await expect(f.dispatch(query, other, r.input)).rejects.toMatchObject({ code: "authorization_error" });
+      await expect(f.dispatch(prepare, other, request)).rejects.toMatchObject({ code: "authorization_error" });
+    }
+    await f.driver.run("UPDATE artifact_catalog SET category='task_credential',body=json_set(body,'$.category','task_credential') WHERE content_ref=?", r.evidence.content_ref);
+    await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_acl_denied" });
+    await expect(f.dispatch(prepare, r.operator, request)).rejects.toMatchObject({ code: "source_acl_denied" });
+    expect(JSON.parse((await f.driver.get("SELECT body FROM eb_review_audit_summaries")).body)).toEqual(prepared);
+  });
+});
+
+test("HTTP legacy omissions stay unknown and explicit capture limits control the approved projection", async () => {
+  await withEbAuthority(async f => {
+    const http = { version: "eb.http.evidence/1", request: { bodyHash: ebDigest("omitted") }, response: { text: "批准的响应" } };
+    const r = await freeze(f, {
+      events: [{ text: "unavailable", capture: { state: "not_collected" } }],
+      evidence: JSON.stringify(http),
+    });
+    const summary = await f.dispatch(query, r.operator, r.input);
+    expect(summary.rows.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({ text: "批准的响应", limitations: ["unknown"] });
+    expect(summary.rows.find((row: { ref: string }) => row.ref.startsWith("history:"))).toMatchObject({ text: null, limitations: ["not_collected"] });
+  });
+});
+
+test("cached text is suppressed after retention expires and the frozen audit digest remains verifiable", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    const request = { ...r.input, requestId: uuidv7() };
+    const original = await f.dispatch(prepare, r.operator, request);
+    await f.driver.run("UPDATE artifact_catalog SET body=json_set(body,'$.content_status','expired') WHERE content_ref=?", r.evidence.content_ref);
+    const projected = await f.dispatch(query, r.operator, r.input);
+    expect(projected.digest).toBe(original.digest);
+    expect(projected.rows.find((row: { ref: string }) => row.ref === r.evidence.content_ref)).toMatchObject({
+      availability: "expired", limitations: ["unknown", "expired"], text: null,
+    });
+    const { digest: _digest, projectionDigest, ...body } = projected;
+    expect(projectionDigest).toBe(ebDigest(body));
+    expect(byteLength(projected)).toBeLessThanOrEqual(16384);
+    expect(await f.dispatch(prepare, r.operator, request)).toEqual(projected);
+    expect(JSON.parse((await f.driver.get("SELECT body FROM eb_review_audit_summaries")).body)).toEqual(original);
+  });
+});
+
+test("a missing artifact tail invalidates even a prepared summary", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    await f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() });
+    const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
+    await unlink(join(f.contentRoot, r.report.sessionId, tail.relative_path));
+    await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_incomplete" });
+    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(1);
+  });
+});
+
+test("a same-session history commit between source reads aborts prepare atomically", async () => {
+  await withEbAuthority(async f => {
+    const event = { text: "冻结历史" };
+    const r = await freeze(f, { events: [event] });
+    const writer = await f.secondConnection();
+    const read = f.store.readEzBuddyTransaction.bind(f.store);
+    let insert = true;
+    f.store.readEzBuddyTransaction = async (...args: Parameters<typeof read>) => {
+      const result = await read(...args);
+      if (insert) {
+        insert = false;
+        await writer.dispatch("eb.history.append", f.host, {
+          engagementId: f.engagementId, sessionId: r.report.sessionId, branchId: "main",
+          sequence: 2, previousHash: ebDigest(event), requestId: uuidv7(), event: { text: "新归档段" },
+        });
+      }
+      return result;
+    };
+    await expect(f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() })).rejects.toMatchObject({ code: "source_snapshot_changed" });
+    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(0);
+    expect((await f.driver.get("SELECT sequence FROM eb_history_heads WHERE session_id=?", r.report.sessionId)).sequence).toBe(2);
+    expect((await f.dispatch(query, r.operator, r.input)).totalCount).toBe(4);
+  });
+});

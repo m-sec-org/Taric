@@ -20,7 +20,7 @@ type SourceBody = Omit<EbReviewSnapshot, "snapshotRevision" | "snapshotHash">;
 export type ReviewPreparation = { prior?: JsonObject; source?: SourceBody; sourceDigest?: string; report?: EbReportAcceptRequest; sources?: CatalogSource[]; materials?: Map<string, string> };
 export const EB_REVIEW_POLICY = { version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 } as const;
 
-function redactText(value: string): string {
+export function redactText(value: string): string {
   return value
     .replace(/^([\t ]*(?:authorization|cookie)[\t ]*:[\t ]*)[^\r\n]*/gim, "$1\"[已脱敏]\"")
     .replace(/((?:["']?)(authorization|password|passwd|secret|token|cookie)(?:["']?)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&<>]+)/gi, "$1\"[已脱敏]\"");
@@ -89,7 +89,9 @@ export async function readReviewCase(tx: EbTransaction, principal: EbPrincipal, 
 export function storedReviewSnapshot(row: CaseRow): EbReviewSnapshot | null {
   if (row.snapshot_revision === 0 && row.snapshot_body === null && row.snapshot_hash === null) return null;
   if (!row.snapshot_body) throw new DomainError("conflict", "审核快照指针损坏");
-  const snapshot = JSON.parse(row.snapshot_body) as EbReviewSnapshot;
+  let snapshot: EbReviewSnapshot;
+  try { snapshot = JSON.parse(row.snapshot_body) as EbReviewSnapshot; }
+  catch { throw new DomainError("conflict", "审核快照正文无法解析"); }
   requireSchema("snapshot", snapshot);
   const { snapshotHash, ...body } = snapshot;
   if (snapshot.reviewCaseId !== row.review_case_id || snapshot.snapshotRevision !== row.snapshot_revision || snapshotHash !== row.snapshot_hash || snapshotHash !== digest(body)) throw new DomainError("conflict", "审核快照摘要或指针损坏");
@@ -194,6 +196,7 @@ export async function freezeReview(tx: EbTransaction, principal: EbPrincipal, re
   const body = { ...current.source!, snapshotRevision: row.snapshot_revision + 1 };
   const next: EbReviewSnapshot = { ...body, snapshotHash: digest(body) };
   requireSchema("snapshot", next);
+  tx.auditMetadata = { reviewCaseId: next.reviewCaseId, snapshotRevision: next.snapshotRevision, snapshotHash: next.snapshotHash };
   await tx.sql.run("INSERT INTO eb_review_snapshot_revisions(review_case_id,revision,body,snapshot_hash) VALUES(?,?,?,?)", row.review_case_id, next.snapshotRevision, canonicalJson(next), next.snapshotHash);
   hooks?.fault?.("review.after-insert");
   const changed = await tx.sql.run("UPDATE eb_review_cases SET snapshot_revision=?,snapshot_hash=?,snapshot_body=?,phase='awaiting_audit' WHERE review_case_id=? AND engagement_id=? AND snapshot_revision=?", next.snapshotRevision, next.snapshotHash, canonicalJson(next), row.review_case_id, principal.engagementId, request.expectedSnapshotRevision);

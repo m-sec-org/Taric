@@ -2,7 +2,7 @@ import { SCHEMA_VERSION } from "@taric/schemas";
 import type { PostgresQueryable } from "./sql-driver.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/19";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/20";
 /** 两条 PostgreSQL 布局门共享只读检查；不创建或修复关系。 */
 export async function missingPlannerAuthorizationSelectionLayout(client: PostgresQueryable, schema: string, columns: readonly { table_name: string; column_name: string; data_type?: string }[]): Promise<string[]> {
   const table = "eb_planner_authorization_selections";
@@ -105,6 +105,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS eb_report_version ON eb_reports(assignment_id,
 CREATE TABLE IF NOT EXISTS eb_evidence_assemblies (assembly_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, report_id TEXT NOT NULL, report_revision INTEGER NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS eb_review_cases (review_case_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, assignment_id TEXT NOT NULL, report_id TEXT NOT NULL, report_revision INTEGER NOT NULL, assembly_id TEXT NOT NULL, phase TEXT NOT NULL, snapshot_revision INTEGER NOT NULL DEFAULT 0, snapshot_hash TEXT, snapshot_body TEXT);
       CREATE TABLE IF NOT EXISTS eb_review_snapshot_revisions (review_case_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, snapshot_hash TEXT NOT NULL, PRIMARY KEY(review_case_id,revision));
+      CREATE TABLE IF NOT EXISTS eb_review_audit_summaries (
+        engagement_id TEXT NOT NULL, review_case_id TEXT NOT NULL, snapshot_revision INTEGER NOT NULL,
+        source_manifest_digest TEXT NOT NULL, policy_version TEXT NOT NULL, source_read_seq BIGINT NOT NULL,
+        summary_digest TEXT NOT NULL, body TEXT NOT NULL,
+        PRIMARY KEY(engagement_id,review_case_id,snapshot_revision,source_manifest_digest,policy_version)
+      );
       CREATE TABLE IF NOT EXISTS eb_reviewer_executions (engagement_id TEXT NOT NULL, execution_id TEXT NOT NULL, review_case_id TEXT NOT NULL, assignment_id TEXT NOT NULL, shard_id TEXT NOT NULL, reviewer_principal TEXT NOT NULL, snapshot_revision INTEGER NOT NULL, snapshot_hash TEXT NOT NULL, manifest_hash TEXT NOT NULL, policy_digest TEXT NOT NULL, item_ids TEXT NOT NULL, request_digest TEXT NOT NULL, lease_expires_at TEXT NOT NULL, job_id TEXT NOT NULL, run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, generation INTEGER NOT NULL, manager_epoch INTEGER NOT NULL, host_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('begun','unknown','completed','cancelled')), revision INTEGER NOT NULL, execution_body TEXT NOT NULL, result_body TEXT, result_digest TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(engagement_id,execution_id), UNIQUE(engagement_id,job_id));
       CREATE TABLE IF NOT EXISTS eb_assignment_decisions (engagement_id TEXT NOT NULL, assignment_id TEXT NOT NULL, decision_id TEXT NOT NULL, decision_revision INTEGER NOT NULL, decision_digest TEXT NOT NULL, decision_body TEXT NOT NULL, physical_stop_body TEXT NOT NULL, phase TEXT NOT NULL, assignment_revision INTEGER NOT NULL, request_id TEXT NOT NULL, receipt_body TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(engagement_id,assignment_id), UNIQUE(engagement_id,decision_id), UNIQUE(engagement_id,request_id));
       CREATE TABLE IF NOT EXISTS eb_assignment_continuations (engagement_id TEXT NOT NULL, predecessor_assignment_id TEXT NOT NULL, predecessor_job_id TEXT NOT NULL, predecessor_run_id TEXT NOT NULL, successor_assignment_id TEXT NOT NULL, successor_job_id TEXT NOT NULL, review_case_id TEXT NOT NULL, snapshot_hash TEXT NOT NULL, decision_id TEXT NOT NULL, missing_item_ids TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(engagement_id,predecessor_assignment_id), UNIQUE(engagement_id,successor_assignment_id), UNIQUE(engagement_id,decision_id));

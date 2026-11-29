@@ -457,6 +457,11 @@ export class AuthorityStore {
             return output;
         });
     }
+    /** Run a lifecycle read against one SQL snapshot without appending an audit event. */
+    async readEzBuddyTransaction<T>(principal: EbPrincipal, operation: string, body: (tx: EbTransaction) => Promise<T>): Promise<T> {
+        if (operationContract(operation)?.mutates_authority !== false) throw new ContractValidationError("authorization_error", "只读事务不允许执行写操作");
+        return this.readTransaction(async () => body(await createEbTransaction(this.sql, principal, operation, this)));
+    }
     async queryPlannerAuthorizationSelection(engagementId: string): Promise<import("@taric/schemas").PlannerAuthorizationQueryResult> {
         return this.readTransaction(async () => {
             const row = await this.sql.get<{ processing_authorization_ref: string; policy_digest: string }>(

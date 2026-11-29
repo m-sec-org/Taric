@@ -19,8 +19,9 @@ import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecu
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
 import { prepareReview, verifyReviewBytes, freezeReview, queryReview, type ReviewPreparation } from "./ez-buddy/reviews.js";
+import { assertAuditSourcesUnchanged, auditSummaryResponse, buildAuditSummary, loadAuditSummary, saveAuditSummary } from "./ez-buddy/review-audit-summary.js";
 import { applyAssignmentDecision, beginReviewerExecution, cancelReviewerExecution, commitReviewerExecutionResult, queryReviewerExecution, unknownReviewerExecution } from "./ez-buddy/reviewers.js";
-import type { EbReviewFreezeRequest, EbReviewQueryRequest } from "@taric/schemas";
+import type { EbReviewFreezeRequest, EbReviewQueryRequest, EbReviewAuditSummaryPrepareRequest } from "@taric/schemas";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
 import type { EbReportAcceptRequest } from "@taric/schemas";
 import { authorizeProcessing } from "./ez-buddy/processing-authorization.js";
@@ -1882,6 +1883,26 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             }
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
+                if (operation === "eb.review.audit-summary.query" || operation === "eb.review.audit-summary.prepare") {
+                    if (principal.engagement_id !== actor.engagementId) return error("authorization_error", "审计来源需要明确绑定同项目操作员");
+                    const input = request as EbReviewAuditSummaryPrepareRequest;
+                    const readOperation = "eb.review.audit-summary.query";
+                    return safe(async () => {
+                        const first = await store.readEzBuddyTransaction(actor, readOperation, tx => loadAuditSummary(tx, actor, input));
+                        const summary = await buildAuditSummary(first, (source, chunk_cursor) => artifactStore.read({
+                            engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, chunk_cursor, principal_id: actor.id,
+                        }, false));
+                        const recheck = async (tx: EbTransaction) => {
+                            const current = await loadAuditSummary(tx, actor, input);
+                            assertAuditSourcesUnchanged(first.manifest, current.manifest);
+                            return operation === readOperation ? auditSummaryResponse(current, summary) : saveAuditSummary(tx, actor, input, current, summary);
+                        };
+                        const data = operation === readOperation
+                            ? await store.readEzBuddyTransaction(actor, operation, recheck)
+                            : await store.withEzBuddyTransaction(actor, operation, recheck);
+                        return { ok: true as const, data };
+                    });
+                }
                 const checkLifecycleSession = async (tx: EbTransaction) => {
                     const sessionId = verifiedTransportSessions.get(principal);
                     if (principal.role === "host" && sessionId) {

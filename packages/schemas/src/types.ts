@@ -43,6 +43,12 @@ export type EbReportQueryRequest = { engagementId: string; requestId: string };
 export type EbReviewFreezeRequest = { engagementId: string; requestId: string; reviewCaseId: string; expectedSnapshotRevision: number; sourceWatermark: EbReportHistoryWatermark };
 export type EbReviewFreezeResult = { reviewCaseId: string; phase: "awaiting_audit"; snapshotRevision: number; snapshotHash: string };
 export type EbReviewQueryRequest = { engagementId: string; reviewCaseId: string };
+export type EbReviewAuditSummaryQueryRequest = { engagementId: string; reviewCaseId: string; snapshotRevision: number };
+export type EbReviewAuditSummaryPrepareRequest = EbReviewAuditSummaryQueryRequest & { requestId: string };
+export type FrozenAuditSource = { reviewCaseId: string; snapshotRevision: number; snapshotHash: string; sourceReadSeq: number; sourceManifestDigest: string };
+export type AuditSourceItem = { ref: string; revision: string; hash: string; limitations: string[]; text: string | null; availability?: "expired" | "unavailable" };
+export type AuditSummary = { source: FrozenAuditSource; policyVersion: "review-audit/1"; inputBudgetBytes: 16384; view: "full" | "summary" | "paged"; totalCount: number; rows: AuditSourceItem[]; omittedCount: number; digest: string; projectionDigest?: string };
+export type AuditSourcePageRequest = EbReviewAuditSummaryQueryRequest & { summaryDigest: string; cursor?: string };
 export type EbReviewSnapshot = {
   version: "eb.review.snapshot/1"; reviewCaseId: string; snapshotRevision: number; assignmentId: string; reportId: string; reportRevision: number;
   solverFence: EbFence; fenceHash: string; solverSession: string; taskManifest: EbTaskManifest; taskManifestHash: string;
@@ -1691,6 +1697,12 @@ export interface ContractTypeMap {
   ebReviewQueryRequest: EbReviewQueryRequest;
   ebReviewQueryResult: EbReviewQueryResult;
   ebReviewSnapshot: EbReviewSnapshot;
+  ebReviewAuditSummaryQueryRequest: EbReviewAuditSummaryQueryRequest;
+  ebReviewAuditSummaryPrepareRequest: EbReviewAuditSummaryPrepareRequest;
+  ebFrozenAuditSource: FrozenAuditSource;
+  ebAuditSourceItem: AuditSourceItem;
+  ebAuditSummary: AuditSummary;
+  ebAuditSourcePageRequest: AuditSourcePageRequest;
   ebReviewerShardResult: EbReviewerShardResult;
   ebReviewerExecutionBeginRequest: EbReviewerExecutionBeginRequest;
   ebReviewerExecutionResultRequest: EbReviewerExecutionResultRequest;
