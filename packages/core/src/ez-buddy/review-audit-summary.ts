@@ -6,8 +6,9 @@ import type {
 import { ContractValidationError as DomainError, validateContract } from "../validation.js";
 import { canonicalJson, digest } from "./digest.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
-import { readReviewCase, redactText, storedReviewSnapshot } from "./reviews.js";
+import { readReviewCase, storedReviewSnapshot } from "./reviews.js";
 import { appendAuditText, auditTextCollector } from "./audit-text-projection.js";
+import { auditRedactor, type RedactedAuditText } from "./audit-text-redaction.js";
 import type { EbTransaction } from "./transaction.js";
 
 const policyVersion = "review-audit/1";
@@ -28,7 +29,7 @@ type CachedSummary = { source_read_seq: number; source_manifest_digest: string; 
 type SourceIdentity = Pick<AuditSourceItem, "ref" | "revision" | "hash">;
 type ArtifactSource = SourceIdentity & {
   kind: "report" | "evidence"; mandatory: false; sessionId: string;
-  size: number; textPayload: boolean; availability: Availability | null; catalogDigest: string;
+  size: number; textPayload: boolean; mediaType: string; availability: Availability | null; catalogDigest: string;
 };
 type ChecklistSource = SourceIdentity & {
   kind: "checklist"; mandatory: true; requirement: string; conclusion: string | null;
@@ -56,40 +57,37 @@ function object(value: JsonValue | undefined): JsonObject | undefined {
 }
 
 type TextProjection = Pick<AuditSourceItem, "text" | "limitations"> & { truncated: boolean };
-type TextPrefix = { text: string; truncated: boolean };
-
-function approvedText(state: JsonValue | undefined, value?: TextPrefix): TextProjection {
+function approvedText(state: JsonValue | undefined, value?: RedactedAuditText): TextProjection {
   if (state === "not_collected") return { text: null, limitations: [state], truncated: false };
-  // Treat an unfinished quoted value as sensitive when a bounded prefix cuts it off.
-  const text = value?.truncated
-    ? redactText(value.text.replace(/((?:["']?)(?:authorization|password|passwd|secret|token|cookie)(?:["']?)\s*[:=]\s*)(?:"[^"]*|'[^']*)$/gi, '$1"[已脱敏]"'))
-    : value === undefined ? null : redactText(value.text);
   const limitations = state === "preview_only" || state === "redacted" ? [state] : state === "collected" ? [] : ["unknown"];
-  if (value && text !== value.text && !limitations.includes("redacted")) limitations.push("redacted");
-  return { text, limitations, truncated: value?.truncated ?? false };
+  if (value?.redacted && !limitations.includes("redacted")) limitations.push("redacted");
+  return { text: value?.text ?? null, limitations, truncated: value?.truncated ?? false };
+}
+
+function redactAuditText(text: string, limit: number): RedactedAuditText {
+  const redactor = auditRedactor(limit);
+  redactor.write(text);
+  return redactor.finish();
 }
 
 function historyProjection(event: JsonObject, limit: number): TextProjection {
   const message = object(event.message);
   const content = message ? message.content : event.text;
   const capture = object((message ?? event).capture)?.state;
-  const prefix: TextPrefix = { text: "", truncated: false };
-  if (typeof content === "string") {
-    appendAuditText(prefix, content, limit);
-    return approvedText(capture, prefix);
-  }
+  if (capture === "not_collected") return approvedText(capture);
+  if (typeof content === "string") return approvedText(capture, redactAuditText(content, limit));
+  const redactor = auditRedactor(limit);
   let hasText = false;
   if (message && Array.isArray(content)) {
     for (const part of content) {
       const value = object(part);
       if (value?.type !== "text" || typeof value.text !== "string") continue;
-      if (hasText) appendAuditText(prefix, "\n", limit);
-      appendAuditText(prefix, value.text, limit);
+      if (hasText) redactor.write("\n");
+      redactor.write(value.text);
       hasText = true;
-      if (prefix.truncated) break;
     }
   }
-  return approvedText(capture, hasText ? prefix : undefined);
+  return approvedText(capture, hasText ? redactor.finish() : undefined);
 }
 
 function artifactProjection(result: ReturnType<ReturnType<typeof auditTextCollector>["finish"]>): TextProjection {
@@ -240,7 +238,8 @@ async function readArtifact(
       row.session_id !== record.session_id || row.content_hash !== hash || row.storage_mode !== "taric_stored" ||
       typeof row.byte_length !== "number" || !Number.isSafeInteger(row.byte_length) || row.byte_length < 0 ||
       frozenCatalog && (frozenCatalog.manifest_hash !== row.manifest_hash || frozenCatalog.session_id !== row.session_id ||
-        frozenCatalog.byte_length !== row.byte_length || frozenCatalog.payload_kind !== row.payload_kind)) {
+        frozenCatalog.byte_length !== row.byte_length || frozenCatalog.payload_kind !== row.payload_kind ||
+        frozenCatalog.media_type !== row.media_type)) {
     throw new DomainError("source_snapshot_changed", "证据目录与冻结版本或摘要不符");
   }
   const availability = row.content_status === "expired" ? "expired" : row.content_status === "unavailable" ? "unavailable" : null;
@@ -250,7 +249,7 @@ async function readArtifact(
   }
   return {
     kind, mandatory: false, ref, revision: String(record.version), hash, sessionId: record.session_id,
-    size: row.byte_length, textPayload: row.payload_kind === "text", availability, catalogDigest: digest(row),
+    size: row.byte_length, textPayload: row.payload_kind === "text", mediaType: String(row.media_type ?? ""), availability, catalogDigest: digest(row),
   };
 }
 
@@ -353,20 +352,19 @@ async function readAuditSourceProjection(
   let projection: TextProjection;
   if (source.kind === "checklist") {
     const { requirement, conclusion } = source;
-    if (Buffer.byteLength(requirement, "utf8") + Buffer.byteLength(conclusion ?? "", "utf8") > limit) {
-      return { row: { ...identity, text: null, limitations: [] }, truncated: true };
-    }
-    const text = JSON.stringify({ requirement: redactText(requirement), conclusion: conclusion === null ? null : redactText(conclusion) });
-    const truncated = Buffer.byteLength(text, "utf8") > limit;
+    const requirementText = redactAuditText(requirement, limit);
+    const conclusionText = conclusion === null ? null : redactAuditText(conclusion, limit);
+    const text = JSON.stringify({ requirement: requirementText.text, conclusion: conclusionText?.text ?? null });
+    const truncated = requirementText.truncated || conclusionText?.truncated === true || Buffer.byteLength(text, "utf8") > limit;
     const limitations = conclusion === null ? ["missing_checklist_result"] : [];
-    if (text !== JSON.stringify({ requirement, conclusion })) limitations.push("redacted");
+    if (requirementText.redacted || conclusionText?.redacted) limitations.push("redacted");
     projection = { text, limitations, truncated };
   } else if (source.kind === "history") {
     projection = historyProjection(await readHistoryEvent(source), limit);
   } else if (source.availability) {
     return { row: { ...identity, availability: source.availability, limitations: [source.availability], text: null }, truncated: false };
   } else {
-    const collector = source.textPayload ? auditTextCollector(limit) : undefined;
+    const collector = source.textPayload ? auditTextCollector(limit, source.mediaType) : undefined;
     for await (const bytes of verifyAuditArtifact(source, readArtifactPage)) collector?.write(bytes);
     projection = collector ? artifactProjection(collector.finish()) : { text: null, limitations: ["non_text"], truncated: false };
   }

@@ -1,8 +1,9 @@
 import { jsonParser, type Token } from "stream-json/core/parser.js";
 import { none } from "stream-chain/core";
+import { auditRedactor, type RedactedAuditText } from "./audit-text-redaction.js";
 
 type Prefix = { text: string; truncated: boolean };
-type Field = { value: Prefix; key: string };
+type Field = { path: string; metadata: Prefix } | { path: string; redactor: ReturnType<typeof auditRedactor> };
 const marker = "eb.http.evidence/1";
 
 export function appendAuditText(prefix: Prefix, value: string, limit: number): void {
@@ -24,9 +25,13 @@ export function appendAuditText(prefix: Prefix, value: string, limit: number): v
 }
 
 /** Read only approved JSON fields, including capture metadata that follows a large string. */
-export function auditTextCollector(limit: number) {
-  const raw: Prefix = { text: "", truncated: false };
-  const fields = new Map<string, Prefix>();
+export function auditTextCollector(limit: number, mediaType: string) {
+  const contentType = mediaType.split(";", 1)[0]!.trim().toLowerCase();
+  const declaredJson = contentType === "application/json" || contentType.endsWith("+json");
+  const raw = auditRedactor(limit);
+  const beginning: Prefix = { text: "", truncated: false };
+  const metadata = new Map<string, Prefix>();
+  const text = new Map<string, RedactedAuditText>();
   const selected = new Set([
     '["version"]', '["text"]', '["capture","state"]',
     '["request","text"]', '["request","capture","state"]',
@@ -41,7 +46,7 @@ export function auditTextCollector(limit: number) {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let key: Prefix | undefined;
   let field: Field | undefined;
-  let kind: "undecided" | "json" | "text" | "invalid_json" = "undecided";
+  let kind: "undecided" | "json" | "text" | "invalid_json" = declaredJson ? "json" : "undecided";
   let invalidUtf8 = false;
   let duplicateField = false;
 
@@ -73,15 +78,21 @@ export function auditTextCollector(limit: number) {
       case "startString": {
         if (!stack.length || stack.some(item => item.array || item.key === null)) break;
         const path = JSON.stringify(stack.map(item => item.key));
-        if (selected.has(path)) field = { key: path, value: { text: "", truncated: false } };
+        if (selected.has(path)) {
+          field = path.endsWith('"text"]')
+            ? { path, redactor: auditRedactor(limit) }
+            : { path, metadata: { text: "", truncated: false } };
+        }
         break;
       }
       case "stringChunk":
         if (key) appendAuditText(key, value.value, 64);
-        if (field) appendAuditText(field.value, value.value, field.key.endsWith('"text"]') ? limit : 64);
+        if (field && "redactor" in field) field.redactor.write(value.value);
+        if (field && "metadata" in field) appendAuditText(field.metadata, value.value, 64);
         break;
       case "endString":
-        if (field) fields.set(field.key, field.value);
+        if (field && "redactor" in field) text.set(field.path, field.redactor.finish());
+        if (field && "metadata" in field) metadata.set(field.path, field.metadata);
         field = undefined;
         break;
     }
@@ -98,11 +109,14 @@ export function auditTextCollector(limit: number) {
   }
 
   function accept(value: string): void {
-    appendAuditText(raw, value, limit);
+    if (!declaredJson) {
+      raw.write(value);
+      appendAuditText(beginning, beginning.text ? value : value.trimStart(), 512);
+    }
     if (kind === "undecided") {
       const first = value.trimStart()[0];
       if (!first) return;
-      kind = first === "{" || first === "[" ? "json" : "text";
+      kind = contentType !== "text/markdown" && (first === "{" || first === "[") ? "json" : "text";
     }
     parse(value);
   }
@@ -122,19 +136,25 @@ export function auditTextCollector(limit: number) {
       try { accept(decoder.decode()); }
       catch { invalidUtf8 = true; }
       parse(none);
-      const get = (...path: string[]) => fields.get(JSON.stringify(path));
+      const getMetadata = (...path: string[]) => metadata.get(JSON.stringify(path));
+      const getText = (...path: string[]) => text.get(JSON.stringify(path));
       if (invalidUtf8) return { raw: null, invalidUtf8: true };
       if (duplicateField) return { raw: null };
-      if (kind === "json" && get("version")?.text === marker) {
+      if (kind === "json" && getMetadata("version")?.text === marker) {
         return {
-          raw, http: true,
-          request: { state: get("request", "capture", "state")?.text, text: get("request", "text") },
-          response: { state: get("response", "capture", "state")?.text, text: get("response", "text") },
+          raw: null, http: true,
+          request: { state: getMetadata("request", "capture", "state")?.text, text: getText("request", "text") },
+          response: { state: getMetadata("response", "capture", "state")?.text, text: getText("response", "text") },
         };
       }
-      const state = get("capture", "state");
-      if (kind === "json" && state) return { raw, captured: { state: state.text, text: get("text") } };
-      return { raw: kind === "text" || kind === "undecided" ? raw : null };
+      const state = getMetadata("capture", "state");
+      if (kind === "json" && state) return { raw: null, captured: { state: state.text, text: getText("text") } };
+      // Let plain Markdown labels and brace notes survive failed JSON detection. Declared
+      // JSON and malformed structured objects retain an unknown, null-text projection.
+      const ordinaryPrefix = /^\s*(?:\{[^"{}\r\n]+\}|\[[^"{}\[\]\r\n]+\])/u.test(beginning.text);
+      const ordinaryText = kind === "text" || kind === "undecided" ||
+        kind === "invalid_json" && contentType.startsWith("text/") && ordinaryPrefix;
+      return { raw: ordinaryText ? raw.finish() : null };
     },
   };
 }

@@ -10,9 +10,10 @@ async function freeze(f: Fixture, options: {
   criteria?: string[];
   events?: Record<string, unknown>[];
   evidence?: string;
+  reportText?: string;
 } = {}) {
   const assignment = await createEbAssignment(f, { acceptanceCriteria: options.criteria ?? ["核对合成记录"] });
-  const report = await prepareEbReport(f, { assignment, bytes: "合成报告正文" });
+  const report = await prepareEbReport(f, { assignment, bytes: options.reportText ?? "合成报告正文", chunkBytes: 8 });
   const evidence = await uploadEbArtifact(f, report.sessionId, options.evidence ?? "合成证据", report.host, { chunkBytes: options.evidence !== undefined && options.evidence.length > 8192 ? 8192 : 8 });
   const events = options.events ?? [{ text: "合成历史" }];
   let previousHash: string | null = null;
@@ -333,7 +334,7 @@ test("bounded history projections stop before tool arguments and suppress cut-of
     });
     const result = await f.dispatch(query, r.operator, r.input);
     const row = result.rows.find((item: { ref: string }) => item.ref.startsWith("history:"));
-    expect(row.text).toMatch(/^正文\npassword="\[已脱敏\]"…$/);
+    expect(row.text).toBe('正文\npassword="[已脱敏]"');
     expect(row.limitations).toContain("redacted");
     expect(JSON.stringify(result)).not.toContain("不应进入正文");
     expect(JSON.stringify(result)).not.toContain("合成占位");
@@ -347,5 +348,45 @@ test("unknown JSON does not disclose a partial or unapproved structure", async (
     const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
     expect(row.text).toBeNull();
     expect(row.limitations).toEqual(["unknown"]);
+  });
+});
+
+test("approved checklist bytes determine reserve usage after masking a long quoted value", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { criteria: ['核对 password="' + "合成占位".repeat(1600) + '" 然后核对可见尾项'] });
+    const result = await f.dispatch(query, r.operator, r.input);
+    expect(result.view).toBe("full");
+    expect(result.rows[0].limitations).toEqual(["redacted"]);
+    expect(JSON.parse(result.rows[0].text).requirement).toBe('核对 password="[已脱敏]" 然后核对可见尾项');
+    expect(JSON.stringify(result)).not.toContain("合成占位");
+  });
+});
+
+test("streamed redaction keeps approved text after sensitive headers and escaped quoted values", async () => {
+  await withEbAuthority(async f => {
+    const secret = "合成占位".repeat(6400);
+    const padding = " ".repeat((8190 - Buffer.byteLength("正文一\n")) % 8192);
+    const evidence = "正文一\n" + padding + "Authorization: Bearer " + secret +
+      '\r\npassword = "' + secret + '\\"合成不可见" 可见尾项; token=' + secret + ';结束' +
+      "\nreauthorization: 占位 可见尾项";
+    const r = await freeze(f, { evidence });
+    const result = await f.dispatch(query, r.operator, r.input);
+    expect(result.view).toBe("full");
+    const row = result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref);
+    expect(row.text).toBe('正文一\n' + padding + 'Authorization: "[已脱敏]"\r\npassword = "[已脱敏]" 可见尾项; token="[已脱敏]";结束\nreauthorization: "[已脱敏]" 可见尾项');
+    expect(row.limitations).toEqual(["unknown", "redacted"]);
+    expect(JSON.stringify(result)).not.toContain("合成不可见");
+    expect(JSON.stringify(result)).not.toContain("合成占位");
+  });
+});
+
+test("Markdown and brace-prefixed plain-text artifacts retain their approved text", async () => {
+  await withEbAuthority(async f => {
+    const reportText = "[1](notes) 可见的报告正文";
+    const evidence = "{note} 可见的证据正文";
+    const r = await freeze(f, { reportText, evidence });
+    const result = await f.dispatch(query, r.operator, r.input);
+    expect(result.rows.find((item: { ref: string }) => item.ref === r.evidence.content_ref).text).toBe(evidence);
+    expect(result.rows.find((item: { ref: string }) => item.ref === r.report.artifact.content_ref).text).toBe(reportText);
   });
 });
