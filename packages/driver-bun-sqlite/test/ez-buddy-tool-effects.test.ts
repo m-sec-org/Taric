@@ -131,11 +131,13 @@ test("发送前拒绝的预算或审计写入失败时整笔回滚并可原请�
   });
 });
 
-test("结果Artifact提交后ACK重放只查同一回执且预算只结算一次", async () => {
+test.each(["历史", "含采集说明"])("%s 结果 Artifact 在 ACK 重放时只查询原回执并结算一次预算", async variant => {
   await withEbAuthority(async f => {
     const p = await prepareToolExecution(f);
     await f.dispatch("eb.action.begin", p.host, p.begin);
-    const receipt = await toolReceipt(f, p);
+    const receipt = await toolReceipt(f, p, envelope => variant === "含采集说明" ? {
+      ...envelope, capture: { body: "redacted_full", customResponseHeaders: "not_captured" },
+    } : envelope);
     const bytes = JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt });
     const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, bytes, p.host);
     const request = { engagementId: p.engagementId, requestId: receipt.requestId, requestDigest: receipt.requestDigest, effectId: receipt.effectId, resultRef: artifact.content_ref, resultDigest: digest(receipt.result) };
@@ -291,6 +293,13 @@ test("HTTP 证据正文的别 Attempt 请求或字节声明不能借原目录结
   await withEbAuthority(async f => {
     const p = await prepareToolExecution(f); await f.dispatch("eb.action.begin", p.host, p.begin);
     const edits = [e => ({ ...e, fence: { ...e.fence, attemptId: uuidv7() } }), e => ({ ...e, requestDigest: digest({ forged: true }) }), e => ({ ...e, response: { ...e.response, byteLength: 99 } }), e => ({ ...e, request: { ...e.request, byteLength: 2 } }), e => ({ ...e, response: { ...e.response, bodyHash: "伪造" } })];
+    edits.push(
+      e => ({ ...e, capture: null }),
+      e => ({ ...e, capture: { body: "redacted_full" } }),
+      e => ({ ...e, capture: { body: "preview_only", customResponseHeaders: "not_captured" } }),
+      e => ({ ...e, capture: { body: "redacted_full", customResponseHeaders: "captured_redacted" } }),
+      e => ({ ...e, capture: { body: "redacted_full", customResponseHeaders: "not_captured", marker: "合成" } }),
+    );
     for (const edit of edits) {
       const receipt = await toolReceipt(f, p, edit);
       const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.sessionId, JSON.stringify({ version: "eb.action.result/1", engagementId: p.engagementId, fence: p.execution.fence, receipt }), p.host);
