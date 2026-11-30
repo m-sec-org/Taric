@@ -8,6 +8,7 @@ import { historicalExecution } from "./effects.js";
 import { readCurrentJob } from "./jobs.js";
 import { plannerSnapshotDigests } from "./planner-snapshot.js";
 import { buildContextPack } from "../context.js";
+import { nonTerminalLeadProtection } from "./leads.js";
 
 /** 模式 C 固定折叠策略：Authority 端唯一权威常量，宿主不可改写。 */
 export const EZ_STATE_FOLD_POLICY: EbStateFoldPolicy = {
@@ -30,11 +31,11 @@ function hostOnly(principal: EbPrincipal, engagementId: string) {
 }
 
 /**
- * 待消化线索权威域在任务 9 落地。本任务显式留空，并只保留这一个权威接入点；
- * 任务 9 直接在此返回真实 undigested 线索 ID 与受保护资产，无需第二套线索状态。
+ * 待消化线索唯一权威接入点：直接读取非终态 eb_leads（含 deferred），
+ * 返回受保护资产/分派与全部线索 ID；不存在第二套线索状态。
  */
-function undigestedLeadProtection(): { leadIds: []; protectedAssetIds: string[] } {
-  return { leadIds: [], protectedAssetIds: [] };
+async function undigestedLeadProtection(tx: EbTransaction, engagementId: string) {
+  return nonTerminalLeadProtection(tx, engagementId);
 }
 
 type NodeRow = { engagement_id: string; node_id: string; node_kind: "asset" | "assignment"; asset_id: string | null; last_active_round: number; source_digest: string; folded_summary_id: string | null; resurrected_at_round: number | null; body: string };
@@ -92,8 +93,9 @@ export async function syncStateFoldNodes(tx: EbTransaction, engagementId: string
     }
   }
   // 活跃保护集合：非终态 Assignment/Run/ReviewCase 及其直接关联资产；待消化线索（任务 9 接入点）。
-  const protectedAssets = new Set<string>(undigestedLeadProtection().protectedAssetIds);
-  const protectedAssignments = new Set<string>();
+  const leadProtection = await undigestedLeadProtection(tx, engagementId);
+  const protectedAssets = new Set<string>(leadProtection.protectedAssetIds);
+  const protectedAssignments = new Set<string>(leadProtection.protectedAssignmentIds);
   const assignmentAsset = new Map<string, string | null>();
   for (const item of items) if (item.domain === "assignment") {
     const value = item.value as JsonObject;
@@ -194,7 +196,7 @@ async function computePlan(tx: EbTransaction, engagementId: string) {
   const coldAll = nodes.filter(node => round - node.last_active_round >= policy.coldAfterPlanningRounds);
   const coldUnfolded = coldAll.filter(node => node.folded_summary_id === null);
   const activeProtectedNodeIds = nodes.filter(node => node.last_active_round === round).map(node => node.node_id).sort();
-  const base = { planningRound: round, policy, cooldownRemainingMs, lastFoldedAt: state?.last_folded_at ?? null, coldNodeCount: coldUnfolded.length, activeProtectedNodeIds, undigestedLeadIds: [] as [] };
+  const base = { planningRound: round, policy, cooldownRemainingMs, lastFoldedAt: state?.last_folded_at ?? null, coldNodeCount: coldUnfolded.length, activeProtectedNodeIds, undigestedLeadIds: (await undigestedLeadProtection(tx, engagementId)).leadIds };
   if (cooldownRemainingMs > 0) return { ...base, status: "cooldown_active" as const, mode: "incremental" as const, deferredColdNodeCount: 0, pendingGroups: [] as PlanGroup[], pendingSources: [] as JsonObject[], reusableSummaryIds: [] as string[] };
   const gate = coldUnfolded.length >= policy.minColdNodes || active.length >= policy.maxSummaryBlocks;
   const staleRatio = active.length + superseded.length > 0 ? superseded.length / (active.length + superseded.length) : 0;
@@ -339,7 +341,7 @@ export async function queryStateFold(tx: EbTransaction, principal: EbPrincipal, 
   const state = await sql.get<StateRow>("SELECT * FROM eb_state_fold_state WHERE engagement_id=?", engagementId);
   const nodes = await sql.all<NodeRow>("SELECT * FROM eb_state_fold_nodes WHERE engagement_id=?", engagementId);
   const summaries = await sql.all<SummaryRow>("SELECT * FROM eb_state_fold_summaries WHERE engagement_id=? ORDER BY summary_id", engagementId);
-  const result = { version: "eb.state.fold.query/1", engagementId, planningRound: state?.planning_round ?? 0, undigestedLeadIds: [] as [], foldedNodeIds: nodes.filter(node => node.folded_summary_id !== null).map(node => node.node_id), resurrectedNodeIds: nodes.filter(node => node.resurrected_at_round !== null).map(node => node.node_id), summaries: summaries.map(row => summaryView(row, engagementId)) };
+  const result = { version: "eb.state.fold.query/1", engagementId, planningRound: state?.planning_round ?? 0, undigestedLeadIds: (await undigestedLeadProtection(tx, engagementId)).leadIds, foldedNodeIds: nodes.filter(node => node.folded_summary_id !== null).map(node => node.node_id), resurrectedNodeIds: nodes.filter(node => node.resurrected_at_round !== null).map(node => node.node_id), summaries: summaries.map(row => summaryView(row, engagementId)) };
   validateContract("ebStateFoldQueryResult", result);
   return result as unknown as JsonObject;
 }
@@ -390,7 +392,7 @@ function boundResumeDelta(delta: JsonObject): JsonObject {
 }
 
 /** 确定性装配 Planner 紧凑输入：必留区 + 折叠摘要区 + 省略声明区，严禁静默截断。 */
-function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotItem[], nodes: NodeRow[], summaries: SummaryRow[], resumeDelta: JsonObject, engagementId: string): { prompt: string; omittedCount: number; mandatoryByteLength: number } {
+function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotItem[], nodes: NodeRow[], summaries: SummaryRow[], resumeDelta: JsonObject, engagementId: string, leadProtection: Awaited<ReturnType<typeof nonTerminalLeadProtection>>): { prompt: string; omittedCount: number; mandatoryByteLength: number } {
   const foldedAssets = new Set(nodes.filter(node => node.node_kind === "asset" && node.folded_summary_id).map(node => node.asset_id!));
   const foldedAssignments = new Set(nodes.filter(node => node.node_kind === "assignment" && node.folded_summary_id).map(node => node.node_id.slice("assignment:".length)));
   const foldedJobs = new Set<string>();
@@ -448,9 +450,14 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
       omittedCount += 1;
     }
     const compact: EbPlannerCompactModelInput = {
-      version: "eb.planner.model-input/2",
+      version: "eb.planner.model-input/3",
       snapshot: { header, items: keptItems },
-      undigestedLeads: { total: 0, topK: [], authorityHook: "eb.lead.undigested:task-9" },
+      undigestedLeads: {
+        total: leadProtection.leadIds.length,
+        leadIds: leadProtection.leadIds,
+        topK: leadProtection.rows.slice(0, 8).map(lead => ({ leadId: lead.leadId, status: lead.status, priority: lead.priority, assetId: lead.assetId, statement: lead.body.statement, recoveryEntry: lead.body.recoveryEntry, limitations: lead.body.limitations })),
+        query: { operation: "eb.lead.query" as const, engagementId, limit: 100 },
+      },
       resumeDelta: resume,
       foldSummaries: keptSummaries,
       omissions: { omittedCount, omittedRanges: ranges, expandableSummaryIds: activeSummaries.map(row => row.summary_id), declared: true },
@@ -517,7 +524,7 @@ export async function sealStateFold(tx: EbTransaction, principal: EbPrincipal, r
   if (fullBytes <= COMPACT_LIMIT) {
     status = "full_view_fallback"; prompt = null; promptDigest = digest(fullPrompt); byteLength = fullBytes; mandatoryByteLength = fullBytes; omittedCount = 0;
   } else {
-    const assembled = assembleCompact(header, items, nodes, summaries, resumeDelta, engagementId);
+    const assembled = assembleCompact(header, items, nodes, summaries, resumeDelta, engagementId, await undigestedLeadProtection(tx, engagementId));
     mandatoryByteLength = assembled.mandatoryByteLength;
     if (assembled.mandatoryByteLength > COMPACT_LIMIT) {
       if (fullBytes <= FULL_LIMIT && fullPrompt.length <= FULL_LIMIT) {

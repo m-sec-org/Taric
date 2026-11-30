@@ -457,6 +457,7 @@ export type EbHistoryRecallCursorState = {
   policyRevision: number;
   offset: number;
   readSeq: number;
+  leadId?: string;
 };
 
 type RecallCatalogRow = {
@@ -520,6 +521,30 @@ async function requireRecallNotRevoked(tx: EbTransaction, principal: EbPrincipal
   if (revoked) throw new DomainError("authorization_error", "历史回忆读取权限已被当前授权撤销");
 }
 
+const RECALL_TERMINAL_ASSIGNMENT_PHASES = ["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"];
+
+/**
+ * 线索证据回忆授权：已结案分派的执行证据必须绑定非终态线索且工件确属其 evidenceRefs；
+ * 每一页都重验当前线索状态，线索终态处置后下一页立即拒绝。撤销与策略修订模型不变。
+ */
+async function requireRecallLeadBinding(tx: EbTransaction, principal: EbPrincipal, request: EbHistoryRecallRequest, artifactWorkRunId: string | null | undefined): Promise<void> {
+  let terminal = false;
+  if (artifactWorkRunId) {
+    const run = await tx.sql.get<{ work_item_id: string }>("SELECT work_item_id FROM work_runs WHERE engagement_id=? AND run_id=?", principal.engagementId, artifactWorkRunId);
+    const job = run ? await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE work_item_id=?", run.work_item_id) : undefined;
+    const assignment = job ? await tx.sql.get<{ phase: string }>("SELECT phase FROM eb_assignments WHERE job_id=?", job.job_id) : undefined;
+    terminal = assignment !== undefined && RECALL_TERMINAL_ASSIGNMENT_PHASES.includes(assignment.phase);
+  }
+  if (request.leadId === undefined) {
+    if (terminal) throw new DomainError("authorization_error", "已结案分派的证据回忆必须绑定非终态线索");
+    return;
+  }
+  const lead = await tx.sql.get<{ status: string; body: string }>("SELECT status,body FROM eb_leads WHERE engagement_id=? AND lead_id=?", principal.engagementId, request.leadId);
+  if (!lead || ["verified", "dismissed", "superseded"].includes(lead.status)) throw new DomainError("authorization_error", "回忆绑定的线索不存在或已终态");
+  const body = JSON.parse(lead.body) as { evidenceRefs?: Array<{ ref?: string }> };
+  if (!body.evidenceRefs?.some((source) => source.ref === request.artifactRef)) throw new DomainError("authorization_error", "回忆工件不属于绑定线索的证据引用");
+}
+
 async function recallCatalogRow(tx: EbTransaction, principal: EbPrincipal, sessionId: string, artifactRef: string): Promise<RecallCatalogRow> {
   if (!artifactRef.trim() || artifactRef.length > 512) throw new DomainError("validation_error", "回忆 artifactRef 无效");
   const row = await tx.sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND session_id=? AND content_ref=?", principal.engagementId, sessionId, artifactRef);
@@ -543,6 +568,7 @@ export async function prepareHistoryRecall(tx: EbTransaction, principal: EbPrinc
   await requireRecallNotRevoked(tx, principal, request.sessionId);
   const artifact = await recallCatalogRow(tx, principal, request.sessionId, request.artifactRef);
   if (session.work_run_id !== null && artifact.work_run_id != null && artifact.work_run_id !== session.work_run_id) throw new DomainError("authorization_error", "回忆工件不属于当前执行会话");
+  await requireRecallLeadBinding(tx, principal, request, artifact.work_run_id);
   const policyRevision = await tx.engagementRevision(principal.engagementId);
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))?.seq ?? 0);
   const index = await recallIndexStatus(tx, principal, request.sessionId);
@@ -555,7 +581,7 @@ export async function prepareHistoryRecall(tx: EbTransaction, principal: EbPrinc
   let offset = request.offset ?? 0;
   if (request.cursor) {
     const cursor = decodeHistoryRecallCursor(request.cursor, cursorSecret);
-    if (cursor.principalId !== principal.id || cursor.engagementId !== principal.engagementId || cursor.sessionId !== request.sessionId || cursor.artifactRef !== request.artifactRef) throw new InvalidCursorError("history recall cursor is bound to another request");
+    if (cursor.principalId !== principal.id || cursor.engagementId !== principal.engagementId || cursor.sessionId !== request.sessionId || cursor.artifactRef !== request.artifactRef || (cursor.leadId ?? undefined) !== request.leadId) throw new InvalidCursorError("history recall cursor is bound to another request");
     if (cursor.policyRevision !== policyRevision) throw new InvalidCursorError("history recall cursor policy revision has changed");
     if (request.offset !== undefined && request.offset !== cursor.offset) throw new InvalidCursorError("history recall cursor offset mismatch");
     offset = cursor.offset;
@@ -569,6 +595,7 @@ export async function commitHistoryRecall(tx: EbTransaction, principal: EbPrinci
   await requireRecallSession(tx, principal, request.sessionId);
   await requireRecallNotRevoked(tx, principal, request.sessionId);
   const artifact = await recallCatalogRow(tx, principal, request.sessionId, request.artifactRef);
+  await requireRecallLeadBinding(tx, principal, request, artifact.work_run_id);
   if (artifact.content_hash !== prepared.contentHash || artifact.byte_length !== prepared.totalBytes || artifact.content_status !== "available" || artifact.integrity_status !== "verified") throw new DomainError("conflict", "回忆工件在分页期间发生变化");
   const policyRevision = await tx.engagementRevision(principal.engagementId);
   if (policyRevision !== prepared.policyRevision) throw new InvalidCursorError("history recall policy revision has changed");
@@ -579,7 +606,7 @@ export async function commitHistoryRecall(tx: EbTransaction, principal: EbPrinci
   if (page.content_hash !== prepared.contentHash) throw new DomainError("conflict", "回忆分页内容摘要不匹配");
   const nextOffset = offset + byteLength;
   const nextCursor = nextOffset < prepared.totalBytes
-    ? encodeHistoryRecallCursor({ v: 1, operation: "eb.history.recall", principalId: principal.id, engagementId: principal.engagementId, sessionId: request.sessionId, artifactRef: request.artifactRef, policyRevision, offset: nextOffset, readSeq: prepared.readSeq }, cursorSecret)
+    ? encodeHistoryRecallCursor({ v: 1, operation: "eb.history.recall", principalId: principal.id, engagementId: principal.engagementId, sessionId: request.sessionId, artifactRef: request.artifactRef, policyRevision, offset: nextOffset, readSeq: prepared.readSeq, ...(request.leadId !== undefined ? { leadId: request.leadId } : {}) }, cursorSecret)
     : null;
   tx.auditMetadata = { session_id: request.sessionId, artifact_ref: request.artifactRef, byte_offset: offset, byte_length: byteLength, content_hash: prepared.contentHash };
   return { sessionId: request.sessionId, artifactRef: request.artifactRef, availability: "available", disposition: "active", data: String(page.data ?? ""), offset, byteLength, totalBytes: prepared.totalBytes, contentHash: prepared.contentHash, nextCursor, limitations: index.incomplete ? ["history_index_offline"] : [], incomplete: index.incomplete, indexStatus: index.indexStatus };

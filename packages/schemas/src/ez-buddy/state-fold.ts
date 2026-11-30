@@ -39,7 +39,7 @@ export type EbStateFoldPlanResult = {
   coldNodeCount: number;
   deferredColdNodeCount: number;
   activeProtectedNodeIds: string[];
-  undigestedLeadIds: [];
+  undigestedLeadIds: string[];
   pendingGroups: EbStateFoldPlanGroup[];
   pendingSources: EbStateFoldNodeSource[];
   reusableSummaryIds: string[];
@@ -130,7 +130,7 @@ export type EbStateFoldQueryResult = {
   version: "eb.state.fold.query/1";
   engagementId: string;
   planningRound: number;
-  undigestedLeadIds: [];
+  undigestedLeadIds: string[];
   foldedNodeIds: string[];
   resurrectedNodeIds: string[];
   summaries: EbStateFoldSummaryView[];
@@ -159,9 +159,15 @@ export type EbStateFoldSealResult = {
 
 /** Planner 紧凑输入（Manager 预封板合同）：必留区 + 折叠摘要区 + 省略声明区。 */
 export type EbPlannerCompactModelInput = {
-  version: "eb.planner.model-input/2";
+  version: "eb.planner.model-input/3";
   snapshot: { header: PlannerSnapshotHeader; items: PlannerSnapshotItem[] };
-  undigestedLeads: { total: 0; topK: []; authorityHook: "eb.lead.undigested:task-9" };
+  /** 全部非终态线索 ID 必留；正文仅 Top-K，完整分页经 query 入口回查。 */
+  undigestedLeads: {
+    total: number;
+    leadIds: string[];
+    topK: Array<{ leadId: string; status: string; priority: number; assetId: string; statement: string; recoveryEntry: string; limitations: string[] }>;
+    query: { operation: "eb.lead.query"; engagementId: string; limit: number };
+  };
   resumeDelta: JsonObject;
   foldSummaries: Array<{
     summaryId: string;

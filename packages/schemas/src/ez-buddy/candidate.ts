@@ -129,5 +129,10 @@ export type EbCandidateBarrierResult = {
   archiveGapCount: number;
   unresolvedCandidateIds: string[];
   archiveGapRefs: string[];
+  /** 跨全部执行代际的非终态（undigested/assigned）线索屏障；非零即阻断封板。 */
+  leadCount: number;
+  unresolvedLeadCount: number;
+  unresolvedLeadIds: string[];
+  deferredLeadCount: number;
   digest: string;
 };

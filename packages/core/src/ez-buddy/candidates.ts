@@ -302,6 +302,22 @@ export async function expireCandidate(tx: EbTransaction, principal: EbPrincipal,
   return rememberRequest(tx, principal, "eb.candidate.expire", input as unknown as JsonObject, next as unknown as JsonObject) as unknown as EbCandidateState;
 }
 
+/** 线索终态处置在同一事务内完成配对消费追踪项；已完成的候选保持幂等。 */
+export async function completeLeadCandidate(
+  tx: EbTransaction,
+  engagementId: string,
+  candidateId: string,
+  disposition: Exclude<EbCandidateState["scopeDisposition"], { kind: "unresolved" }>,
+): Promise<void> {
+  const row = await candidateRow(tx, engagementId, candidateId);
+  if (row.consumer_state === "completed") return;
+  await updateCandidate(tx, engagementId, candidateId, row.revision, {
+    revision: row.revision + 1,
+    consumer_state: "completed",
+    scope_disposition: JSON.stringify(disposition),
+  });
+}
+
 export async function disposeCandidate(tx: EbTransaction, principal: EbPrincipal, input: EbCandidateDisposeRequest): Promise<EbCandidateState> {
   const prior = await priorRequest(tx, principal, "eb.candidate.dispose", input as unknown as JsonObject);
   if (prior) return prior as unknown as EbCandidateState;
@@ -376,6 +392,12 @@ export async function readCandidateBarrier(
     if (!unresolved) dispositionWatermark = row.intake_sequence;
     if (unresolved) unresolvedCandidateIds.push(row.candidate_id);
   }
+  // 线索屏障跨全部执行代际：早期代际与 reopen 的 undigested/assigned 线索同样阻断当前封板。
+  const leads = await tx.sql.all<{ lead_id: string; status: string; revision: number }>(
+    "SELECT lead_id,status,revision FROM eb_leads WHERE engagement_id=? ORDER BY lead_id",
+    principal.engagementId,
+  );
+  const unresolvedLeads = leads.filter((lead) => lead.status === "undigested" || lead.status === "assigned");
   const result: EbCandidateBarrierResult = {
     intakeWatermark,
     dispositionWatermark,
@@ -384,6 +406,10 @@ export async function readCandidateBarrier(
     archiveGapCount: 0,
     unresolvedCandidateIds,
     archiveGapRefs: [],
+    leadCount: leads.length,
+    unresolvedLeadCount: unresolvedLeads.length,
+    unresolvedLeadIds: unresolvedLeads.slice(0, 100).map((lead) => lead.lead_id),
+    deferredLeadCount: leads.filter((lead) => lead.status === "deferred").length,
     digest: digest({
       intakeWatermark,
       dispositionWatermark,
@@ -397,6 +423,7 @@ export async function readCandidateBarrier(
         row.queue,
         digest(JSON.parse(row.source_refs) as JsonObject),
       ]),
+      leads: leads.map((lead) => [lead.lead_id, lead.status, lead.revision]),
     }),
   };
   return result;

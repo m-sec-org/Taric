@@ -23,6 +23,7 @@ import { prepareReview, verifyReviewBytes, freezeReview, queryReview, type Revie
 import { assertAuditSourcesUnchanged, buildAuditSummary, loadAuditSummary, readAuditHistoryEvent, saveAuditSummary } from "./ez-buddy/review-audit-summary.js";
 import { readReviewAuditSources } from "./ez-buddy/review-audit-source.js";
 import { disposeObservation, queryObservations, recordObservation } from "./ez-buddy/review-observations.js";
+import { intakeLead, disposeLead, queryLeads, escalateObservation, leadRetentionProtection } from "./ez-buddy/leads.js";
 import type { DisposeObservation, ObservationPage, ObservationReceipt, QueryObservations, RecordObservation } from "@taric/schemas";
 import { applyAssignmentDecision, beginReviewerExecution, cancelReviewerExecution, commitReviewerExecutionResult, queryReviewerExecution, unknownReviewerExecution } from "./ez-buddy/reviewers.js";
 import type { EbReviewFreezeRequest, EbReviewQueryRequest, EbReviewAuditSummaryPrepareRequest } from "@taric/schemas";
@@ -1887,13 +1888,17 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             }
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
-                if (operation === "eb.review.observation.record" || operation === "eb.review.observation.dispose" || operation === "eb.review.observation.query") {
+                if (operation === "eb.review.observation.record" || operation === "eb.review.observation.dispose" || operation === "eb.review.observation.query" || operation === "eb.review.observation.escalate") {
                     if (principal.engagement_id !== actor.engagementId) return error("authorization_error", "人工观察需要明确绑定同项目操作员");
-                    return safe<ObservationPage | ObservationReceipt>(async () => {
+                    return safe<ObservationPage | ObservationReceipt | import("@taric/schemas").EbReviewObservationEscalateResult>(async () => {
                         if (operation === "eb.review.observation.query") {
                             if (!ezBuddy) return error("unapproved_build", "人工观察查询需要部署签名配置");
                             const input = request as unknown as QueryObservations;
                             const data = await store.readEzBuddyTransaction(actor, operation, tx => queryObservations(tx, actor, input, ezBuddy));
+                            return { ok: true, data };
+                        }
+                        if (operation === "eb.review.observation.escalate") {
+                            const data = await store.withEzBuddyTransaction(actor, operation, tx => escalateObservation(tx, actor, request as unknown as import("@taric/schemas").EbReviewObservationEscalateRequest));
                             return { ok: true, data };
                         }
                         const data = await store.withEzBuddyTransaction(actor, operation, tx => operation === "eb.review.observation.record"
@@ -2137,6 +2142,13 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.state.fold.resurrect") return resurrectStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldResurrectRequest);
                         if (operation === "eb.state.fold.query") return queryStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldQueryRequest);
                         if (operation === "eb.state.fold.seal") return sealStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldSealRequest);
+                        if (operation === "eb.lead.intake") return intakeLead(tx, actor, request as unknown as import("@taric/schemas").EbLeadIntakeRequest) as unknown as JsonObject;
+                        if (operation === "eb.lead.dispose") return disposeLead(tx, actor, request as unknown as import("@taric/schemas").EbLeadDisposeRequest) as unknown as JsonObject;
+                        if (operation === "eb.lead.query") {
+                            if (!ezBuddy) throw new ContractValidationError("unapproved_build", "线索查询需要部署签名配置");
+                            return queryLeads(tx, actor, request as unknown as import("@taric/schemas").EbLeadQueryRequest, ezBuddy) as unknown as JsonObject;
+                        }
+                        if (operation === "eb.lead.retention") return leadRetentionProtection(tx, actor, request as unknown as import("@taric/schemas").EbLeadRetentionRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.intake") return intakeCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateIntakeRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.manifest") return readCandidateManifest(tx, actor, request as unknown as import("@taric/schemas").EbCandidateManifestRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.barrier") return readCandidateBarrier(tx, actor, request as unknown as import("@taric/schemas").EbCandidateBarrierRequest) as unknown as JsonObject;

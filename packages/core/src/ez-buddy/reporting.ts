@@ -389,7 +389,7 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   );
   if (pointer?.scope_revision !== input.scopeRevision || pointer.plan_revision !== input.taskManifestRevision) throw new DomainError("stale_version", "封板范围或任务清单不是当前产品指针");
   const barrier = await readCandidateBarrier(tx, principal, { engagementId: input.engagementId, executionGeneration: input.executionGeneration, expectedIntakeWatermark: input.candidateIntakeWatermark });
-  if (barrier.intakeWatermark !== input.candidateIntakeWatermark || barrier.dispositionWatermark !== input.dispositionWatermark || barrier.unresolvedCount > 0 || barrier.archiveGapCount > 0) throw new DomainError("candidate_incomplete", "候选 intake、处置水位或归档屏障不完整");
+  if (barrier.intakeWatermark !== input.candidateIntakeWatermark || barrier.dispositionWatermark !== input.dispositionWatermark || barrier.unresolvedCount > 0 || barrier.archiveGapCount > 0 || barrier.unresolvedLeadCount > 0) throw new DomainError("candidate_incomplete", "候选 intake、处置水位、归档或未消化线索屏障不完整");
   const now = await tx.sql.now();
   if ((await residualManifestDigest(tx, input.engagementId, now)) !== input.residualManifestDigest) throw new DomainError("residual_incomplete", "残余清单摘要与当前权威事实不符");
   for (const subject of await residualState(tx, input.engagementId, now)) if (subject.disposition === null) throw new DomainError("residual_incomplete", `残余事实未获操作员处置：${subject.subjectId}`);
@@ -901,7 +901,7 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   const blockers: string[] = [];
   if (!validIntent) blockers.push("finalization_intent_required");
   if (!pointer?.scope_revision || !pointer.plan_revision) blockers.push("source_snapshot_changed");
-  if (barrier.unresolvedCount || barrier.archiveGapCount) blockers.push("candidate_incomplete");
+  if (barrier.unresolvedCount || barrier.archiveGapCount || barrier.unresolvedLeadCount) blockers.push("candidate_incomplete");
   for (const subject of residuals) if (subject.disposition === null) blockers.push(`residual_incomplete:${subject.subjectId}`);
   try { await validatePhysicalAndSpool(tx, input.engagementId, state, now); } catch (error) { if (error instanceof DomainError) blockers.push(`${error.code}:${error.message}`); else throw error; }
   const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','running') OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);

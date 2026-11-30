@@ -4,6 +4,7 @@ import { withEbAuthority, uploadEbArtifact } from "../../core/test/helpers/ez-bu
 import { preparePlannerWorkbench, createPlannerAssignment, collectPlannerPages } from "./helpers/planner.js";
 import { prepareQueuedDecision, prepareDecision, PLANNER_SYSTEM } from "./helpers/planner-decision.js";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -155,7 +156,7 @@ test("整体整理复用：未变化分组按source_digest复用，仅变化分�
   });
 });
 
-test("紧凑封板≤48KiB且Taric规划提交接受eb.planner.model-input/2", async () => {
+test("紧凑封板≤48KiB且Taric规划提交接受eb.planner.model-input/3", async () => {
   await withEbAuthority(async (f: any) => {
     const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 60, promptDigest: digest(PLANNER_SYSTEM) });
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
@@ -172,13 +173,22 @@ test("紧凑封板≤48KiB且Taric规划提交接受eb.planner.model-input/2", a
     const frozen = await collectPlannerPages(f, p, first);
     const fullPrompt = JSON.stringify({ version: "eb.planner.model-input/1", snapshot: { header: first.header, items: frozen.items } });
     expect(fullPrompt.length).toBeGreaterThan(65536);
+    // 注入一条非终态线索：紧凑视图必须携带其 ID（不可折叠/消失）。
+    const leadId = uuidv7();
+    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "折叠线索证据", root: join(f.contentRoot, "折叠线索证据"), mode: "host-session" });
+    const leadArtifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, "折叠线索证据", "折叠线索证据原文", p.host, { history_content_class: "execution_history", category: "tool-output" });
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    await f.dispatch("eb.lead.intake", p.host, { engagementId: p.engagementId, requestId: uuidv7(), executionGeneration: control.executionGeneration, leadId, kind: "anomaly", priority: 9, assetId: p.assets.assets[0].assetId, statement: "折叠保护线索", evidenceRefs: [{ ref: leadArtifact.content_ref, hash: `sha256:${createHash("sha256").update("折叠线索证据原文").digest("hex")}`, watermark: leadArtifact.version, visibility: "shared", assignmentId: null }], limitations: ["尚未复验"], recoveryEntry: "回读证据复验", originAssignmentId: null, originRunId: null, originObservationId: null, originCandidateId: null });
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
     expect(sealed.status).toBe("sealed");
     expect(bytes(sealed.prompt)).toBeLessThanOrEqual(48 * 1024);
     const compact = JSON.parse(sealed.prompt);
-    expect(compact.version).toBe("eb.planner.model-input/2");
+    expect(compact.version).toBe("eb.planner.model-input/3");
     expect(compact.omissions.declared).toBe(true);
-    expect(compact.undigestedLeads).toEqual({ total: 0, topK: [], authorityHook: "eb.lead.undigested:task-9" });
+    expect(compact.undigestedLeads.total).toBe(1);
+    expect(compact.undigestedLeads.leadIds).toEqual([leadId]);
+    expect(compact.undigestedLeads.topK[0]).toMatchObject({ leadId, status: "undigested", priority: 9 });
+    expect(compact.undigestedLeads.query).toEqual({ operation: "eb.lead.query", engagementId: p.engagementId, limit: 100 });
     // 幂等：同一快照再次封板返回相同结果。
     const again = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
     expect(again.promptDigest).toBe(sealed.promptDigest);

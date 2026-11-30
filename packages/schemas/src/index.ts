@@ -10,6 +10,7 @@ export * from "./ez-buddy/tool-effects.js";
 export * from "./ez-buddy/planner.js";
 export * from "./ez-buddy/state-fold.js";
 export * from "./ez-buddy/candidate.js";
+export * from "./ez-buddy/lead.js";
 export * from "./ez-buddy/board.js";
 export * from "./ez-buddy/reporting.js";
 export * from "./ez-buddy/review-observation.js";
@@ -32,6 +33,7 @@ export const contractNames = [
   "ebApplicationCommand", "ebSystemJobInput", "ebAssignmentStateProjection",
   "ebRuntimeIdentity", "ebPhysicalObservation", "ebPhysicalProof", "ebEffectRequest", "ebEffectClaimRequest", "ebEffectClaimResult", "ebEffectAckRequest", "ebEffectResult", "ebExecutionReconcileRequest", "ebExecutionReconcileResult", "ebRecoveryEntry", "ebSpoolProof", "ebRecoveryIngestRequest", "ebRecoveryIngestResult", "ebRecoveryCommitRequest", "ebRecoveryCommitResult",
   "ebReviewAuditSummaryQueryRequest", "ebReviewAuditSummaryPrepareRequest", "ebFrozenAuditSource", "ebAuditSourceItem", "ebAuditSummary", "ebAuditSourcePageRequest",
+  "ebLeadIntakeRequest", "ebLeadIntakeResult", "ebLeadItem", "ebLeadQueryRequest", "ebLeadQueryResult", "ebLeadDisposeRequest", "ebLeadDisposeResult", "ebReviewObservationEscalateRequest", "ebReviewObservationEscalateResult", "ebLeadRetentionRequest", "ebLeadProtectedEvidenceRef", "ebLeadRetentionResult",
   "ebObservationSource", "ebRecordObservation", "ebDisposeObservation", "ebEvidencePosition", "ebQueryObservations", "ebObservationReceipt", "ebObservationItem", "ebObservationPage",
   "ebAuditSourceReadRequest", "ebAuditSourcePageItem", "ebAuditSourcePage", "ebAuditSourceRead",
   "ebChecklistResult", "ebEvidenceDeclaration", "ebReportHistoryWatermark", "ebReportContent", "ebReportAcceptRequest", "ebReportAcceptResult", "ebReportQueryRequest", "ebReviewFreezeRequest", "ebReviewFreezeResult", "ebReviewQueryRequest", "ebReviewQueryResult", "ebReviewSnapshot", "ebReviewerShardResult", "ebReviewerExecutionBeginRequest", "ebReviewerExecutionResultRequest", "ebReviewerExecutionUnknownRequest", "ebReviewerExecutionCancelRequest", "ebReviewerExecutionQueryRequest", "ebAssignmentDecision", "ebPhysicalStopProof", "ebAssignmentDecisionApplyRequest", "ebAssignmentQueryRequest", "ebAssignmentQueryResult",

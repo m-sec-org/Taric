@@ -19000,6 +19000,28 @@
             "$ref": "#/$defs/nonEmptyString"
           }
         },
+        "leadCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unresolvedLeadCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unresolvedLeadIds": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "deferredLeadCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "digest": {
           "$ref": "#/$defs/sha256"
         }
@@ -19012,6 +19034,753 @@
         "archiveGapCount",
         "unresolvedCandidateIds",
         "archiveGapRefs",
+        "leadCount",
+        "unresolvedLeadCount",
+        "unresolvedLeadIds",
+        "deferredLeadCount",
+        "digest"
+      ]
+    },
+    "ebLeadIntakeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "kind": {
+          "enum": [
+            "scanner_signal",
+            "anomaly",
+            "manual"
+          ]
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "assetId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "statement": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/ebCandidateSourceRef"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "recoveryEntry": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "originAssignmentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originObservationId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originCandidateId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "executionGeneration",
+        "leadId",
+        "kind",
+        "priority",
+        "assetId",
+        "statement",
+        "evidenceRefs",
+        "limitations",
+        "recoveryEntry",
+        "originAssignmentId",
+        "originRunId",
+        "originObservationId",
+        "originCandidateId"
+      ]
+    },
+    "ebLeadIntakeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "const": "undigested"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "duplicate": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "leadId",
+        "revision",
+        "status",
+        "candidateId",
+        "duplicate"
+      ]
+    },
+    "ebLeadItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "kind": {
+          "enum": [
+            "scanner_signal",
+            "anomaly",
+            "manual",
+            "operator_escalated"
+          ]
+        },
+        "status": {
+          "enum": [
+            "undigested",
+            "assigned",
+            "deferred",
+            "verified",
+            "dismissed",
+            "superseded"
+          ]
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "trustLevel": {
+          "const": "L0"
+        },
+        "assetId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "originAssignmentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originObservationId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originCandidateId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statement": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/ebCandidateSourceRef"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "recoveryEntry": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "derivedAssignmentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "derivedFindingId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewCaseId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "required": [
+        "leadId",
+        "revision",
+        "kind",
+        "status",
+        "priority",
+        "trustLevel",
+        "assetId",
+        "executionGeneration",
+        "originAssignmentId",
+        "originRunId",
+        "originObservationId",
+        "originCandidateId",
+        "statement",
+        "evidenceRefs",
+        "limitations",
+        "recoveryEntry",
+        "candidateId",
+        "derivedAssignmentId",
+        "derivedFindingId",
+        "reviewCaseId",
+        "reason",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ebLeadQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "status": {
+          "enum": [
+            "undigested",
+            "assigned",
+            "deferred",
+            "verified",
+            "dismissed",
+            "superseded"
+          ]
+        },
+        "assetId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "originAssignmentId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebLeadQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "readSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/ebLeadItem"
+          }
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "engagementId",
+        "readSeq",
+        "count",
+        "items",
+        "nextCursor"
+      ]
+    },
+    "ebLeadDisposeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "action": {
+          "enum": [
+            "assign",
+            "defer",
+            "verify",
+            "dismiss",
+            "supersede",
+            "reopen"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "derivedAssignmentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "derivedFindingId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewCaseId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supersededByLeadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "leadId",
+        "expectedRevision",
+        "action",
+        "reason",
+        "derivedAssignmentId",
+        "derivedFindingId",
+        "reviewCaseId",
+        "supersededByLeadId"
+      ]
+    },
+    "ebLeadDisposeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "undigested",
+            "assigned",
+            "deferred",
+            "verified",
+            "dismissed",
+            "superseded"
+          ]
+        },
+        "candidateId": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "leadId",
+        "revision",
+        "status",
+        "candidateId"
+      ]
+    },
+    "ebReviewObservationEscalateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "observationId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "assetId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "recoveryEntry": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "reviewCaseId",
+        "observationId",
+        "expectedRevision",
+        "leadId",
+        "assetId",
+        "priority",
+        "limitations",
+        "recoveryEntry"
+      ]
+    },
+    "ebReviewObservationEscalateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "const": "undigested"
+        },
+        "observationId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "observationRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "duplicate": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "leadId",
+        "revision",
+        "status",
+        "observationId",
+        "observationRevision",
+        "reviewCaseId",
+        "candidateId",
+        "duplicate"
+      ]
+    },
+    "ebLeadRetentionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebLeadProtectedEvidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "watermark": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "visibility": {
+          "enum": [
+            "shared",
+            "assignment_private"
+          ]
+        },
+        "assignmentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "leadIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 65536,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        }
+      },
+      "required": [
+        "ref",
+        "hash",
+        "watermark",
+        "visibility",
+        "assignmentId",
+        "leadIds"
+      ]
+    },
+    "ebLeadRetentionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "readSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "leadCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "protectedEvidenceRefs": {
+          "type": "array",
+          "maxItems": 65536,
+          "items": {
+            "$ref": "#/$defs/ebLeadProtectedEvidenceRef"
+          }
+        },
+        "digest": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "engagementId",
+        "readSeq",
+        "leadCount",
+        "protectedEvidenceRefs",
         "digest"
       ]
     },
@@ -23055,6 +23824,9 @@
         },
         "cursor": {
           "$ref": "#/$defs/nonEmptyString"
+        },
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
         }
       },
       "required": [
@@ -23287,7 +24059,6 @@
         "recordedAt"
       ]
     },
-
     "ebStateFoldPolicy": {
       "type": "object",
       "additionalProperties": false,
@@ -23465,7 +24236,10 @@
         },
         "undigestedLeadIds": {
           "type": "array",
-          "maxItems": 0
+          "maxItems": 65536,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
         },
         "pendingGroups": {
           "type": "array",
@@ -24047,7 +24821,10 @@
         },
         "undigestedLeadIds": {
           "type": "array",
-          "maxItems": 0
+          "maxItems": 65536,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
         },
         "foldedNodeIds": {
           "type": "array",
@@ -24179,7 +24956,7 @@
       "additionalProperties": false,
       "properties": {
         "version": {
-          "const": "eb.planner.model-input/2"
+          "const": "eb.planner.model-input/3"
         },
         "snapshot": {
           "type": "object",
@@ -24207,20 +24984,96 @@
           "additionalProperties": false,
           "properties": {
             "total": {
-              "const": 0
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "leadIds": {
+              "type": "array",
+              "maxItems": 65536,
+              "items": {
+                "$ref": "#/$defs/uuidV7"
+              }
             },
             "topK": {
               "type": "array",
-              "maxItems": 0
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "leadId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "status": {
+                    "enum": [
+                      "undigested",
+                      "assigned",
+                      "deferred"
+                    ]
+                  },
+                  "priority": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "assetId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "statement": {
+                    "$ref": "#/$defs/nonEmptyString"
+                  },
+                  "recoveryEntry": {
+                    "$ref": "#/$defs/nonEmptyString"
+                  },
+                  "limitations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "items": {
+                      "$ref": "#/$defs/nonEmptyString"
+                    }
+                  }
+                },
+                "required": [
+                  "leadId",
+                  "status",
+                  "priority",
+                  "assetId",
+                  "statement",
+                  "recoveryEntry",
+                  "limitations"
+                ]
+              }
             },
-            "authorityHook": {
-              "const": "eb.lead.undigested:task-9"
+            "query": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "operation": {
+                  "const": "eb.lead.query"
+                },
+                "engagementId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "operation",
+                "engagementId",
+                "limit"
+              ]
             }
           },
           "required": [
             "total",
+            "leadIds",
             "topK",
-            "authorityHook"
+            "query"
           ]
         },
         "resumeDelta": {
@@ -24379,6 +25232,5 @@
         "omissions"
       ]
     }
-
   }
 }

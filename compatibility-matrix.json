@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:6c6a3fea710a91a053a2118b32ba96d99e77678fcbde8bdc36ff99cf0bb7e60a",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/27",
+      "implementation_digest": "sha256:f0e31c5df9e7b1f3da25e4290acf0c98b317af3de9c859c49a51c7f8f142b365",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/28",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -88,6 +88,11 @@
         "eb.review.observation.record",
         "eb.review.observation.dispose",
         "eb.review.observation.query",
+        "eb.lead.intake",
+        "eb.lead.query",
+        "eb.lead.dispose",
+        "eb.lead.retention",
+        "eb.review.observation.escalate",
         "eb.review.freeze",
         "eb.review.query",
         "eb.review.execution.begin",
@@ -139,9 +144,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/31",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/31",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/27",
+      "version": "ez-buddy-workbench/32",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/32",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/28",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -381,6 +386,7 @@
         "eb.review.observation.record",
         "eb.review.observation.dispose",
         "eb.review.observation.query",
+        "eb.review.observation.escalate",
         "eb.review.freeze",
         "eb.review.query",
         "eb.review.execution.begin",
@@ -421,7 +427,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/31",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/32",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -2249,6 +2255,119 @@
       ],
       "idempotent": false,
       "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.lead.intake",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebLeadIntakeRequest",
+      "response_schema": "ebLeadIntakeResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "candidate_watermark_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.lead.query",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebLeadQueryRequest",
+      "response_schema": "ebLeadQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "read"
+    },
+    {
+      "operation": "eb.lead.dispose",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebLeadDisposeRequest",
+      "response_schema": "ebLeadDisposeResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "candidate_incomplete",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.lead.retention",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebLeadRetentionRequest",
+      "response_schema": "ebLeadRetentionResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "read"
+    },
+    {
+      "operation": "eb.review.observation.escalate",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebReviewObservationEscalateRequest",
+      "response_schema": "ebReviewObservationEscalateResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "archive_pending",
+        "source_incomplete",
+        "source_snapshot_changed",
+        "source_acl_denied",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
       "engagement_scoped": true,
       "capability": "operator"
     },
