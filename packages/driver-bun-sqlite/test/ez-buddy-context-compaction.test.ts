@@ -66,6 +66,20 @@ test("prepare refuses a cut between assistant toolCall and toolResult", async ()
   });
 });
 
+test("prepare refuses a cut between a multi-call assistant and its later toolResult", async () => {
+  await withEbAuthority(async f => {
+    const { report } = await session(f);
+    const first = await append(f, report.sessionId, 1, null, { type: "message_end", message: { role: "user", content: [{ type: "text", text: "开始" }], timestamp: 1 } }, f.host);
+    const second = await append(f, report.sessionId, 2, first.hash, { type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", id: "c1" }, { type: "toolCall", id: "c2" }], timestamp: 2 } }, f.host);
+    const third = await append(f, report.sessionId, 3, second.hash, { type: "message_end", message: { role: "toolResult", toolCallId: "c1", content: [], timestamp: 3 } }, f.host);
+    const fourth = await append(f, report.sessionId, 4, third.hash, { type: "message_end", message: { role: "toolResult", toolCallId: "c2", content: [], timestamp: 4 } }, f.host);
+    await expect(f.dispatch("eb.context.prepare", f.host, {
+      engagementId: f.engagementId, requestId: uuidv7(), sessionId: report.sessionId, operationId: uuidv7(), fence: report.execution.fence,
+      baseRevision: 0, retainFromEventId: fourth.ref, throughSequence: 4, hostSections,
+    })).rejects.toMatchObject({ code: "invalid_compaction_boundary" });
+  });
+});
+
 test("prepare is idempotent and records host-bound original event lineage", async () => {
   await withEbAuthority(async f => {
     const { report } = await session(f);
