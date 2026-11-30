@@ -118,15 +118,30 @@ export async function verifyToolResult(prepared: ToolResultPreparation, readByte
   if (!usage || typeof usage !== "object" || Array.isArray(usage) || Object.keys(usage).sort().join(",") !== "byteSource,requestBytes,responseBytes" || usage.byteSource !== "transport" || !Number.isSafeInteger(usage.requestBytes) || usage.requestBytes < 0 || !Number.isSafeInteger(usage.responseBytes) || usage.responseBytes < 0 || !Number.isSafeInteger(usage.requestBytes + usage.responseBytes) || usage.requestBytes + usage.responseBytes > permit.reservation.bytes) throw new DomainError("authorization_error", "工具结果实际传输用量无效或超出原预留");
   return { ...prepared, receipt };
 }
+/** >8KiB 预览截断扩展（T7 受控回读指引）：字段固定、guidance 逐字一致、totalBytes 指向完整证据工件。 */
+const PREVIEW_TRUNCATION_GUIDANCE = "如需核对截断部分，请先 `search_session_history` 再分页调用 `read_evidence_artifact`";
+function validTruncationExtension(body: JsonObject): boolean {
+  const capture = body.capture;
+  return body.truncated === true && Number.isSafeInteger(body.totalBytes) && Number(body.totalBytes) > Number(body.byteLength) && body.guidance === PREVIEW_TRUNCATION_GUIDANCE
+    && Boolean(capture && typeof capture === "object" && !Array.isArray(capture))
+    && Object.keys(capture as JsonObject).sort().join(",") === "body,customResponseHeaders"
+    && (capture as JsonObject).body === "redacted_full"
+    && ["not_captured", "captured_redacted"].includes(String((capture as JsonObject).customResponseHeaders));
+}
+
 export async function prepareToolEvidence(tx: EbTransaction, actor: EbPrincipal, prepared: ToolResultPreparation): Promise<ToolResultPreparation> {
   const receipt = prepared.receipt!, permit = prepared.action.binding.permit, result = receipt.result, body = result.body as JsonObject;
-  if (Object.keys(result).sort().join(",") !== "body,finalUrl,location,status" || !Number.isSafeInteger(result.status) || Number(result.status) < 100 || Number(result.status) > 599 || result.finalUrl !== permit.scopeInput.target || !body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).sort().join(",") !== "artifactRef,byteLength,charset,kind,mediaType,text" || body.kind !== "text" || typeof body.text !== "string" || Buffer.byteLength(body.text) > 8192 || typeof body.mediaType !== "string" || !body.mediaType || typeof body.charset !== "string" || !body.charset || body.byteLength !== receipt.usage.responseBytes || typeof body.artifactRef !== "string") throw new DomainError("authorization_error", "HTTP 结果结构或实际响应实体长度不符合严格合同");
+  const bodyKeys = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body).sort().join(",") : "";
+  const truncatedPreview = bodyKeys === "artifactRef,byteLength,capture,charset,guidance,kind,mediaType,text,totalBytes,truncated";
+  if (Object.keys(result).sort().join(",") !== "body,finalUrl,location,status" || !Number.isSafeInteger(result.status) || Number(result.status) < 100 || Number(result.status) > 599 || result.finalUrl !== permit.scopeInput.target || !body || typeof body !== "object" || Array.isArray(body) || !(bodyKeys === "artifactRef,byteLength,charset,kind,mediaType,text" || truncatedPreview) || body.kind !== "text" || typeof body.text !== "string" || Buffer.byteLength(body.text) > 8192 || typeof body.mediaType !== "string" || !body.mediaType || typeof body.charset !== "string" || !body.charset || body.byteLength !== receipt.usage.responseBytes || typeof body.artifactRef !== "string") throw new DomainError("authorization_error", "HTTP 结果结构或实际响应实体长度不符合严格合同");
+  if (truncatedPreview && !validTruncationExtension(body)) throw new DomainError("authorization_error", "HTTP 截断预览扩展不符合严格合同");
   if (result.location !== null) {
     let location: URL; try { location = new URL(String(result.location)); } catch { throw new DomainError("authorization_error", "HTTP 重定向观察地址无效"); }
     if (typeof result.location !== "string" || Buffer.byteLength(result.location) > 2048 || Number(result.status) < 300 || Number(result.status) > 399 || !["http:", "https:"].includes(location.protocol) || location.username || location.password || result.location.includes("?") || result.location.includes("#")) throw new DomainError("authorization_error", "HTTP 重定向观察不得携带身份、查询或片段");
   }
   const source = await catalogSource(tx, actor, body.artifactRef);
   if (!source || source.row.work_run_id !== permit.fence.runId || source.row.attempt_id !== permit.fence.attemptId || source.row.generation !== permit.fence.generation) throw new DomainError("authorization_error", "HTTP 完整证据必须属于原执行且字节长度必须相符");
+  if (truncatedPreview && Number(source.row.byte_length) !== Number(body.totalBytes)) throw new DomainError("authorization_error", "HTTP 截断预览 totalBytes 必须等于完整证据工件字节长度");
   const session = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", actor.engagementId, source.sessionId);
   const historical = await historicalExecution(tx.sql, actor.engagementId, permit.fence);
   if (!session || session.mode !== "run-bound" || session.work_run_id !== permit.fence.runId || session.attempt_id !== permit.fence.attemptId || session.generation !== permit.fence.generation || session.owner_host !== permit.fence.owner || historical.attemptBody.task_session_ref !== source.sessionId) throw new DomainError("authorization_error", "HTTP 完整证据没有原始执行会话归属");
@@ -153,10 +168,16 @@ export async function verifyToolEvidence(prepared: ToolResultPreparation, readBy
   const { capture, ...evidenceFields } = envelope;
   if (Object.keys(evidenceFields).sort().join(",") !== "engagementId,fence,jobId,network,request,requestDigest,requestId,response,usage,version" || envelope.version !== "eb.http.evidence/1" || envelope.engagementId !== permit.scopeInput.engagementId || envelope.jobId !== prepared.action.binding.jobId || digest(envelope.fence as JsonObject) !== digest(permit.fence) || envelope.requestId !== permit.requestId || envelope.requestDigest !== permit.requestDigest || digest(envelope.usage as JsonObject) !== digest(receipt.usage)) throw new DomainError("authorization_error", "HTTP 证据正文没有绑定原始 Job、请求、用量和完整执行栅栏");
   if (capture !== undefined && (!object(capture) || Object.keys(capture).sort().join(",") !== "body,customResponseHeaders" ||
-    capture.body !== "redacted_full" || capture.customResponseHeaders !== "not_captured")) {
+    capture.body !== "redacted_full" || !["not_captured", "captured_redacted"].includes(String(capture.customResponseHeaders)))) {
     throw new DomainError("authorization_error", "HTTP 证据采集说明不符合严格合同");
   }
-  if (!object(request) || Object.keys(request).sort().join(",") !== "bodyHash,byteLength,method,url" || request.method !== permit.scopeInput.method || request.url !== permit.scopeInput.target || request.byteLength !== receipt.usage.requestBytes || typeof request.bodyHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(request.bodyHash) || !object(response) || Object.keys(response).sort().join(",") !== "bodyHash,byteLength,charset,location,mediaType,status,text" || response.status !== receipt.result.status || response.location !== receipt.result.location || response.byteLength !== receipt.usage.responseBytes || response.byteLength !== body.byteLength || response.mediaType !== body.mediaType || response.charset !== body.charset || typeof response.text !== "string" || !response.text.startsWith(String(body.text)) || typeof response.bodyHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(response.bodyHash)) throw new DomainError("authorization_error", "HTTP 实体计数、原始摘要或脱敏预览与持久证据不符");
+  if (body.truncated === true && (!object(capture) || digest(body.capture as JsonObject) !== digest(capture))) throw new DomainError("authorization_error", "HTTP 截断预览采集说明必须与完整证据一致");
+  const capturedHeaders = object(capture) && capture.customResponseHeaders === "captured_redacted";
+  if (capturedHeaders) {
+    const headers = response?.customResponseHeaders;
+    if (!object(headers) || !Object.keys(headers).length || Object.values(headers).some(value => typeof value !== "string" || !value || (value as string).length > 2048)) throw new DomainError("authorization_error", "HTTP 白名单自定义响应头缺失或无效");
+  }
+  if (!object(request) || Object.keys(request).sort().join(",") !== "bodyHash,byteLength,method,url" || request.method !== permit.scopeInput.method || request.url !== permit.scopeInput.target || request.byteLength !== receipt.usage.requestBytes || typeof request.bodyHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(request.bodyHash) || !object(response) || !(Object.keys(response).sort().join(",") === "bodyHash,byteLength,charset,location,mediaType,status,text" || (capturedHeaders && Object.keys(response).sort().join(",") === "bodyHash,byteLength,charset,customResponseHeaders,location,mediaType,status,text")) || response.status !== receipt.result.status || response.location !== receipt.result.location || response.byteLength !== receipt.usage.responseBytes || response.byteLength !== body.byteLength || response.mediaType !== body.mediaType || response.charset !== body.charset || typeof response.text !== "string" || !response.text.startsWith(String(body.text)) || typeof response.bodyHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(response.bodyHash)) throw new DomainError("authorization_error", "HTTP 实体计数、原始摘要或脱敏预览与持久证据不符");
   if (!object(network) || Object.keys(network).sort().join(",") !== "address,connectedAt,family,port,resolvedAt" || typeof network.address !== "string" || isIP(network.address) !== network.family || network.port !== permit.scopeInput.port || typeof network.resolvedAt !== "string" || !network.resolvedAt.endsWith("Z") || !Number.isFinite(Date.parse(network.resolvedAt)) || typeof network.connectedAt !== "string" || !network.connectedAt.endsWith("Z") || !Number.isFinite(Date.parse(network.connectedAt))) throw new DomainError("authorization_error", "HTTP 真实对端或连接时间出处无效");
   return prepared;
 }
