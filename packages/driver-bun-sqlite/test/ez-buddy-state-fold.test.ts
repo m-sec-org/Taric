@@ -407,3 +407,27 @@ test("resume_delta整体裁剪显式声明：必留区逼近上限时trim路径�
     expect(compact.omissions.omittedRanges.some((r: any) => r.domain === "resume_delta")).toBe(true);
   });
 });
+
+
+
+test("封板最终字节复核：必留区≤48KiB 但 final prompt 超限时不得 sealed", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 20 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    const target = p.assets.assets[0].assetId;
+    await seedClosed(f, p, 1);
+    await seedBoard(f, p, [target], 41);
+    await rounds(f, p, 5);
+    await injectRecordChanges(f, p.engagementId, 40);
+    const { queued, execution } = await claimPlanner(f, p);
+    const plan = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    const groups = [];
+    for (const group of plan.pendingGroups) groups.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
+    await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
+    const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
+    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(48 * 1024);
+    expect(sealed.byteLength).toBeGreaterThan(48 * 1024);
+    expect(sealed.status).not.toBe("sealed");
+    expect(sealed.prompt).toBeNull();
+  });
+});

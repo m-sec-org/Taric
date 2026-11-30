@@ -533,7 +533,18 @@ export async function sealStateFold(tx: EbTransaction, principal: EbPrincipal, r
         status = "mandatory_input_too_large"; prompt = null; promptDigest = digest(fullPrompt); byteLength = fullBytes; omittedCount = assembled.omittedCount;
       }
     } else {
-      status = "sealed"; prompt = assembled.prompt; promptDigest = digest(assembled.prompt); byteLength = bytes(assembled.prompt); omittedCount = assembled.omittedCount;
+      const finalBytes = bytes(assembled.prompt);
+      // 必留区≤48KiB 仍不足以封板：降级 resume/省略声明等最终开销可能把 prompt 推过上限。
+      // 封板前复核最终字节，超限则回退 full_view / mandatory_input_too_large，绝不 sealed 超尺寸。
+      if (finalBytes > COMPACT_LIMIT) {
+        if (fullBytes <= FULL_LIMIT && fullPrompt.length <= FULL_LIMIT) {
+          status = "full_view_fallback"; prompt = null; promptDigest = digest(fullPrompt); byteLength = fullBytes; omittedCount = 0;
+        } else {
+          status = "mandatory_input_too_large"; prompt = null; promptDigest = digest(fullPrompt); byteLength = fullBytes; omittedCount = assembled.omittedCount;
+        }
+      } else {
+        status = "sealed"; prompt = assembled.prompt; promptDigest = digest(assembled.prompt); byteLength = finalBytes; omittedCount = assembled.omittedCount;
+      }
     }
   }
   await sql.run("INSERT INTO eb_state_fold_seals(engagement_id,snapshot_id,principal_id,snapshot_digest,status,prompt,prompt_digest,byte_length,mandatory_byte_length,omitted_count,policy_version,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", engagementId, request.snapshotId, principal.id, snapshotDigest, status, prompt, promptDigest, byteLength, mandatoryByteLength, omittedCount, EZ_STATE_FOLD_POLICY.version, now);

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { digest, uuidv7 } from "@taric/core";
+import { createHash } from "node:crypto";
 import { currentEbManager, physicalProof, signEbPhysical, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
 import { PLANNER_SYSTEM } from "./helpers/planner-decision.js";
@@ -122,5 +123,46 @@ test("没有物理清理证明或 run 未终态时 eb.run.reclaim 拒绝", async
     const { p, fence } = await setupSolver(f);
     const manager = await currentEbManager({ ...f, engagementId: p.engagementId });
     await expect(f.dispatch("eb.run.reclaim", p.host, { ...manager, engagementId: p.engagementId, requestId: uuidv7(), runId: fence.runId })).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+
+test("eb.run.reclaim resume_delta 超过 500 变更主体时显式 truncated 与总数", async () => {
+  await withEbAuthority(async f => {
+    const { p, fence } = await setupSolver(f);
+    await f.dispatch("eb.checkpoint.commit", p.host, { engagementId: p.engagementId, runId: fence.runId, generation: fence.generation, checkpoint: checkpointContent() });
+    await 取消Solver执行(f, p.engagementId, p.host, fence);
+    const now = new Date().toISOString();
+    let prev = (await f.driver.get("SELECT hash FROM events ORDER BY commit_seq DESC LIMIT 1"))?.hash ?? null;
+    for (let i = 0; i < 501; i++) {
+      const eventId = uuidv7(), subjectId = `subject-${i}`, payload = {};
+      const canonical = JSON.stringify({ event_id: eventId, eventType: "test.reclaim.delta", subjectId, payload, prev_hash: prev, created_at: now });
+      const hash = `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
+      await f.driver.run("INSERT INTO events(event_id,event_type,subject_id,payload,prev_hash,hash,created_at) VALUES(?,?,?,?,?,?,?)", eventId, "test.reclaim.delta", subjectId, JSON.stringify(payload), prev, hash, now);
+      prev = hash;
+    }
+    const manager = await currentEbManager({ ...f, engagementId: p.engagementId });
+    const reclaimed = await f.dispatch("eb.run.reclaim", p.host, { ...manager, engagementId: p.engagementId, requestId: uuidv7(), runId: fence.runId });
+    expect(reclaimed.resumeDelta.truncated).toBe(true);
+    expect(reclaimed.resumeDelta.total_changed_subjects).toBeGreaterThan(500);
+    expect(reclaimed.resumeDelta.updated_ids).toHaveLength(500);
+  });
+});
+
+test("永久 createAssignment 冲突将接力登记为 blocked 而非无限 pending", async () => {
+  await withEbAuthority(async f => {
+    const { p, assignment, fence } = await setupSolver(f);
+    await f.dispatch("eb.checkpoint.commit", p.host, { engagementId: p.engagementId, runId: fence.runId, generation: fence.generation, checkpoint: checkpointContent() });
+    await 取消Solver执行(f, p.engagementId, p.host, fence);
+    const manager = await currentEbManager({ ...f, engagementId: p.engagementId });
+    await f.dispatch("eb.run.reclaim", p.host, { ...manager, engagementId: p.engagementId, requestId: uuidv7(), runId: fence.runId });
+    // 注入永久授权冲突：前身任务清单引用未被当前范围批准的凭据。
+    await f.driver.run("UPDATE eb_assignments SET task_manifest=json_set(task_manifest,'$.credentialRefs',json_array('未批准凭据')) WHERE assignment_id=?", assignment.assignmentId);
+    const blocked = await f.dispatch("eb.run.relay", p.host, { ...manager, engagementId: p.engagementId, requestId: uuidv7(), predecessorRunId: fence.runId, decision: "relay", reason: "测试永久冲突" });
+    expect(blocked.decision).toBe("blocked");
+    expect(String(blocked.reason)).toContain("createAssignment");
+    const query = await f.dispatch("eb.run.relay.query", p.host, { engagementId: p.engagementId, predecessorRunId: fence.runId });
+    expect(query.record.decision).toBe("blocked");
+    expect(query.record.successorJobId ?? null).toBeNull();
   });
 });

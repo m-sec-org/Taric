@@ -49,12 +49,14 @@ export async function reclaimExpiredRun(tx: EbTransaction, principal: EbPrincipa
   const currentSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   const fromSeq = checkpoint ? Number(checkpoint.content.source_read_seq ?? 0) : 0;
   const changed = await tx.sql.all<{ subject_id: string | null }>("SELECT DISTINCT subject_id FROM events WHERE commit_seq>? AND commit_seq<=? AND subject_id IS NOT NULL ORDER BY subject_id LIMIT 500", fromSeq, currentSeq);
+  const totalChangedSubjects = Number((await tx.sql.get<{ count: number }>("SELECT COUNT(DISTINCT subject_id) AS count FROM events WHERE commit_seq>? AND commit_seq<=? AND subject_id IS NOT NULL", fromSeq, currentSeq))!.count);
   const pendingActions = await tx.sql.all<{ action_id: string }>("SELECT action_id FROM action_intents WHERE run_id=? AND status IN ('unknown','authorized') ORDER BY action_id", request.runId);
   const resumeDelta: JsonObject = {
     from_read_seq: fromSeq, to_read_seq: currentSeq,
     added_ids: [], updated_ids: changed.map(row => String(row.subject_id)), removed_ids: [],
     scope_changes: [], dependency_changes: [], pending_actions: pendingActions.map(row => row.action_id),
     blocked: false, replan_required: true, reasons: ["lease_expired_reclaim"],
+    ...(totalChangedSubjects > changed.length ? { truncated: true, total_changed_subjects: totalChangedSubjects } : {}),
   };
   const job = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE work_item_id=? AND engagement_id=?", run.work_item_id, principal.engagementId);
   const binding = job ? await processingBinding(tx, job.job_id) : undefined;
@@ -89,11 +91,22 @@ export async function decideRunRelay(tx: EbTransaction, principal: EbPrincipal, 
   const oldManifest = JSON.parse(assignment.task_manifest) as EbTaskManifest;
   const taskManifest: EbTaskManifest = { ...oldManifest, title: `relay：${request.predecessorRunId}`, objective: `${oldManifest.objective}；本任务接力自 ${request.predecessorRunId}（检查点 ${row.checkpoint_id ?? "无"}），已完成步骤以检查点为准，禁止重复执行。` };
   const control = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
-  const successor = await createAssignment(tx, principal, {
-    engagementId: principal.engagementId, requestId: `run-relay:${row.reclaim_id}`, expectedRevision: control!.revision,
-    taskManifest, scopeRevision: assignment.scope_revision, deadlineAt: assignment.deadline_at,
-    budget: JSON.parse(job.budget_body) as JsonObject, processingAuthorizationRef: binding.authorization_ref,
-  });
+  let successor: JsonObject;
+  try {
+    successor = await createAssignment(tx, principal, {
+      engagementId: principal.engagementId, requestId: `run-relay:${row.reclaim_id}`, expectedRevision: control!.revision,
+      taskManifest, scopeRevision: assignment.scope_revision, deadlineAt: assignment.deadline_at,
+      budget: JSON.parse(job.budget_body) as JsonObject, processingAuthorizationRef: binding.authorization_ref,
+    });
+  } catch (error) {
+    const code = error instanceof DomainError ? error.code : "unknown";
+    // stale_version 视为可重试的瞬时 CAS/控制面冲突；其余分类为永久冲突，落 blocked 诊断，绝不遗留无限 pending。
+    if (code === "stale_version") throw error;
+    const reason = `createAssignment_permanent_conflict:${code}:${error instanceof Error ? error.message : String(error)}`;
+    const blocked = await tx.sql.run("UPDATE eb_run_relays SET decision='blocked',reason=?,decided_at=? WHERE engagement_id=? AND reclaim_id=? AND decision='pending'", reason, await tx.sql.now(), principal.engagementId, row.reclaim_id);
+    if (blocked.changes !== 1) throw new DomainError("conflict", "接力决策并发冲突");
+    return { decision: "blocked", predecessorRunId: request.predecessorRunId, reclaimId: row.reclaim_id, reason };
+  }
   const changed = await tx.sql.run("UPDATE eb_run_relays SET decision='relay',reason=?,successor_assignment_id=?,successor_job_id=?,successor_work_item_id=?,decided_at=? WHERE engagement_id=? AND reclaim_id=? AND decision='pending'",
     request.reason, String(successor.assignmentId), String(successor.jobId), String(successor.workItemId), await tx.sql.now(), principal.engagementId, row.reclaim_id);
   if (changed.changes !== 1) throw new DomainError("conflict", "接力决策并发冲突");
