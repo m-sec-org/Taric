@@ -147,7 +147,7 @@ test("整体整理复用：未变化分组按source_digest复用，仅变化分�
     items.push({ id: "obs-changed", kind: "observation", text: "变化分组新观察", assetRefs: [changed], condition: "匿名", confidence: "unknown", sourceRefs: [{ ref: "artifact:changed", hash: digest("changed"), watermark: 1, visibility: "shared", assignmentId: null }], supersedes: [], visibility: "shared", assignmentId: null });
     await f.driver.run("UPDATE eb_boards SET items=?,revision=revision+1 WHERE engagement_id=?", JSON.stringify(items), p.engagementId);
     await rounds(f, p, 5);
-    f.setClock(new Date(Date.now() + 130000).toISOString());
+    await expireCooldownSql(f, p.engagementId);
     const second = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
     expect(second.mode).toBe("full");
     expect(second.reusableSummaryIds.length).toBeGreaterThanOrEqual(12);
@@ -207,5 +207,193 @@ test("紧凑视图规划决定全链路提交 accepted（frozenPlannerInput 接�
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
     expect(receipt.kind).toBe("hold");
     expect(receipt.decisionId).toBeString();
+  });
+});
+
+// ---- Fix round 1 covering tests ----
+
+/** 在两个快照水位之间注入合成 record_versions（及一条抬升水位的 event），用于 resume_delta 测试。 */
+async function injectRecordChanges(f: any, engagementId: string, count: number) {
+  // 在当前权威水位处注入合成 record_versions（不触碰 events 审计链），供 resume_delta 读取。
+  const seq = Number((await f.driver.get("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events")).seq);
+  for (let i = 0; i < count; i++) {
+    const id = uuidv7();
+    const body = JSON.stringify({ id, engagement_id: engagementId, kind: "observation", trust_level: "L2", status: "active", version: 1, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+    await f.driver.run("INSERT INTO record_versions(id,commit_seq,engagement_id,trust_level,body) VALUES(?,?,?,?,?)", id, seq, engagementId, "L2", body);
+  }
+  return seq;
+}
+
+/** 以 SQL 把上次折叠时间拨到冷却期之外，避免移动时钟导致 WorkRun 租约过期。 */
+async function expireCooldownSql(f: any, engagementId: string) {
+  await f.driver.run("UPDATE eb_state_fold_state SET last_folded_at=? WHERE engagement_id=?", new Date(Date.now() - 130000).toISOString(), engagementId);
+}
+
+test("整体整理合并多成员分组：旧碎片摘要淘汰且节点指针重新指向合并摘要", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 16 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    // 同一目标资产上的多成员 assignment 分组（模板 coverageCellRefs 指向目标资产）。
+    await seedClosed(f, p, 3);
+    await rounds(f, p, 5);
+    const { execution } = await claimPlanner(f, p);
+    const first = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    const groups = [];
+    for (const group of first.pendingGroups) groups.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
+    await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: first.planningRound, mode: first.mode, policyVersion: first.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
+    const assignmentGroupKey = groups.map((g: any) => g.groupKey).find((k: string) => k.startsWith("assignment:") && k !== "assignment:none");
+    expect(assignmentGroupKey).toBeString();
+    const oldSummary = await f.driver.get("SELECT summary_id,source_node_ids FROM eb_state_fold_summaries WHERE engagement_id=? AND group_key=? AND state='active'", p.engagementId, assignmentGroupKey);
+    const oldMembers = JSON.parse(oldSummary.source_node_ids);
+    expect(oldMembers.length).toBeGreaterThanOrEqual(3);
+    // 再增加一个同资产结案分派，推进轮次使其冷确，触发整体整理。
+    await seedClosed(f, p, 1);
+    await rounds(f, p, 5);
+    await expireCooldownSql(f, p.engagementId);
+    const second = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    expect(second.mode).toBe("full");
+    const merged = second.pendingGroups.find((g: any) => g.groupKey === assignmentGroupKey);
+    expect(merged.sourceNodeIds.length).toBe(oldMembers.length + 1);
+    const groups2 = [];
+    for (const group of second.pendingGroups) groups2.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
+    const committed = await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: second.planningRound, mode: second.mode, policyVersion: second.policy.version, jobId: execution.jobId, fence: execution.fence, groups: groups2 });
+    expect(committed.retiredSummaryIds).toContain(oldSummary.summary_id);
+    const oldAfter = await f.driver.get("SELECT state FROM eb_state_fold_summaries WHERE engagement_id=? AND summary_id=?", p.engagementId, oldSummary.summary_id);
+    expect(oldAfter.state).toBe("retired");
+    const newSummary = await f.driver.get("SELECT summary_id FROM eb_state_fold_summaries WHERE engagement_id=? AND group_key=? AND state='active'", p.engagementId, assignmentGroupKey);
+    for (const nodeId of merged.sourceNodeIds) {
+      const node = await f.driver.get("SELECT folded_summary_id FROM eb_state_fold_nodes WHERE engagement_id=? AND node_id=?", p.engagementId, nodeId);
+      expect(node.folded_summary_id).toBe(newSummary.summary_id);
+    }
+    const activeForGroup = await f.driver.all("SELECT summary_id FROM eb_state_fold_summaries WHERE engagement_id=? AND group_key=? AND state='active'", p.engagementId, assignmentGroupKey);
+    expect(activeForGroup.length).toBe(1);
+  });
+});
+
+test("折叠提交拒绝缺少purpose的Provider记录", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 16 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    await seedClosed(f, p, 14);
+    await rounds(f, p, 5);
+    const { execution } = await claimPlanner(f, p);
+    const plan = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    const group = plan.pendingGroups[0];
+    const gen = await foldProvider(f, p, execution, group);
+    // 抹去 purpose，使其成为缺少 purpose 的记录。
+    await f.driver.run("UPDATE eb_provider_requests SET body=json_remove(body,'$.request.purpose') WHERE provider_attempt_id=?", gen.providerAttemptId);
+    await expect(f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups: [{ ...group, ...gen }] })).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+test("折叠提交拒绝同一请求内重复providerAttemptId", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 16 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    await seedClosed(f, p, 14);
+    await rounds(f, p, 5);
+    const { execution } = await claimPlanner(f, p);
+    const plan = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    expect(plan.pendingGroups.length).toBeGreaterThanOrEqual(2);
+    const g0 = plan.pendingGroups[0], g1 = plan.pendingGroups[1];
+    const gen0 = await foldProvider(f, p, execution, g0);
+    const gen1 = await foldProvider(f, p, execution, g1);
+    const groups = [{ ...g0, ...gen0 }, { ...g1, ...gen1, providerAttemptId: gen0.providerAttemptId }];
+    await expect(f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups })).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+test("折叠提交拒绝跨提交复用已消费providerAttemptId", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 16 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    await seedClosed(f, p, 14);
+    await rounds(f, p, 5);
+    const { execution } = await claimPlanner(f, p);
+    const plan = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    const groups = [];
+    for (const group of plan.pendingGroups) groups.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
+    const consumedAttempt = groups[0].providerAttemptId;
+    await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
+    // 推进轮次产生新的待生成分组，尝试复用已消费的 attempt。
+    await seedClosed(f, p, 1);
+    await rounds(f, p, 5);
+    await expireCooldownSql(f, p.engagementId);
+    const plan2 = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    expect(plan2.pendingGroups.length).toBeGreaterThan(0);
+    const groups2 = [];
+    for (const group of plan2.pendingGroups) groups2.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
+    groups2[0].providerAttemptId = consumedAttempt;
+    await expect(f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan2.planningRound, mode: plan2.mode, policyVersion: plan2.policy.version, jobId: execution.jobId, fence: execution.fence, groups: groups2 })).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+test("resume_delta降级显式声明：build失败时带degraded标记并在省略区声明", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 60 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
+    await seedBoard(f, p, coldAssets, 200);
+    await rounds(f, p, 5);
+    await injectRecordChanges(f, p.engagementId, 550);
+    const { queued, execution } = await claimPlanner(f, p);
+    const plan = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    const groups = [];
+    for (const group of plan.pendingGroups) groups.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
+    await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
+    const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
+    expect(sealed.status).toBe("sealed");
+    const compact = JSON.parse(sealed.prompt);
+    expect(compact.resumeDelta.degraded).toBe(true);
+    expect(compact.resumeDelta.truncated).toBe(true);
+    expect(compact.resumeDelta.reasons).toContain("resume_delta_build_failed");
+    expect(compact.omissions.omittedRanges.some((r: any) => r.domain === "resume_delta")).toBe(true);
+  });
+});
+
+test("resume_delta上限裁剪显式声明：超过50条ID被截断时带truncated标记并在省略区声明", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 60 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
+    await seedBoard(f, p, coldAssets, 200);
+    await rounds(f, p, 5);
+    await injectRecordChanges(f, p.engagementId, 60);
+    const { queued, execution } = await claimPlanner(f, p);
+    const plan = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    const groups = [];
+    for (const group of plan.pendingGroups) groups.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
+    await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
+    const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
+    expect(sealed.status).toBe("sealed");
+    const compact = JSON.parse(sealed.prompt);
+    expect(compact.resumeDelta.truncated).toBe(true);
+    expect((compact.resumeDelta.added_ids as string[]).length).toBeLessThanOrEqual(50);
+    expect(compact.omissions.omittedRanges.some((r: any) => r.domain === "resume_delta")).toBe(true);
+  });
+});
+
+test("resume_delta整体裁剪显式声明：必留区逼近上限时trim路径带budget_trimmed标记", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 20 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    const target = p.assets.assets[0].assetId;
+    await seedClosed(f, p, 1);
+    await seedBoard(f, p, [target], 40);
+    await rounds(f, p, 5);
+    await injectRecordChanges(f, p.engagementId, 40);
+    const { queued, execution } = await claimPlanner(f, p);
+    const plan = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
+    const groups = [];
+    for (const group of plan.pendingGroups) groups.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
+    await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
+    const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
+    expect(sealed.status).toBe("sealed");
+    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(48 * 1024);
+    const compact = JSON.parse(sealed.prompt);
+    expect(compact.resumeDelta.degraded).toBe(true);
+    expect(compact.resumeDelta.truncated).toBe(true);
+    expect(compact.resumeDelta.reasons).toContain("resume_delta_budget_trimmed");
+    expect(compact.omissions.omittedRanges.some((r: any) => r.domain === "resume_delta")).toBe(true);
   });
 });

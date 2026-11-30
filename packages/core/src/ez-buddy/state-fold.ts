@@ -249,21 +249,33 @@ export async function commitStateFold(tx: EbTransaction, principal: EbPrincipal,
   const job = await readCurrentJob(sql, request.jobId);
   if (job.engagement_id !== engagementId || job.kind !== "planner" || job.work_item_id !== execution.run.work_item_id) reject("折叠生成必须绑定原规划任务执行");
   const committedSummaryIds: string[] = [], foldedNodeIds: string[] = [];
+  const seenAttempts = new Set<string>();
   for (const group of request.groups) {
     if (bytes(group.summaryText) > EZ_STATE_FOLD_POLICY.maxSummaryTextBytes) reject("折叠摘要正文超过固定字节上限");
     if (await sql.get("SELECT 1 FROM eb_state_fold_summaries WHERE engagement_id=? AND summary_id=?", engagementId, group.summaryId)) reject("折叠摘要标识已存在");
+    // 每个分组必须绑定一个独立、未被消费的受控 Provider 尝试（裁决 3）。
+    if (seenAttempts.has(group.providerAttemptId)) reject("折叠提交在同一请求内重复使用同一 Provider 尝试");
+    seenAttempts.add(group.providerAttemptId);
+    if (await sql.get("SELECT 1 FROM eb_state_fold_generations WHERE engagement_id=? AND provider_attempt_id=?", engagementId, group.providerAttemptId)) reject("折叠 Provider 尝试已被其他摘要消费");
     const provider = await sql.get<{ status: string; job_id: string; run_id: string; attempt_id: string; generation: number; body: string }>("SELECT status,job_id,run_id,attempt_id,generation,body FROM eb_provider_requests WHERE engagement_id=? AND provider_attempt_id=?", engagementId, group.providerAttemptId);
-    if (!provider || provider.status !== "completed" || provider.job_id !== request.jobId || provider.run_id !== request.fence.runId || provider.attempt_id !== request.fence.attemptId || provider.generation !== request.fence.generation || (JSON.parse(provider.body) as JsonObject).request && ((JSON.parse(provider.body) as JsonObject).request as JsonObject).purpose !== "state_fold") reject("折叠摘要缺少同执行受控已结算 Provider");
+    const providerRequest = provider ? (JSON.parse(provider.body) as JsonObject).request as JsonObject | undefined : undefined;
+    if (!provider || provider.status !== "completed" || provider.job_id !== request.jobId || provider.run_id !== request.fence.runId || provider.attempt_id !== request.fence.attemptId || provider.generation !== request.fence.generation || !providerRequest || providerRequest.purpose !== "state_fold") reject("折叠摘要缺少同执行受控已结算 Provider");
     await sql.run("INSERT INTO eb_state_fold_summaries(engagement_id,summary_id,mode,policy_version,group_key,source_node_ids,source_digest,state,summary_text,recovery_entries,limitations,created_at_round,created_at) VALUES(?,?,?,?,?,?,?,'active',?,?,?,?,?)", engagementId, group.summaryId, request.mode, request.policyVersion, group.groupKey, canonicalJson(json(group.sourceNodeIds)), group.sourceDigest, group.summaryText, canonicalJson(json(group.recoveryEntries)), canonicalJson(json(group.limitations)), state.planning_round, now);
     await sql.run("INSERT INTO eb_state_fold_generations(engagement_id,summary_id,provider_attempt_id,job_id,run_id,attempt_id,generation,created_at) VALUES(?,?,?,?,?,?,?,?)", engagementId, group.summaryId, group.providerAttemptId, request.jobId, request.fence.runId, request.fence.attemptId, request.fence.generation, now);
     for (const nodeId of group.sourceNodeIds) {
-      await sql.run("UPDATE eb_state_fold_nodes SET folded_summary_id=? WHERE engagement_id=? AND node_id=? AND folded_summary_id IS NULL", group.summaryId, engagementId, nodeId);
+      // 整体整理时把组成员（含已折叠节点）重新指向合并后的摘要，避免旧碎片指针残留。
+      await sql.run("UPDATE eb_state_fold_nodes SET folded_summary_id=? WHERE engagement_id=? AND node_id=?", group.summaryId, engagementId, nodeId);
       foldedNodeIds.push(nodeId);
     }
     committedSummaryIds.push(group.summaryId);
   }
   const retiredSummaryIds: string[] = [];
   if (request.mode === "full") {
+    // 整体整理：同分组被合并摘要取代的旧 active 碎片先标 superseded_partial，再统一淘汰。
+    for (const group of request.groups) {
+      const replaced = await sql.all<{ summary_id: string }>("SELECT summary_id FROM eb_state_fold_summaries WHERE engagement_id=? AND group_key=? AND state='active' AND summary_id<>?", engagementId, group.groupKey, group.summaryId);
+      for (const row of replaced) await sql.run("UPDATE eb_state_fold_summaries SET state='superseded_partial' WHERE engagement_id=? AND summary_id=?", engagementId, row.summary_id);
+    }
     const stale = await sql.all<{ summary_id: string }>("SELECT summary_id FROM eb_state_fold_summaries WHERE engagement_id=? AND state='superseded_partial'", engagementId);
     for (const row of stale) {
       await sql.run("UPDATE eb_state_fold_summaries SET state='retired' WHERE engagement_id=? AND summary_id=?", engagementId, row.summary_id);
@@ -359,6 +371,10 @@ function omittedRanges(omitted: Array<{ domain: string; id: string; value?: Json
 function minimalResumeDelta(from: number, to: number): JsonObject {
   return { from_read_seq: from, to_read_seq: to, added_ids: [], updated_ids: [], removed_ids: [], scope_changes: [], dependency_changes: [], pending_actions: [], blocked: false, replan_required: false, reasons: [] };
 }
+/** resume_delta 不可用或被裁剪时的显式降级声明：绝不以“空 delta”伪装“无变化”。 */
+function degradedResumeDelta(from: number, to: number, reason: string): JsonObject {
+  return { ...minimalResumeDelta(from, to), truncated: true, degraded: true, reasons: [reason] };
+}
 function boundResumeDelta(delta: JsonObject): JsonObject {
   const cap = 50;
   let truncated = false;
@@ -426,7 +442,11 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
     const keptSummaryIds = new Set(keptSummaries.map(entry => entry.summaryId));
     const omittedSummaries = activeSummaries.filter(row => !keptSummaryIds.has(row.summary_id)).map(row => ({ summaryId: row.summary_id, digest: summaryView(row, engagementId).digest }));
     const ranges = omittedRanges(omittedItems, boardOmitted, omittedSummaries);
-    const omittedCount = omittedItems.length + boardOmitted.length + omittedSummaries.length;
+    let omittedCount = omittedItems.length + boardOmitted.length + omittedSummaries.length;
+    if (resume.truncated === true || resume.degraded === true) {
+      ranges.push({ domain: "resume_delta", count: 1, firstId: null, lastId: null, digest: digest(json({ truncated: resume.truncated === true, degraded: resume.degraded === true, reasons: resume.reasons ?? [] })) });
+      omittedCount += 1;
+    }
     const compact: EbPlannerCompactModelInput = {
       version: "eb.planner.model-input/2",
       snapshot: { header, items: keptItems },
@@ -447,7 +467,7 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
   while (bytes(current.prompt) > COMPACT_LIMIT && guard++ < 100000) {
     if (keptOptional.length) keptOptional = keptOptional.slice(0, -1);
     else if (keptSummaries.length) keptSummaries = keptSummaries.slice(0, -1);
-    else if (resume.truncated !== true && Array.isArray(resume.added_ids) && (resume.added_ids as JsonValue[]).length > 0) resume = minimalResumeDelta(Number(resume.from_read_seq ?? 0), Number(resume.to_read_seq ?? header.authoritySeq));
+    else if (resume.truncated !== true && Array.isArray(resume.added_ids) && (resume.added_ids as JsonValue[]).length > 0) resume = degradedResumeDelta(Number(resume.from_read_seq ?? 0), Number(resume.to_read_seq ?? header.authoritySeq), "resume_delta_budget_trimmed");
     else break;
     current = serialize(keptOptional, keptSummaries, resume);
   }
@@ -487,7 +507,7 @@ export async function sealStateFold(tx: EbTransaction, principal: EbPrincipal, r
   try {
     const pack = await buildContextPack(transactionStore(tx), engagementId, 8192, { readSeq: header.authoritySeq, resumeFromSeq, principalId: principal.id });
     if (pack.resume_delta) resumeDelta = { ...pack.resume_delta } as unknown as JsonObject;
-  } catch { /* resume_delta 预算或水位不足时降级为最小声明，绝不阻断封板。 */ }
+  } catch { resumeDelta = degradedResumeDelta(resumeFromSeq, header.authoritySeq, "resume_delta_build_failed"); }
   let status: "sealed" | "full_view_fallback" | "mandatory_input_too_large";
   let prompt: string | null;
   let promptDigest: string;
