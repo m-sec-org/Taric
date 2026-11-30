@@ -396,9 +396,9 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
       if (!foldedJobs.has(item.id)) mandatory.push(item);
     } else if (item.domain === "coverage") {
       const actionable = (value.gaps as JsonValue[]).length > 0 || UNTESTED.includes(String(value.status));
-      if (foldedAssets.has(String(value.assetId)) && !actionable) { /* 省略：由 keptKeys 差集声明 */ }
-      else if (!actionable) optional.push(item);
-      else mandatory.push(item);
+      // 已折叠资产的非行动覆盖单元由 keptKeys 差集显式声明省略；其余非行动单元可裁剪，行动单元必留。
+      if (actionable) mandatory.push(item);
+      else if (!foldedAssets.has(String(value.assetId))) optional.push(item);
     } else if (item.domain === "test_item") {
       optional.push(item);
     } else if (item.domain === "board") {
@@ -419,7 +419,6 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
     const view = summaryView(row, engagementId);
     return { summaryId: view.summaryId, groupKey: view.groupKey, state: view.state, digest: view.digest, summaryText: view.summaryText, recoveryEntries: view.recoveryEntries, limitations: view.limitations, expand: view.expand };
   });
-  const allKeys = new Set(items.map(itemKey));
   const serialize = (keptOptional: PlannerSnapshotItem[], keptSummaries: typeof summaryEntries, resume: JsonObject): { prompt: string; omittedCount: number } => {
     const keptItems = sortItems([...mandatory, ...keptOptional]);
     const keptKeys = new Set(keptItems.map(itemKey));
@@ -452,7 +451,6 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
     else break;
     current = serialize(keptOptional, keptSummaries, resume);
   }
-  void allKeys;
   return { prompt: current.prompt, omittedCount: current.omittedCount, mandatoryByteLength };
 }
 
