@@ -190,3 +190,19 @@ test("操作员升级 open 人工观察为 operator_escalated 线索，冻结快
     await expect(f.dispatch("eb.review.observation.escalate", p.host, { ...escalate, requestId: uuidv7(), leadId: uuidv7() })).rejects.toMatchObject({ code: "authorization_error" });
   });
 });
+
+test("ebLeadDisposeRequest TS 合同与 wire schema 一致：不含只读输出字段", async () => {
+  const { validateContract } = await import("../../core/dist/index.js");
+  const { coreSchema } = await import("@taric/schemas");
+  // 类型级：合法 wire 请求必须能在 EbLeadDisposeRequest 下通过 typecheck（无输出-only 必填字段）。
+  const request: import("@taric/schemas").EbLeadDisposeRequest = {
+    engagementId: uuidv7(), requestId: uuidv7(), leadId: uuidv7(), expectedRevision: 1, action: "dismiss",
+    reason: "复核后确认异常来自本地缓存", derivedAssignmentId: null, derivedFindingId: null, reviewCaseId: null, supersededByLeadId: null,
+  };
+  expect(() => validateContract("ebLeadDisposeRequest", request)).not.toThrow();
+  // wire schema 拒绝输出-only 字段（additionalProperties:false）。
+  expect(() => validateContract("ebLeadDisposeRequest", { ...request, derivedAssignmentIds: [], derivationAttempts: 0 })).toThrow();
+  const schema = (coreSchema as { $defs: Record<string, { properties: Record<string, unknown>; required: string[] }> }).$defs.ebLeadDisposeRequest!;
+  expect(Object.keys(schema.properties).sort()).toEqual(Object.keys(request).sort());
+  expect([...schema.required].sort()).toEqual(Object.keys(request).sort());
+});

@@ -486,6 +486,32 @@ export async function plannerDisposeLead(tx: EbTransaction, principal: EbPrincip
   return { leadId: input.leadId, revision, status };
 }
 
+/**
+ * 防死循环自动回退（brief“自动受限转为 deferred”的唯一触发点）：
+ * 在派生分派进入终态阶段的同一 Authority 事务内调用；线索累计无果派生达到
+ * maxLeadAttempts 时立即自动转入 deferred 并生成人工复核提示，无需任何操作员动作。
+ * 第 4 次自动派生仍由冻结 derivationAttempts、提交时 live 无果计数与 undigested 状态三层守卫禁止。
+ */
+export async function autoDeferExhaustedLeads(tx: EbTransaction, principal: EbPrincipal, assignmentId: string): Promise<void> {
+  const rows = await tx.sql.all<LeadRow>(
+    "SELECT * FROM eb_leads WHERE engagement_id=? AND status='assigned' AND json_extract(body,'$.derivedAssignmentId')=?",
+    principal.engagementId, assignmentId);
+  for (const row of rows) {
+    if (await fruitlessDerivationAttempts(tx, principal.engagementId, row.lead_id) < MAX_LEAD_ATTEMPTS) continue;
+    const body = JSON.parse(row.body) as LeadBody;
+    const now = await tx.sql.now();
+    const revision = row.revision + 1;
+    const reason = `同一线索已连续 ${MAX_LEAD_ATTEMPTS} 次派生无果（maxLeadAttempts=${MAX_LEAD_ATTEMPTS}），自动转入 deferred 等待人工复核：请操作员复核证据限制后决定重新打开、人工指派或 dismiss`;
+    const next = baseBody(row, body, { revision, status: "deferred", updatedAt: now, commitSeq: (await ledgerSequence(tx)) + 1, reason, derivedAssignmentId: body.derivedAssignmentId, derivedFindingId: body.derivedFindingId, reviewCaseId: body.reviewCaseId, supersededByLeadId: body.supersededByLeadId });
+    const changed = await tx.sql.run(
+      "UPDATE eb_leads SET status='deferred',revision=?,body=?,updated_at=? WHERE engagement_id=? AND lead_id=? AND revision=? AND status='assigned'",
+      revision, JSON.stringify(next), now, principal.engagementId, row.lead_id, row.revision);
+    if (changed.changes !== 1) throw new DomainError("stale_version", "线索自动受限修订并发冲突");
+    await appendRevision(tx, principal, row, next, "authority", reason, null, null);
+    await completeLeadCandidate(tx, principal.engagementId, body.candidateId, { kind: "deferred", reason, authorizationRef: `auto-defer:${assignmentId}`, limitationRef: `lead:${row.lead_id}` });
+  }
+}
+
 export async function nonTerminalLeadProtection(tx: EbTransaction, engagementId: string): Promise<{ leadIds: string[]; protectedAssetIds: string[]; protectedAssignmentIds: string[]; rows: Array<{ leadId: string; status: EbLeadStatus; priority: number; assetId: string; body: LeadBody }> }> {
   const rows = await tx.sql.all<LeadRow>("SELECT * FROM eb_leads WHERE engagement_id=? AND status IN ('undigested','assigned','deferred') ORDER BY priority DESC, revision ASC, lead_id ASC", engagementId);
   const protectedAssetIds = new Set<string>();

@@ -11,6 +11,7 @@ import { productEngagement } from "./engagement.js";
 import { queryPlan, queryScope } from "./engagement-scope.js";
 import { enqueueJob, inputDigest } from "./jobs.js";
 import { requireReclaimCleanup } from "./effects.js";
+import { autoDeferExhaustedLeads } from "./leads.js";
 
 /** 调度周期和调度租约共用产品常量，不替代执行 Fence。 */
 export const PLANNER_TICK_INTERVAL_MS = 30000;
@@ -169,6 +170,8 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL WHERE job_id=? AND status='running'", job.job_id);
     if (changed.changes === 1) { job.status = "failed"; job.active_run_ref = null; }
     await tx.sql.run("UPDATE eb_assignments SET phase='cancelled',revision=revision+1 WHERE engagement_id=? AND job_id=? AND phase='executing'", principal.engagementId, job.job_id);
+    const cancelled = await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_assignments WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
+    if (cancelled) await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
   }
   const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200 }, config);
   const header = snapshot.header as unknown as PlannerSnapshotHeader;

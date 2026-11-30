@@ -97,10 +97,6 @@ export type EbLeadDisposeRequest = {
   action: EbLeadAction;
   reason: string | null;
   derivedAssignmentId: string | null;
-  /** 修订审计链累计的全部派生分派（每个 assign 修订一个，按修订序）。 */
-  derivedAssignmentIds: string[];
-  /** 修订审计链累计的派生尝试次数（assign 修订数）。 */
-  derivationAttempts: number;
   derivedFindingId: string | null;
   reviewCaseId: string | null;
   supersededByLeadId: string | null;

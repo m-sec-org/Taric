@@ -16,7 +16,7 @@ import { queryAssets, queryTestItems, queryScopeProjection } from "./engagement-
 import { queryCoverage } from "./engagement-coverage.js";
 import { historicalExecution } from "./effects.js";
 import { changeEngagementState } from "./engagement-control.js";
-import { plannerAssignLead, plannerDisposeLead, MAX_LEAD_ATTEMPTS } from "./leads.js";
+import { plannerAssignLead, plannerDisposeLead, autoDeferExhaustedLeads, MAX_LEAD_ATTEMPTS } from "./leads.js";
 
 type FrozenLeadItem = Extract<PlannerSnapshotItem, { domain: "lead" }>;
 /** 线索派生复验允许的覆盖单元状态：已结案首测单元可凭 parentLeadIds 重测；进行中单元仍被未解决分派检查拒绝。 */
@@ -382,6 +382,7 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     const successor = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:continuation:${job.job_id}:${predecessor.assignment_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: input.solverProcessingAuthorizationRef, deadlineAt, budget, taskManifest });
     const handedOff = await tx.sql.run("UPDATE eb_assignments SET phase='handed_off',revision=revision+1 WHERE engagement_id=? AND assignment_id=? AND revision=? AND phase='awaiting_planner'", principal.engagementId, predecessor.assignment_id, predecessor.revision);
     if (handedOff.changes !== 1) reject("continuation前身分派移交CAS失败");
+    await autoDeferExhaustedLeads(tx, principal, predecessor.assignment_id);
     const controlAdvanced = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'", principal.engagementId, Number(successor.revision), control.manager_epoch);
     if (controlAdvanced.changes !== 1) reject("continuation控制修订CAS失败");
     await tx.sql.run("INSERT INTO eb_assignment_continuations(engagement_id,predecessor_assignment_id,predecessor_job_id,predecessor_run_id,successor_assignment_id,successor_job_id,review_case_id,snapshot_hash,decision_id,missing_item_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", principal.engagementId, predecessor.assignment_id, predecessor.job_id, fence.runId, successor.assignmentId, successor.jobId, content.reviewCaseId, review.snapshot_hash, decisionId, canonicalJson(json(content.missingItemIds)), await tx.sql.now());

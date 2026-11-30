@@ -19,6 +19,7 @@ import type { CoverageCell } from "../coverage.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { validateExecution } from "./jobs.js";
 import { EB_REVIEW_POLICY, expectedReviewShards, readReviewCase, requireReviewManager, storedReviewSnapshot } from "./reviews.js";
+import { autoDeferExhaustedLeads } from "./leads.js";
 
 type ReviewerRow = {
   engagement_id: string; execution_id: string; review_case_id: string; assignment_id: string; shard_id: string;
@@ -343,6 +344,8 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
       }, "L1", undefined, { operation: "eb.assignment.decision.apply", principal: principal.id, engagement_id: principal.engagementId }, true, Number(cell.version));
     }
   }
+  // 防死循环自动回退：派生分派终态结案的同一事务内，无果派生达上限的线索自动受限 deferred。
+  if (phase === "verified_complete" || phase === "verified_blocked") await autoDeferExhaustedLeads(tx, principal, decision.assignmentId);
   await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=?", principal.engagementId);
   await tx.sql.run("UPDATE eb_review_cases SET phase='awaiting_planner' WHERE review_case_id=? AND engagement_id=?", decision.reviewCaseId, principal.engagementId);
   const receipt = { engagementId: principal.engagementId, assignmentId: decision.assignmentId, decisionId: decision.decisionId, decisionDigest, phase, assignmentRevision: request.expectedAssignmentRevision + 1 };
