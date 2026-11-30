@@ -42,7 +42,7 @@ import { constants, closeSync, createReadStream, fstatSync, lstatSync, mkdirSync
 import { createHash } from "node:crypto";
 import { uuidv7 } from "./identity.js";
 import { buildContextPack, ContextBudgetError, type ContextPack } from "./context.js";
-import { InvalidCursorError } from "./cursor-key.js";
+import { InvalidCursorError, loadAuthorityCursorKey } from "./cursor-key.js";
 import { TARIC_COMPATIBILITY_MANIFEST } from "./compatibility.js";
 import { ContractValidationError, normalizeDiagnosticDetails, schemaValidator, UUID_V7_PATTERN, validateContract, validateProposalEnvelope, type DiagnosticDetails } from "./validation.js";
 import { EZ_BUDDY_WORKBENCH_VERSION, API_CONTRACT_VERSION, coreSchema, operationContract, operationContracts, SCHEMA_VERSION, type ActionNetworkProvenance, type ContractName, type ProposalEnvelope, type ProposalCandidate, type PromotionL2 } from "@taric/schemas";
@@ -51,7 +51,7 @@ import { ArtifactContentStore, ARTIFACT_CHUNK_BYTES, type ArtifactBeginInput, ty
 import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { loadPinnedQualityReleaseActivation } from "./quality-release-activation.js";
-import { abortContext, appendHistory, commitContext, createHistoryBranch, getContextOperation, historyBarrier, historyFrontier, installContext, openHistorySession, prepareContext, queryContext, recordContextSummary, recoveryListContext } from "./ez-buddy/history.js";
+import { abortContext, appendHistory, bindSearchEventIds, commitContext, commitHistoryRecall, createHistoryBranch, disposeHistoryRecall, getContextOperation, historyBarrier, historyFrontier, installContext, openHistorySession, prepareContext, prepareHistoryRecall, queryContext, recordContextSummary, recoveryListContext, searchHistoryCandidates } from "./ez-buddy/history.js";
 import type { EbContextInstallRequest, EbContextQueryRequest, EbHistoryAppendRequest, EbHistoryBarrierRequest, JsonObject } from "@taric/schemas";
 export { API_CONTRACT_VERSION };
 export type PrincipalRole = "model" | "host" | "reviewer" | "writer" | "operator";
@@ -1960,11 +1960,41 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                                 const job = await tx.sql.get<{ active_run_ref: string | null; status: string }>("SELECT active_run_ref,status FROM eb_jobs WHERE job_id=? AND engagement_id=?", request.jobId, actor.engagementId);
                                 const completedResult = job?.active_run_ref === null && job.status === "completed" ? await tx.sql.get("SELECT 1 FROM eb_job_results WHERE job_id=? AND json_extract(execution_body,'$.fence.runId')=? AND json_extract(execution_body,'$.fence.attemptId')=?", request.jobId, binding.work_run_id, binding.attempt_id) : undefined;
                                 if (!job || job.active_run_ref !== binding.work_run_id && !completedResult) throw new ContractValidationError("authorization_error", "查询任务不属于当前可信会话");
+                            } else if (operation === "eb.history.recall" || operation === "eb.history.search") {
+                                if (request.sessionId !== sessionId) throw new ContractValidationError("authorization_error", "历史回忆必须绑定当前可信执行会话");
                             } else throw new ContractValidationError("authorization_error", "执行会话不能取得新的控制或执行权限");
                         }
                     }
                 };
                 return safe(async () => {
+                    if (operation === "eb.history.recall") {
+                        const input = request as unknown as import("@taric/schemas").EbHistoryRecallRequest;
+                        const cursorSecret = loadAuthorityCursorKey(contentRoot, store.authorityId, true);
+                        const prepared = await store.withEzBuddyTransaction(actor, operation, async tx => {
+                            await checkLifecycleSession(tx);
+                            return prepareHistoryRecall(tx, actor, input, cursorSecret);
+                        });
+                        if (!("length" in prepared)) return { ok: true as const, data: prepared };
+                        const page = await artifactStore.readHistory({ engagement_id: actor.engagementId, session_id: input.sessionId, content_ref: input.artifactRef, offset: prepared.offset, length: prepared.length, principal_id: actor.id });
+                        const data = await store.withEzBuddyTransaction(actor, operation, async tx => {
+                            await checkLifecycleSession(tx);
+                            return commitHistoryRecall(tx, actor, input, prepared, page as Record<string, unknown>, cursorSecret);
+                        });
+                        return { ok: true as const, data };
+                    }
+                    if (operation === "eb.history.search") {
+                        const input = request as unknown as import("@taric/schemas").EbHistorySearchRequest;
+                        const prepared = await store.readEzBuddyTransaction(actor, operation, async tx => {
+                            await checkLifecycleSession(tx);
+                            return searchHistoryCandidates(tx, actor, input);
+                        });
+                        const result = await artifactStore.searchHistory({ engagement_id: actor.engagementId, session_id: input.sessionId, query: input.query, page_size: input.limit, principal_id: actor.id });
+                        const rawItems = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : [];
+                        const candidates = rawItems.map(item => ({ eventId: null, artifactRef: String(item.content_ref ?? ""), snippet: String(item.snippet ?? "") }));
+                        const items = await store.readEzBuddyTransaction(actor, operation, async tx => bindSearchEventIds(tx, actor, input.sessionId, candidates));
+                        const data: import("@taric/schemas").EbHistorySearchResult = { sessionId: input.sessionId, items, complete: result.complete === true, incomplete: result.incomplete === true, indexStatus: String(result.index_status ?? prepared.indexStatus) };
+                        return { ok: true as const, data };
+                    }
                     if (operation === "eb.report.inputs.query") {
                         const input = request as unknown as import("@taric/schemas").EbReportInputsQueryRequest;
                         const prepared = await store.withEzBuddyTransaction(actor, operation, async tx => { await checkLifecycleSession(tx); return prepareReportInputs(tx, actor, input); });
@@ -2085,6 +2115,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.history.session.open") return openHistorySession(tx, actor, request as unknown as import("@taric/schemas").EbHistorySessionOpenRequest) as unknown as JsonObject;
                         if (operation === "eb.history.branch.create") return createHistoryBranch(tx, actor, request as unknown as import("@taric/schemas").EbHistoryBranchCreateRequest) as unknown as JsonObject;
                         if (operation === "eb.history.frontier") return historyFrontier(tx, actor, request as unknown as import("@taric/schemas").EbHistoryFrontierRequest) as unknown as JsonObject;
+                        if (operation === "eb.history.disposition") return disposeHistoryRecall(tx, actor, request as unknown as import("@taric/schemas").EbHistoryDispositionRequest);
                         if (operation === "eb.context.prepare") return prepareContext(tx, actor, request as unknown as import("@taric/schemas").EbContextPrepareRequest) as unknown as JsonObject;
                         if (operation === "eb.context.summary.record") return recordContextSummary(tx, actor, request as unknown as import("@taric/schemas").EbContextSummaryRecordRequest) as unknown as JsonObject;
                         if (operation === "eb.context.commit") return commitContext(tx, actor, request as unknown as import("@taric/schemas").EbContextCommitRequest) as unknown as JsonObject;

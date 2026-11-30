@@ -176,6 +176,13 @@ export type EbContextOperationState = { sessionId: string; operationId: string; 
 export type EbContextAbortRequest = { engagementId: Uuid; requestId: string; sessionId: string; operationId: string; reason: string };
 export type EbContextRecoveryListRequest = { engagementId: Uuid; sessionId?: string };
 export type EbContextRecoveryListResult = { operations: EbContextOperationState[] };
+export type EbHistoryRecallRequest = { engagementId: Uuid; requestId: string; sessionId: string; artifactRef: string; offset?: number; length?: number; cursor?: string };
+export type EbHistoryRecallResult = { sessionId: string; artifactRef: string; availability: "available" | "unavailable"; disposition: "active" | "revoked"; data: string; offset: number; byteLength: number; totalBytes: number; contentHash: string; nextCursor: string | null; limitations: string[]; incomplete: boolean; indexStatus: string };
+export type EbHistorySearchItem = { eventId: string | null; artifactRef: string; snippet: string };
+export type EbHistorySearchRequest = { engagementId: Uuid; requestId: string; sessionId: string; query: string; branchId?: "main"; limit?: number };
+export type EbHistorySearchResult = { sessionId: string; items: EbHistorySearchItem[]; complete: boolean; incomplete: boolean; indexStatus: string };
+export type EbHistoryDispositionRequest = { engagementId: Uuid; requestId: string; sessionId: string; action: "revoke"; principalId?: string };
+export type EbHistoryDispositionResult = { sessionId: string; disposition: "revoked"; principalId: string; recordedAt: string };
 
 
 export type Uuid = string;

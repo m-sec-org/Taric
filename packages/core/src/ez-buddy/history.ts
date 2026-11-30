@@ -1,3 +1,5 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { InvalidCursorError } from "../cursor-key.js";
 import type {
   EbContextAbortRequest,
   EbContextCommitRequest,
@@ -21,7 +23,13 @@ import type {
   EbHistoryBarrierResult,
   EbHistoryBranchCreateRequest,
   EbHistoryBranchCreateResult,
+  EbHistoryDispositionRequest,
+  EbHistoryDispositionResult,
   EbHistoryFrontierRequest,
+  EbHistoryRecallRequest,
+  EbHistoryRecallResult,
+  EbHistorySearchItem,
+  EbHistorySearchRequest,
   EbHistoryFrontierResult,
   EbHistorySessionOpenRequest,
   EbHistorySessionOpenResult,
@@ -437,4 +445,182 @@ export async function recoveryListContext(tx: EbTransaction, principal: EbPrinci
     ? await tx.sql.all<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? AND session_id=? ORDER BY operation_id", principal.engagementId, request.sessionId)
     : await tx.sql.all<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? ORDER BY session_id,operation_id", principal.engagementId);
   return { operations: rows.map(compactionOutput) };
+}
+
+export type EbHistoryRecallCursorState = {
+  v: 1;
+  operation: "eb.history.recall";
+  principalId: string;
+  engagementId: string;
+  sessionId: string;
+  artifactRef: string;
+  policyRevision: number;
+  offset: number;
+  readSeq: number;
+};
+
+type RecallCatalogRow = {
+  content_ref?: string;
+  history_content_class?: string;
+  category?: string;
+  payload_kind?: string;
+  storage_mode?: string;
+  media_type?: string;
+  content_status?: string;
+  integrity_status?: string;
+  content_hash?: string;
+  byte_length?: number;
+  work_run_id?: string | null;
+};
+
+export type PreparedHistoryRecall = {
+  sessionId: string;
+  artifactRef: string;
+  offset: number;
+  length: number;
+  totalBytes: number;
+  contentHash: string;
+  contentStatus: string;
+  policyRevision: number;
+  readSeq: number;
+  indexStatus: string;
+  incomplete: boolean;
+};
+
+/** Recall cursors are host-issued, HMAC-signed authorization tickets; the internal chunk cursor never crosses this boundary. */
+export function encodeHistoryRecallCursor(state: EbHistoryRecallCursorState, secret: Buffer): string {
+  const body = Buffer.from(JSON.stringify(state), "utf8").toString("base64url");
+  const signature = createHmac("sha256", secret).update(body).digest("base64url");
+  return `v1.${body}.${signature}`;
+}
+
+export function decodeHistoryRecallCursor(value: string, secret: Buffer): EbHistoryRecallCursorState {
+  const [version, body, signature, extra] = value.split(".");
+  if (version !== "v1" || !body || !signature || extra) throw new InvalidCursorError("invalid history recall cursor");
+  const expected = createHmac("sha256", secret).update(body).digest();
+  const supplied = Buffer.from(signature, "base64url");
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new InvalidCursorError("invalid history recall cursor");
+  try {
+    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (parsed.v !== 1 || parsed.operation !== "eb.history.recall") throw new Error();
+    return parsed as unknown as EbHistoryRecallCursorState;
+  } catch {
+    throw new InvalidCursorError("invalid history recall cursor");
+  }
+}
+
+async function requireRecallSession(tx: EbTransaction, principal: EbPrincipal, sessionId: string): Promise<{ mode: string; work_run_id: string | null; attempt_id: string | null; generation: number | null; owner_host: string | null }> {
+  const session = await requireSession(tx, principal, sessionId);
+  if (session.mode !== "run-bound" && session.mode !== "host-session") throw new DomainError("authorization_error", "历史回忆会话模式无效");
+  return session;
+}
+
+async function requireRecallNotRevoked(tx: EbTransaction, principal: EbPrincipal, sessionId: string): Promise<void> {
+  const revoked = await tx.sql.get("SELECT 1 AS revoked FROM eb_history_recall_dispositions WHERE engagement_id=? AND session_id=? AND principal_id=? AND disposition='revoked'", principal.engagementId, sessionId, principal.id);
+  if (revoked) throw new DomainError("authorization_error", "历史回忆读取权限已被当前授权撤销");
+}
+
+async function recallCatalogRow(tx: EbTransaction, principal: EbPrincipal, sessionId: string, artifactRef: string): Promise<RecallCatalogRow> {
+  if (!artifactRef.trim() || artifactRef.length > 512) throw new DomainError("validation_error", "回忆 artifactRef 无效");
+  const row = await tx.sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND session_id=? AND content_ref=?", principal.engagementId, sessionId, artifactRef);
+  if (!row) throw new DomainError("authorization_error", "回忆工件不属于当前会话授权范围");
+  const body = parseJson<RecallCatalogRow>(row.body, "回忆 Artifact 目录");
+  if (body.history_content_class !== "execution_history") throw new DomainError("authorization_error", "回忆工件未标记为执行历史");
+  if (body.category === "task_credential" || body.payload_kind !== "text" || body.storage_mode !== "taric_stored") throw new DomainError("authorization_error", "回忆工件类别不在只读回忆合同内");
+  if (typeof body.content_hash !== "string" || !/^sha256:[a-f0-9]{64}$/.test(body.content_hash) || !Number.isSafeInteger(body.byte_length) || body.byte_length! < 0) throw new DomainError("conflict", "回忆工件元数据损坏");
+  return body;
+}
+
+async function recallIndexStatus(tx: EbTransaction, principal: EbPrincipal, sessionId: string): Promise<{ indexStatus: string; incomplete: boolean }> {
+  const row = await tx.sql.get<{ index_status?: string }>("SELECT index_status FROM artifact_history_watermarks WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
+  const indexStatus = row?.index_status ?? "unavailable";
+  return { indexStatus, incomplete: indexStatus !== "current" };
+}
+
+export async function prepareHistoryRecall(tx: EbTransaction, principal: EbPrincipal, request: EbHistoryRecallRequest, cursorSecret: Buffer): Promise<PreparedHistoryRecall | EbHistoryRecallResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  const session = await requireRecallSession(tx, principal, request.sessionId);
+  await requireRecallNotRevoked(tx, principal, request.sessionId);
+  const artifact = await recallCatalogRow(tx, principal, request.sessionId, request.artifactRef);
+  if (session.work_run_id !== null && artifact.work_run_id != null && artifact.work_run_id !== session.work_run_id) throw new DomainError("authorization_error", "回忆工件不属于当前执行会话");
+  const policyRevision = await tx.engagementRevision(principal.engagementId);
+  const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))?.seq ?? 0);
+  const index = await recallIndexStatus(tx, principal, request.sessionId);
+  const limitations: string[] = [...index.incomplete ? ["history_index_offline"] : []];
+  const gap = (reason: string): EbHistoryRecallResult => ({ sessionId: request.sessionId, artifactRef: request.artifactRef, availability: "unavailable", disposition: "active", data: "", offset: 0, byteLength: 0, totalBytes: artifact.byte_length!, contentHash: artifact.content_hash!, nextCursor: null, limitations: [...limitations, reason], incomplete: true, indexStatus: index.indexStatus });
+  if (artifact.content_status !== "available" || artifact.integrity_status !== "verified") return gap("artifact_content_unavailable");
+  if (artifact.byte_length === 0) return { sessionId: request.sessionId, artifactRef: request.artifactRef, availability: "available", disposition: "active", data: "", offset: 0, byteLength: 0, totalBytes: 0, contentHash: artifact.content_hash!, nextCursor: null, limitations, incomplete: index.incomplete, indexStatus: index.indexStatus };
+  const requestedLength = request.length ?? 16 * 1024;
+  if (!Number.isSafeInteger(requestedLength) || requestedLength < 1 || requestedLength > 16 * 1024) throw new DomainError("validation_error", "回忆单页长度必须介于 1 与 16384 字节之间");
+  let offset = request.offset ?? 0;
+  if (request.cursor) {
+    const cursor = decodeHistoryRecallCursor(request.cursor, cursorSecret);
+    if (cursor.principalId !== principal.id || cursor.engagementId !== principal.engagementId || cursor.sessionId !== request.sessionId || cursor.artifactRef !== request.artifactRef) throw new InvalidCursorError("history recall cursor is bound to another request");
+    if (cursor.policyRevision !== policyRevision) throw new InvalidCursorError("history recall cursor policy revision has changed");
+    if (request.offset !== undefined && request.offset !== cursor.offset) throw new InvalidCursorError("history recall cursor offset mismatch");
+    offset = cursor.offset;
+  }
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= artifact.byte_length!) throw new DomainError("validation_error", "回忆 offset 超出工件边界");
+  return { sessionId: request.sessionId, artifactRef: request.artifactRef, offset, length: requestedLength, totalBytes: artifact.byte_length!, contentHash: artifact.content_hash!, contentStatus: artifact.content_status!, policyRevision, readSeq, indexStatus: index.indexStatus, incomplete: index.incomplete };
+}
+
+export async function commitHistoryRecall(tx: EbTransaction, principal: EbPrincipal, request: EbHistoryRecallRequest, prepared: PreparedHistoryRecall, page: { byte_offset?: number; byte_length?: number; data?: string; content_hash?: string }, cursorSecret: Buffer): Promise<EbHistoryRecallResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  await requireRecallSession(tx, principal, request.sessionId);
+  await requireRecallNotRevoked(tx, principal, request.sessionId);
+  const artifact = await recallCatalogRow(tx, principal, request.sessionId, request.artifactRef);
+  if (artifact.content_hash !== prepared.contentHash || artifact.byte_length !== prepared.totalBytes || artifact.content_status !== "available" || artifact.integrity_status !== "verified") throw new DomainError("conflict", "回忆工件在分页期间发生变化");
+  const policyRevision = await tx.engagementRevision(principal.engagementId);
+  if (policyRevision !== prepared.policyRevision) throw new InvalidCursorError("history recall policy revision has changed");
+  const index = await recallIndexStatus(tx, principal, request.sessionId);
+  const offset = Number(page.byte_offset ?? prepared.offset);
+  const byteLength = Number(page.byte_length ?? 0);
+  if (!Number.isSafeInteger(offset) || offset !== prepared.offset || !Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > 16 * 1024 || offset + byteLength > prepared.totalBytes) throw new DomainError("conflict", "回忆分页回执超出授权读取范围");
+  if (page.content_hash !== prepared.contentHash) throw new DomainError("conflict", "回忆分页内容摘要不匹配");
+  const nextOffset = offset + byteLength;
+  const nextCursor = nextOffset < prepared.totalBytes
+    ? encodeHistoryRecallCursor({ v: 1, operation: "eb.history.recall", principalId: principal.id, engagementId: principal.engagementId, sessionId: request.sessionId, artifactRef: request.artifactRef, policyRevision, offset: nextOffset, readSeq: prepared.readSeq }, cursorSecret)
+    : null;
+  tx.auditMetadata = { session_id: request.sessionId, artifact_ref: request.artifactRef, byte_offset: offset, byte_length: byteLength, content_hash: prepared.contentHash };
+  return { sessionId: request.sessionId, artifactRef: request.artifactRef, availability: "available", disposition: "active", data: String(page.data ?? ""), offset, byteLength, totalBytes: prepared.totalBytes, contentHash: prepared.contentHash, nextCursor, limitations: index.incomplete ? ["history_index_offline"] : [], incomplete: index.incomplete, indexStatus: index.indexStatus };
+}
+
+export async function searchHistoryCandidates(tx: EbTransaction, principal: EbPrincipal, request: EbHistorySearchRequest): Promise<{ indexStatus: string }> {
+  requirePrincipalScope(principal, request.engagementId);
+  if (request.branchId !== undefined && request.branchId !== "main") throw new DomainError("validation_error", "历史回忆搜索只支持 main 分支");
+  if (!request.query.trim() || request.query.length > 256) throw new DomainError("validation_error", "历史搜索 query 必须是 1..256 字符");
+  if (request.limit !== undefined && (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 100)) throw new DomainError("validation_error", "历史搜索 limit 必须介于 1 与 100");
+  await requireRecallSession(tx, principal, request.sessionId);
+  await requireRecallNotRevoked(tx, principal, request.sessionId);
+  const index = await recallIndexStatus(tx, principal, request.sessionId);
+  return { indexStatus: index.indexStatus };
+}
+
+export async function bindSearchEventIds(tx: EbTransaction, principal: EbPrincipal, sessionId: string, items: Array<{ eventId: string | null; artifactRef: string; snippet: string }>): Promise<EbHistorySearchItem[]> {
+  await requireRecallNotRevoked(tx, principal, sessionId);
+  const bound: EbHistorySearchItem[] = [];
+  for (const item of items) {
+    if (item.eventId === null) {
+      const row = await tx.sql.get<{ event_id: string }>("SELECT event_id FROM events WHERE event_type='artifact.content.committed' AND subject_id=? ORDER BY commit_seq LIMIT 1", item.artifactRef);
+      bound.push({ eventId: row?.event_id ?? null, artifactRef: item.artifactRef, snippet: item.snippet });
+    } else bound.push(item);
+  }
+  return bound;
+}
+
+export async function disposeHistoryRecall(tx: EbTransaction, principal: EbPrincipal, request: EbHistoryDispositionRequest): Promise<EbHistoryDispositionResult> {
+  if (principal.role !== "operator" || principal.engagementId !== request.engagementId) throw new DomainError("authorization_error", "历史回忆处置只接受当前项目操作员");
+  const prior = await priorRequest(tx, principal, "eb.history.disposition", request as unknown as JsonObject);
+  if (prior) return prior as unknown as EbHistoryDispositionResult;
+  const session = await tx.sql.get<{ mode: string; owner_host: string | null }>("SELECT mode,owner_host FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, request.sessionId);
+  if (!session) throw new DomainError("authorization_error", "历史回忆会话没有持久 Artifact 绑定");
+  const target = request.principalId ?? session.owner_host;
+  if (!target || !target.trim()) throw new DomainError("validation_error", "历史回忆处置缺少目标主机");
+  const recordedAt = new Date().toISOString();
+  await tx.sql.run("INSERT INTO eb_history_recall_dispositions(engagement_id,session_id,principal_id,disposition,request_id,recorded_at,body) VALUES(?,?,?,?,?,?,?) ON CONFLICT(engagement_id,session_id,principal_id) DO UPDATE SET disposition=excluded.disposition,request_id=excluded.request_id,recorded_at=excluded.recorded_at,body=excluded.body",
+    principal.engagementId, request.sessionId, target, "revoked", request.requestId, recordedAt, canonicalJson({ action: request.action, principalId: target, requestId: request.requestId }));
+  tx.auditMetadata = { session_id: request.sessionId, disposition: "revoked", principal_id: target };
+  const output: EbHistoryDispositionResult = { sessionId: request.sessionId, disposition: "revoked", principalId: target, recordedAt };
+  await rememberRequest(tx, principal, "eb.history.disposition", request as unknown as JsonObject, output as unknown as JsonObject);
+  return output;
 }

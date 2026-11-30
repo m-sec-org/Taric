@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:8cde40e6117e272c679df89ddff664067cc6ec0dea0f50613181cbf661971c33",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/25",
+      "implementation_digest": "sha256:611f30a931b442552b48c341c929fc859a32983d2fdbc34fa9af6708bc981d2c",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/26",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -118,7 +118,10 @@
         "eb.context.operation.get",
         "eb.context.abort",
         "eb.context.recovery.list",
-        "eb.context.query"
+        "eb.context.query",
+        "eb.history.recall",
+        "eb.history.search",
+        "eb.history.disposition"
       ],
       "evidence": [
         "packages/driver-bun-sqlite/test/ez-buddy-activation.test.ts",
@@ -130,9 +133,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/29",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/29",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/25",
+      "version": "ez-buddy-workbench/30",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/30",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/26",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -411,7 +414,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/29",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/30",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -2903,6 +2906,70 @@
       "idempotent": false,
       "mutates_authority": false,
       "engagement_scoped": true
+    },
+    {
+      "operation": "eb.history.recall",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebHistoryRecallRequest",
+      "response_schema": "ebHistoryRecallResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unavailable_host",
+        "conflict",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.history.search",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebHistorySearchRequest",
+      "response_schema": "ebHistorySearchResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unavailable_host",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.history.disposition",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebHistoryDispositionRequest",
+      "response_schema": "ebHistoryDispositionResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unavailable_host",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
     },
     {
       "operation": "engagement.init",

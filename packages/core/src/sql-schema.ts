@@ -2,7 +2,7 @@ import { SCHEMA_VERSION } from "@taric/schemas";
 import type { PostgresQueryable } from "./sql-driver.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/25";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/26";
 /** 两条 PostgreSQL 布局门共享只读检查；不创建或修复关系。 */
 export async function missingPlannerAuthorizationSelectionLayout(client: PostgresQueryable, schema: string, columns: readonly { table_name: string; column_name: string; data_type?: string }[]): Promise<string[]> {
   const table = "eb_planner_authorization_selections";
@@ -142,6 +142,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS eb_final_stop ON eb_runtime_effects(run_id,att
       CREATE TABLE IF NOT EXISTS eb_summary_manifests (engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, manifest_id TEXT NOT NULL, operation_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(engagement_id,session_id,manifest_id), UNIQUE(engagement_id,session_id,operation_id));
       CREATE TABLE IF NOT EXISTS eb_context_revisions (engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(engagement_id,session_id,revision));
       CREATE TABLE IF NOT EXISTS eb_context_heads (engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(engagement_id,session_id));
+      CREATE TABLE IF NOT EXISTS eb_history_recall_dispositions (engagement_id TEXT NOT NULL, session_id TEXT NOT NULL, principal_id TEXT NOT NULL, disposition TEXT NOT NULL CHECK(disposition IN ('revoked','restored')), request_id TEXT NOT NULL, recorded_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(engagement_id,session_id,principal_id));
 CREATE TABLE IF NOT EXISTS eb_reconciliation_receipts (signature TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, manager_epoch INTEGER NOT NULL, revision INTEGER NOT NULL, receipt TEXT NOT NULL, used_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reader_pins (snapshot_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, generation INTEGER NOT NULL, read_seq INTEGER NOT NULL, committed_seq INTEGER NOT NULL, projected_seq INTEGER NOT NULL, indexed_seq INTEGER NOT NULL, read_time TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
 `;
