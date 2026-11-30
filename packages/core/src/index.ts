@@ -45,3 +45,4 @@ export { buildScopeArtifact, nativeScopePolicy, DEFAULT_TRANSPORT_POLICY } from 
 export { coverageStatus } from "./ez-buddy/engagement-coverage.js";
 export { renderAuthorityMarkdown } from "./ez-buddy/reporting.js";
 export { plannerSnapshotDigests, PLANNER_SNAPSHOT_DOMAINS } from "./ez-buddy/planner-snapshot.js";
+export { EZ_STATE_FOLD_POLICY, planStateFold, commitStateFold, expandStateFold, resurrectStateFold, queryStateFold, sealStateFold, syncStateFoldNodes } from "./ez-buddy/state-fold.js";

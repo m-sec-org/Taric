@@ -29,9 +29,16 @@ export async function prepareDecisionFor(f, p, kind = "dispatch", options = {}, 
   const first = await f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "read", snapshotId: queued.snapshotId, snapshotDigest: queued.snapshotDigest, limit: 2 });
   const frozen = await collectPlannerPages(f, p, first);
   const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: queued.jobId });
+  await options.afterClaim?.(f, p, execution);
   const sessionId = `规划模型-${execution.fence.attemptId}`;
   await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
-  const messages = [{ role: "system", content: system, timestamp: 0 }, { role: "user", content: [{ type: "text", text: canonicalJson({ version: "eb.planner.model-input/1", snapshot: { header: first.header, items: frozen.items } }) }], timestamp: 1 }];
+  let userText = canonicalJson({ version: "eb.planner.model-input/1", snapshot: { header: first.header, items: frozen.items } });
+  if (options.compact) {
+    const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: first.header.snapshotId });
+    if (sealed.status !== "sealed") throw new Error(`封板未产生紧凑视图：${sealed.status}`);
+    userText = sealed.prompt;
+  }
+  const messages = [{ role: "system", content: system, timestamp: 0 }, { role: "user", content: [{ type: "text", text: userText }], timestamp: 1 }];
   const append = (sequence, previousHash, message) => f.dispatch("eb.history.append", p.host, { engagementId: p.engagementId, requestId: uuidv7(), sessionId, branchId: "main", sequence, previousHash, event: { type: "message_end", message } });
   const user = await append(1, null, messages[1]);
   await f.dispatch("eb.context.install", p.host, { engagementId: p.engagementId, requestId: uuidv7(), sessionId, expectedRevision: 0, sourceWatermark: 1, messages });

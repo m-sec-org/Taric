@@ -5114,6 +5114,12 @@
         },
         "tokenMeterDigest": {
           "$ref": "#/$defs/sha256"
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "state_fold"
+          ]
         }
       },
       "required": [
@@ -8327,6 +8333,18 @@
           "properties": {
             "reason": {
               "const": "input_too_large"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "const": "mandatory_input_too_large"
             }
           },
           "required": [
@@ -23268,6 +23286,1099 @@
         "principalId",
         "recordedAt"
       ]
+    },
+
+    "ebStateFoldPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "ez-state-fold-policy/1"
+        },
+        "coldAfterPlanningRounds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "minColdNodes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "foldCooldownMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxSummaryBlocks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxSummaryTextBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "compactInputLimitBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "version",
+        "coldAfterPlanningRounds",
+        "minColdNodes",
+        "foldCooldownMs",
+        "maxSummaryBlocks",
+        "maxSummaryTextBytes",
+        "compactInputLimitBytes"
+      ]
+    },
+    "ebStateFoldNodeKind": {
+      "type": "string",
+      "enum": [
+        "asset",
+        "assignment"
+      ]
+    },
+    "ebStateFoldPlanGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "groupKey": {
+          "type": "string",
+          "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$|^assignment:none$"
+        },
+        "nodeKind": {
+          "$ref": "#/$defs/ebStateFoldNodeKind"
+        },
+        "assetId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "minItems": 1,
+          "maxItems": 4096
+        },
+        "sourceDigest": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "groupKey",
+        "nodeKind",
+        "assetId",
+        "sourceNodeIds",
+        "sourceDigest"
+      ]
+    },
+    "ebStateFoldPlanRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.plan/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "requestId"
+      ]
+    },
+    "ebStateFoldPlanResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.plan/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "planningRound": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "policy": {
+          "$ref": "#/$defs/ebStateFoldPolicy"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "cooldown_active",
+            "idle",
+            "pending"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "incremental",
+            "full"
+          ]
+        },
+        "cooldownRemainingMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lastFoldedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coldNodeCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "deferredColdNodeCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "activeProtectedNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "maxItems": 4096
+        },
+        "undigestedLeadIds": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "pendingGroups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebStateFoldPlanGroup"
+          },
+          "maxItems": 4096
+        },
+        "pendingSources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebStateFoldNodeSource"
+          },
+          "maxItems": 65536
+        },
+        "reusableSummaryIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{6,128}$"
+          },
+          "maxItems": 4096
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "planningRound",
+        "policy",
+        "status",
+        "mode",
+        "cooldownRemainingMs",
+        "lastFoldedAt",
+        "coldNodeCount",
+        "deferredColdNodeCount",
+        "activeProtectedNodeIds",
+        "undigestedLeadIds",
+        "pendingGroups",
+        "pendingSources",
+        "reusableSummaryIds"
+      ]
+    },
+    "ebStateFoldNodeSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+        },
+        "nodeKind": {
+          "$ref": "#/$defs/ebStateFoldNodeKind"
+        },
+        "assetId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "body": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "nodeId",
+        "nodeKind",
+        "assetId",
+        "body"
+      ]
+    },
+    "ebStateFoldCommitGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "groupKey": {
+          "type": "string",
+          "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$|^assignment:none$"
+        },
+        "nodeKind": {
+          "$ref": "#/$defs/ebStateFoldNodeKind"
+        },
+        "assetId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "minItems": 1,
+          "maxItems": 4096
+        },
+        "sourceDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "summaryId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{6,128}$"
+        },
+        "summaryText": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "recoveryEntries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "minItems": 0,
+          "maxItems": 4096
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "minItems": 0,
+          "maxItems": 4096
+        },
+        "providerAttemptId": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "groupKey",
+        "nodeKind",
+        "assetId",
+        "sourceNodeIds",
+        "sourceDigest",
+        "summaryId",
+        "summaryText",
+        "recoveryEntries",
+        "limitations",
+        "providerAttemptId"
+      ]
+    },
+    "ebStateFoldCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.commit/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "planningRound": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "incremental",
+            "full"
+          ]
+        },
+        "policyVersion": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "jobId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebStateFoldCommitGroup"
+          },
+          "minItems": 0,
+          "maxItems": 4096
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "requestId",
+        "planningRound",
+        "mode",
+        "policyVersion",
+        "jobId",
+        "fence",
+        "groups"
+      ]
+    },
+    "ebStateFoldCommitResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.commit/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "planningRound": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "incremental",
+            "full"
+          ]
+        },
+        "committedSummaryIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{6,128}$"
+          },
+          "maxItems": 4096
+        },
+        "reusedSummaryIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{6,128}$"
+          },
+          "maxItems": 4096
+        },
+        "supersededSummaryIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{6,128}$"
+          },
+          "maxItems": 4096
+        },
+        "retiredSummaryIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{6,128}$"
+          },
+          "maxItems": 4096
+        },
+        "foldedNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "maxItems": 4096
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "planningRound",
+        "mode",
+        "committedSummaryIds",
+        "reusedSummaryIds",
+        "supersededSummaryIds",
+        "retiredSummaryIds",
+        "foldedNodeIds",
+        "committedAt"
+      ]
+    },
+    "ebStateFoldSummaryState": {
+      "type": "string",
+      "enum": [
+        "active",
+        "superseded_partial",
+        "retired"
+      ]
+    },
+    "ebStateFoldSummaryView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summaryId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{6,128}$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "incremental",
+            "full"
+          ]
+        },
+        "policyVersion": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "groupKey": {
+          "type": "string",
+          "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$|^assignment:none$"
+        },
+        "nodeKind": {
+          "$ref": "#/$defs/ebStateFoldNodeKind"
+        },
+        "assetId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "minItems": 1,
+          "maxItems": 4096
+        },
+        "sourceDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "state": {
+          "$ref": "#/$defs/ebStateFoldSummaryState"
+        },
+        "digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "summaryText": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "recoveryEntries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "minItems": 0,
+          "maxItems": 4096
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "minItems": 0,
+          "maxItems": 4096
+        },
+        "createdAtRound": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expand": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "const": "eb.state.fold.expand"
+            },
+            "engagementId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "summaryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{6,128}$"
+            }
+          },
+          "required": [
+            "operation",
+            "engagementId",
+            "summaryId"
+          ]
+        }
+      },
+      "required": [
+        "summaryId",
+        "mode",
+        "policyVersion",
+        "groupKey",
+        "nodeKind",
+        "assetId",
+        "sourceNodeIds",
+        "sourceDigest",
+        "state",
+        "digest",
+        "summaryText",
+        "recoveryEntries",
+        "limitations",
+        "createdAtRound",
+        "createdAt",
+        "expand"
+      ]
+    },
+    "ebStateFoldExpandRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.expand/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "summaryId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{6,128}$"
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "summaryId"
+      ]
+    },
+    "ebStateFoldExpandResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.expand/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "summary": {
+          "$ref": "#/$defs/ebStateFoldSummaryView"
+        },
+        "nodes": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "nodeId": {
+                "type": "string",
+                "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+              },
+              "nodeKind": {
+                "$ref": "#/$defs/ebStateFoldNodeKind"
+              },
+              "assetId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "body": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "nodeId",
+              "nodeKind",
+              "assetId",
+              "body"
+            ]
+          }
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "summary",
+        "nodes"
+      ]
+    },
+    "ebStateFoldResurrectRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.resurrect/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "nodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "minItems": 1,
+          "maxItems": 4096
+        },
+        "reason": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "requestId",
+        "nodeIds",
+        "reason"
+      ]
+    },
+    "ebStateFoldResurrectResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.resurrect/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "planningRound": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "resurrectedNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "maxItems": 4096
+        },
+        "supersededSummaryIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{6,128}$"
+          },
+          "maxItems": 4096
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "planningRound",
+        "resurrectedNodeIds",
+        "supersededSummaryIds"
+      ]
+    },
+    "ebStateFoldQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.query/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "version",
+        "engagementId"
+      ]
+    },
+    "ebStateFoldQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.query/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "planningRound": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "undigestedLeadIds": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "foldedNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "maxItems": 4096
+        },
+        "resurrectedNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$"
+          },
+          "maxItems": 4096
+        },
+        "summaries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebStateFoldSummaryView"
+          },
+          "maxItems": 4096
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "planningRound",
+        "undigestedLeadIds",
+        "foldedNodeIds",
+        "resurrectedNodeIds",
+        "summaries"
+      ]
+    },
+    "ebStateFoldSealRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.seal/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "requestId",
+        "snapshotId"
+      ]
+    },
+    "ebStateFoldSealResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.state.fold.seal/1"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "snapshotDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "sealed",
+            "full_view_fallback",
+            "mandatory_input_too_large"
+          ]
+        },
+        "promptDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mandatoryByteLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "omittedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "version",
+        "engagementId",
+        "snapshotId",
+        "snapshotDigest",
+        "status",
+        "promptDigest",
+        "byteLength",
+        "mandatoryByteLength",
+        "omittedCount",
+        "prompt",
+        "committedAt"
+      ]
+    },
+    "ebPlannerCompactModelInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "eb.planner.model-input/2"
+        },
+        "snapshot": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "header": {
+              "$ref": "#/$defs/plannerSnapshotHeader"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plannerSnapshotItem"
+              },
+              "minItems": 0,
+              "maxItems": 100000
+            }
+          },
+          "required": [
+            "header",
+            "items"
+          ]
+        },
+        "undigestedLeads": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "total": {
+              "const": 0
+            },
+            "topK": {
+              "type": "array",
+              "maxItems": 0
+            },
+            "authorityHook": {
+              "const": "eb.lead.undigested:task-9"
+            }
+          },
+          "required": [
+            "total",
+            "topK",
+            "authorityHook"
+          ]
+        },
+        "resumeDelta": {
+          "type": "object"
+        },
+        "foldSummaries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "summaryId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{6,128}$"
+              },
+              "groupKey": {
+                "type": "string",
+                "pattern": "^(asset|assignment):[A-Za-z0-9_-]{1,128}$|^assignment:none$"
+              },
+              "state": {
+                "$ref": "#/$defs/ebStateFoldSummaryState"
+              },
+              "digest": {
+                "$ref": "#/$defs/sha256"
+              },
+              "summaryText": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "recoveryEntries": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                },
+                "minItems": 0,
+                "maxItems": 4096
+              },
+              "limitations": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                },
+                "minItems": 0,
+                "maxItems": 4096
+              },
+              "expand": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "eb.state.fold.expand"
+                  },
+                  "engagementId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "summaryId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{6,128}$"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "engagementId",
+                  "summaryId"
+                ]
+              }
+            },
+            "required": [
+              "summaryId",
+              "groupKey",
+              "state",
+              "digest",
+              "summaryText",
+              "recoveryEntries",
+              "limitations",
+              "expand"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 64
+        },
+        "omissions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "omittedCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "omittedRanges": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "domain": {
+                    "$ref": "#/$defs/nonEmptyString"
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "firstId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "lastId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "digest": {
+                    "$ref": "#/$defs/sha256"
+                  }
+                },
+                "required": [
+                  "domain",
+                  "count",
+                  "firstId",
+                  "lastId",
+                  "digest"
+                ]
+              }
+            },
+            "expandableSummaryIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{6,128}$"
+              },
+              "maxItems": 64
+            },
+            "declared": {
+              "const": true
+            }
+          },
+          "required": [
+            "omittedCount",
+            "omittedRanges",
+            "expandableSummaryIds",
+            "declared"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "snapshot",
+        "undigestedLeads",
+        "resumeDelta",
+        "foldSummaries",
+        "omissions"
+      ]
     }
+
   }
 }

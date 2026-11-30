@@ -25,7 +25,7 @@ export type PlannerStoredCommitResult = PlannerCommitResult | (PlannerCommitResu
   | { kind: "dispatch"; effect: { kind: "assignment"; assignmentId: string; jobId: string; workItemId: string } }
   | { kind: "hold"; effect: { kind: "none" } }
 ));
-export type PlannerProgressObservation = { reason: "input_too_large" } | { reason: "reservation_unavailable"; sessionId: string; inputContextRevision: number } | { reason: "output_invalid"; providerAttemptId: string; sessionId: string; assistantSequence: number } | { reason: "interrupted"; stage: "initialize" | "provider" | "history" | "commit" };
+export type PlannerProgressObservation = { reason: "input_too_large" } | { reason: "mandatory_input_too_large" } | { reason: "reservation_unavailable"; sessionId: string; inputContextRevision: number } | { reason: "output_invalid"; providerAttemptId: string; sessionId: string; assistantSequence: number } | { reason: "interrupted"; stage: "initialize" | "provider" | "history" | "commit" };
 export type PlannerProgressRequest = { version: "eb.planner.progress/1"; engagementId: string; requestId: string; jobId: string; fence: EbFence; observation: PlannerProgressObservation };
 export type PlannerProgressReceipt = { version: "eb.planner.progress/1"; engagementId: string; jobId: string; progressId: string; observedAt: string; principalId: string; attribution: "host_observed"; observation: PlannerProgressObservation };
 export type PlannerQueryRequest = { version: "eb.planner.query/1"; engagementId: string; jobId: string };

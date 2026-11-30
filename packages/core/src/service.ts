@@ -4,6 +4,7 @@ import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, i
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
 import { commitReportQa, commitReportWriter, finalizationPreflight, prepareReportInputs, readReportInputs, assertSameReportInputs, freezeSource, openSource, pageSource, publishReport, queryFinalization, queryReportArtifact, queryReportRevision, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
+import { planStateFold, commitStateFold, expandStateFold, resurrectStateFold, queryStateFold, sealStateFold } from "./ez-buddy/state-fold.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
 import { beginToolAction, unknownToolAction, queryToolAction, rejectToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
 import { controlEngagement, queryResumeReceipt } from "./ez-buddy/engagement-control.js";
@@ -2130,6 +2131,12 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.planner.progress") return recordPlannerProgress(tx, actor, request as unknown as import("@taric/schemas").PlannerProgressRequest);
                         if (operation === "eb.planner.tick") return plannerTick(tx, actor, request as unknown as import("@taric/schemas").EbPlannerTickRequest, ezBuddy!);
                         if (operation === "eb.planner.snapshot") return plannerSnapshot(tx, actor, request as unknown as import("@taric/schemas").EbPlannerSnapshotRequest, ezBuddy!);
+                        if (operation === "eb.state.fold.plan") return planStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldPlanRequest);
+                        if (operation === "eb.state.fold.commit") return commitStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldCommitRequest);
+                        if (operation === "eb.state.fold.expand") return expandStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldExpandRequest);
+                        if (operation === "eb.state.fold.resurrect") return resurrectStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldResurrectRequest);
+                        if (operation === "eb.state.fold.query") return queryStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldQueryRequest);
+                        if (operation === "eb.state.fold.seal") return sealStateFold(tx, actor, request as unknown as import("@taric/schemas").EbStateFoldSealRequest);
                         if (operation === "eb.candidate.intake") return intakeCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateIntakeRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.manifest") return readCandidateManifest(tx, actor, request as unknown as import("@taric/schemas").EbCandidateManifestRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.barrier") return readCandidateBarrier(tx, actor, request as unknown as import("@taric/schemas").EbCandidateBarrierRequest) as unknown as JsonObject;

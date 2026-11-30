@@ -15,6 +15,7 @@ import { digest, canonicalJson } from "./digest.js";
 import { boardSnapshot, type BoardRow } from "./board.js";
 import { candidateManifestItem, type CandidateRow } from "./candidates.js";
 import type { EzBuddyConfiguration } from "./types.js";
+import { syncStateFoldNodes } from "./state-fold.js";
 
 export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate"] as const;
 const OPERATION = "eb.planner.snapshot";
@@ -234,6 +235,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   const context = await plannerAuthorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
+  await syncStateFoldNodes(tx, principal.engagementId, items);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];
   const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: ["observer"] };
   const header = { ...body, ...plannerSnapshotDigests(body, items) };

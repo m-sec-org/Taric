@@ -59,7 +59,13 @@ export async function frozenPlannerInput(tx: EbTransaction, principal: EbPrincip
   for (const item of items) validateContract("plannerSnapshotItem", item);
   const { snapshotDigest, semanticDigest, ...body } = header;
   if (!equal(plannerSnapshotDigests(body, items), { snapshotDigest, semanticDigest }) || items.length !== header.totalItems || snapshotDigest !== input.snapshotDigest || semanticDigest !== input.semanticDigest || header.controlRevision !== input.controlRevision || header.productRevision !== input.productRevision || header.scopeRevision !== input.scopeRevision || header.planRevision !== input.planRevision || header.processingAuthorizationRef !== input.processingAuthorizationRef || header.policyDigest !== input.policyDigest || header.managerEpoch !== input.managerEpoch || header.executionGeneration !== input.executionGeneration) reject("原规划输入与完整冻结快照不符");
-  return { header, items, prompt: canonicalJson(json({ version: "eb.planner.model-input/1", snapshot: { header, items } })) };
+  const fullPrompt = canonicalJson(json({ version: "eb.planner.model-input/1", snapshot: { header, items } }));
+  const seal = await tx.sql.get<{ status: string; prompt: string | null; prompt_digest: string; byte_length: number; snapshot_digest: string }>("SELECT status,prompt,prompt_digest,byte_length,snapshot_digest FROM eb_state_fold_seals WHERE engagement_id=? AND snapshot_id=?", principal.engagementId, input.snapshotId);
+  if (seal && seal.status === "sealed" && seal.prompt !== null) {
+    if (seal.snapshot_digest !== input.snapshotDigest || digest(seal.prompt) !== seal.prompt_digest || Buffer.byteLength(seal.prompt, "utf8") > 49152 || seal.byte_length !== Buffer.byteLength(seal.prompt, "utf8")) reject("封板紧凑输入与冻结快照或摘要不符");
+    return { header, items, prompt: seal.prompt };
+  }
+  return { header, items, prompt: fullPrompt };
 }
 
 export function plannerContentFromAssistant(message: JsonObject): PlannerDecisionContent {
@@ -109,7 +115,7 @@ async function inputContext(tx: EbTransaction, principal: EbPrincipal, job: JobR
 
 async function settledAssistant(tx: EbTransaction, principal: EbPrincipal, job: JobRow, sessionId: string, sequence: number, providerAttemptId: string, allowError = false) {
   const provider = await tx.sql.get<{ body: string; status: string; job_id: string; host_id: string; run_id: string; attempt_id: string; generation: number; model_digest: string; request_digest: string; evidence_ref: string }>("SELECT * FROM eb_provider_requests WHERE engagement_id=? AND provider_attempt_id=?", principal.engagementId, providerAttemptId);
-  const count = await tx.sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM eb_provider_requests WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
+  const count = await tx.sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM eb_provider_requests WHERE engagement_id=? AND job_id=? AND (json_extract(body,'$.request.purpose') IS NULL OR json_extract(body,'$.request.purpose')<>'state_fold')", principal.engagementId, job.job_id);
   if (!provider || !(provider.status === "completed" || allowError && provider.status === "error") || provider.job_id !== job.job_id || provider.host_id !== principal.id || provider.run_id !== job.active_run_ref || count?.count !== 1) reject("规划决定缺少唯一真实已结算 Provider");
   const session = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
   if (!session || session.mode !== "run-bound" || session.work_run_id !== provider.run_id || session.attempt_id !== provider.attempt_id || session.generation !== provider.generation || session.owner_host !== principal.id) reject("规划归档会话不属于真实Provider执行");
@@ -165,11 +171,15 @@ export async function recordPlannerProgress(tx: EbTransaction, principal: EbPrin
   const prior = await priorRequest(tx, principal, "eb.planner.progress", json(request) as JsonObject);
   if (prior) return prior;
   if (await tx.sql.get("SELECT 1 FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id)) reject("已提交决定不能被观察覆盖");
+  const nonFoldProviderForAttempt = () => tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND attempt_id=? AND (json_extract(body,'$.request.purpose') IS NULL OR json_extract(body,'$.request.purpose')<>'state_fold')", principal.engagementId, request.fence.attemptId);
   if (reason === "input_too_large") {
-    if ((await frozenPlannerInput(tx, principal, input)).prompt.length <= 65536 || await tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND attempt_id=?", principal.engagementId, request.fence.attemptId)) reject("输入超限观察缺少真实证据");
+    if ((await frozenPlannerInput(tx, principal, input)).prompt.length <= 65536 || await nonFoldProviderForAttempt()) reject("输入超限观察缺少真实证据");
+  } else if (reason === "mandatory_input_too_large") {
+    const seal = await tx.sql.get<{ status: string }>("SELECT status FROM eb_state_fold_seals WHERE engagement_id=? AND snapshot_id=?", principal.engagementId, input.snapshotId);
+    if (!seal || seal.status !== "mandatory_input_too_large" || await nonFoldProviderForAttempt()) reject("必留区超限观察缺少真实封板证据");
   } else if (reason === "reservation_unavailable") {
     await inputContext(tx, principal, job, input, observation.sessionId, observation.inputContextRevision);
-    if (await tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND attempt_id=?", principal.engagementId, request.fence.attemptId)) reject("预留观察已经存在真实请求");
+    if (await nonFoldProviderForAttempt()) reject("预留观察已经存在真实请求");
   } else if (reason === "output_invalid") {
     const settled = await settledAssistant(tx, principal, job, observation.sessionId, observation.assistantSequence, observation.providerAttemptId, true);
     let invalid = false;
