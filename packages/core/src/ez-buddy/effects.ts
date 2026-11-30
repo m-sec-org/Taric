@@ -5,6 +5,7 @@ import type { EbTransaction } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { transactionStore } from "./transaction.js";
 import { requireNewExecution, requireControl, priorRequest, rememberRequest, validateJobProcessingBinding } from "./processing-authorization.js";
+import { autoDeferExhaustedLeads } from "./leads.js";
 import { canonicalJson, digest } from "./digest.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 
@@ -195,6 +196,17 @@ export async function reconcileExecution(tx: EbTransaction, principal: EbPrincip
   if (plannerJob && plannerJob.result_ref === null && plannerJob.status !== "completed") {
     const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=NULL WHERE job_id=? AND status IN ('running','failed')", plannerJob.job_id);
     if (changed.changes !== 1) throw new DomainError("stale_version", "Planner 失败收口 CAS 失败");
+  }
+  // Solver 物理确认后的即时收口：释放并发槽并关闭分派（与 planner-tick 的兜底清理幂等互补）。
+  // 只在持久物理清理证明核验通过后执行；线索按既有 autoDefer 合同保留，绝不删除。
+  const solverJob = await tx.sql.get<{ job_id: string; status: string }>("SELECT job_id,status FROM eb_jobs WHERE engagement_id=? AND active_run_ref=? AND kind='solver'", principal.engagementId, request.fence.runId);
+  if (solverJob && solverJob.status !== "completed") {
+    const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL,next_attempt_at=NULL WHERE job_id=? AND status<>'completed'", solverJob.job_id);
+    if (changed.changes === 1) {
+      await tx.sql.run("UPDATE eb_assignments SET phase='cancelled',revision=revision+1 WHERE engagement_id=? AND job_id=? AND phase='executing'", principal.engagementId, solverJob.job_id);
+      const cancelled = await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_assignments WHERE engagement_id=? AND job_id=?", principal.engagementId, solverJob.job_id);
+      if (cancelled) await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
+    }
   }
   return rememberRequest(tx, principal, op, request, { executionTerminal: true, launchAllowed: false, receiptRef: row.receipt_ref!, runStatus });
 }

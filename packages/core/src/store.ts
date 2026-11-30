@@ -3,6 +3,7 @@ import { assertWorkbenchActive } from "./ez-buddy/engagement.js";
 import { operationContract } from "@taric/schemas";
 import { processingRunBinding, requireNewExecution } from "./ez-buddy/processing-authorization.js";
 import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
+import { digest as ebDigest } from "./ez-buddy/digest.js";
 import { createEbTransaction } from "./ez-buddy/transaction.js";
 import { settleToolReservation } from "./ez-buddy/provider-budget.js";
 import type { EbTransaction } from "./ez-buddy/transaction.js";
@@ -3375,7 +3376,7 @@ export class AuthorityStore {
                 throw new ContractValidationError("authorization_error", "checkpoint owner and lease must match the active host attestation");
             if (Number(checkpoint.source_read_seq) > currentSeq || Number(contextManifest.read_seq) !== Number(checkpoint.source_read_seq) || typeof contextManifest.context_snapshot_id !== "string" || typeof contextManifest.builder_version !== "string")
                 throw new ContractValidationError("validation_error", "checkpoint requires a verifiable fixed context snapshot manifest");
-            const saved: Record<string, unknown> = { ...checkpoint, checkpoint_id: checkpointId, run_id: runId, base_read_seq: row.read_seq };
+            const saved: Record<string, unknown> = { ...checkpoint, checkpoint_id: checkpointId, run_id: runId, base_read_seq: row.read_seq, checkpoint_digest: ebDigest(checkpoint as import("@taric/schemas").JsonValue) };
             const checkpointRecord: Record<string, unknown> = {
                 ...checkpoint,
                 id: checkpointId,

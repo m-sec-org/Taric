@@ -1739,6 +1739,13 @@ export interface ContractTypeMap {
   ebEffectResult: EbEffectResult;
   ebExecutionReconcileRequest: EbExecutionReconcileRequest;
   ebExecutionReconcileResult: EbExecutionReconcileResult;
+  ebCheckpointCommitRequest: EbCheckpointCommitRequest;
+  ebCheckpointLatestRequest: EbCheckpointLatestRequest;
+  ebRunReclaimRequest: EbRunReclaimRequest;
+  ebRunRelayRequest: EbRunRelayRequest;
+  ebRunRelayQueryRequest: EbRunRelayQueryRequest;
+  ebCandidateConsumerRecoverRequest: EbCandidateConsumerRecoverRequest;
+  ebProcessingQueryRequest: EbProcessingQueryRequest;
   ebRecoveryEntry: EbRecoveryEntry;
   ebSpoolProof: EbSpoolProof;
   ebRecoveryIngestRequest: EbRecoveryIngestRequest;
@@ -1851,6 +1858,13 @@ export type EbEffectAckRequest = EbCurrentManager & EbEffectTarget & { claimRef:
 export type EbEffectResult = { effectId: string; status: "requested" | "applying" | "applied" | "failed" | "unknown"; physicalIdentity: EbRuntimeIdentity; receiptRef: string | null };
 export type EbExecutionReconcileRequest = EbCurrentManager & { fence: EbFence; effectId: string; claimRef: string; observation: EbPhysicalProof; outcome: "failed" | "cancelled" | "lost" };
 export type EbExecutionReconcileResult = { executionTerminal: true; launchAllowed: false; receiptRef: string; runStatus: "completed" | "failed" | "cancelled" | "lost" };
+export type EbCheckpointCommitRequest = { engagementId: string; runId: string; generation: number; checkpoint: JsonObject };
+export type EbCheckpointLatestRequest = { engagementId: string; runId: string };
+export type EbRunReclaimRequest = EbCurrentManager & { runId: string };
+export type EbRunRelayRequest = EbCurrentManager & { predecessorRunId: string; decision: "relay" | "block"; reason: string };
+export type EbRunRelayQueryRequest = { engagementId: string; predecessorRunId?: string; successorJobId?: string };
+export type EbCandidateConsumerRecoverRequest = EbCurrentManager;
+export type EbProcessingQueryRequest = { engagementId: string; authorizationRef: string };
 export type EbRecoveryEntry = { entryId: string; kind: "envelope" | "report" | "history" | "action_receipt"; byteHash: string; byteLength: number; sourceSessionId: string; branchId: string | null; fromSequence: number | null; throughSequence: number | null; actionId: string | null };
 export type EbSpoolProof = { engagementId: string; assignmentId: string; fence: EbFence; sourceRecoveryIncarnation: string; deliveryId: string; reportRequestId: string; payloadHash: string; capturedAt: string; hostId: string; bootId: string; supervisorIncarnation: string; entries: EbRecoveryEntry[]; receiptId: string; signature: string };
 export type EbRecoveryIngestRequest = EbCurrentManager & { spoolProof: EbSpoolProof; entryId: string; path: string };

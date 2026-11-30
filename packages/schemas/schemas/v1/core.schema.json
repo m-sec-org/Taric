@@ -25774,6 +25774,200 @@
         "derivationAttempts",
         "reason"
       ]
+    },
+    "ebCheckpointCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/ebJsonObject"
+        }
+      },
+      "required": [
+        "engagementId",
+        "runId",
+        "generation",
+        "checkpoint"
+      ]
+    },
+    "ebCheckpointLatestRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "runId"
+      ]
+    },
+    "ebRunReclaimRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "managerEpoch",
+        "recoveryIncarnation",
+        "runId"
+      ]
+    },
+    "ebRunRelayRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "predecessorRunId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "enum": [
+            "relay",
+            "block"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "managerEpoch",
+        "recoveryIncarnation",
+        "predecessorRunId",
+        "decision",
+        "reason"
+      ]
+    },
+    "ebRunRelayQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "predecessorRunId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "successorJobId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebCandidateConsumerRecoverRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "managerEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "recoveryIncarnation": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "managerEpoch",
+        "recoveryIncarnation"
+      ]
+    },
+    "ebProcessingQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "authorizationRef": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "authorizationRef"
+      ]
     }
   }
 }

@@ -16,6 +16,8 @@ import type { CreateEngagementInput } from "@taric/schemas";
 import { recoveryBinding, prepareRecoveryIngest, completeRecoveryIngest, prepareRecoveryCommit, verifyRecoveryBytes, commitRecovery } from "./ez-buddy/recovery.js";
 import type { EbRecoveryIngestRequest, EbRecoveryCommitRequest } from "@taric/schemas";
 import { requestEffect, claimEffect, ackEffect, reconcileExecution } from "./ez-buddy/effects.js";
+import { commitEbCheckpoint, latestEbCheckpoint } from "./ez-buddy/checkpoint.js";
+import { reclaimExpiredRun, decideRunRelay, queryRunRelay, recoverCandidateConsumers, queryProcessingAuthorization } from "./ez-buddy/control.js";
 import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecutionReconcileRequest } from "@taric/schemas";
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
@@ -2031,6 +2033,9 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         const evidenced = await verifyToolEvidence(attributed, (source, chunk_cursor) => artifactStore.readBounded({ engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, ...(chunk_cursor ? { chunk_cursor } : {}), max_response_bytes: 16384, principal_id: actor.id }));
                         return { ok: true as const, data: await store.withEzBuddyTransaction(actor, operation, async tx => { await checkLifecycleSession(tx); return commitToolResult(tx, actor, input, evidenced); }) };
                     }
+                    if (operation === "eb.checkpoint.commit") {
+                        return { ok: true as const, data: await commitEbCheckpoint(store, actor, request as unknown as import("@taric/schemas").EbCheckpointCommitRequest) };
+                    }
                     if (operation === "eb.provider.settle") {
                         const input = request as unknown as import("@taric/schemas").EbProviderSettleRequest;
                         const prepared = await store.withEzBuddyTransaction(actor, "eb.provider.query", async tx => { await checkLifecycleSession(tx); return prepareProviderSettlement(tx, actor, input); });
@@ -2104,6 +2109,12 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.effect.claim") return claimEffect(tx, actor, request as unknown as EbEffectClaimRequest);
                         if (operation === "eb.effect.ack") return ackEffect(tx, actor, request as unknown as EbEffectAckRequest, ezBuddy);
                         if (operation === "eb.execution.reconcile") return reconcileExecution(tx, actor, request as unknown as EbExecutionReconcileRequest, ezBuddy);
+                        if (operation === "eb.checkpoint.latest") return latestEbCheckpoint(tx, actor, request as unknown as import("@taric/schemas").EbCheckpointLatestRequest);
+                        if (operation === "eb.run.reclaim") return reclaimExpiredRun(tx, actor, request as unknown as import("@taric/schemas").EbRunReclaimRequest);
+                        if (operation === "eb.run.relay") return decideRunRelay(tx, actor, request as unknown as import("@taric/schemas").EbRunRelayRequest);
+                        if (operation === "eb.run.relay.query") return queryRunRelay(tx, actor, request as unknown as import("@taric/schemas").EbRunRelayQueryRequest);
+                        if (operation === "eb.candidate.consumer.recover") return recoverCandidateConsumers(tx, actor, request as unknown as import("@taric/schemas").EbCandidateConsumerRecoverRequest);
+                        if (operation === "eb.processing.query") return queryProcessingAuthorization(tx, actor, request as unknown as import("@taric/schemas").EbProcessingQueryRequest);
                         if (operation === "eb.report.accept") return acceptReport(tx, actor, request as unknown as EbReportAcceptRequest, verifiedReport!, testHooks);
                         if (operation === "eb.report.query") return queryReport(tx, actor, String(request.requestId));
                         if (operation === "eb.review.freeze") return freezeReview(tx, actor, request as EbReviewFreezeRequest, verifiedReview!, testHooks);

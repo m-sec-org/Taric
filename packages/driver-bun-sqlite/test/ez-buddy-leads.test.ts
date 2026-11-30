@@ -29,7 +29,7 @@ async function leadFixture(f: Parameters<Parameters<typeof withEbAuthority>[0]>[
 }
 
 test("线索域操作注册为严格 Authority 合同", () => {
-  expect(operationContract("eb.lead.intake")).toMatchObject({ roles: ["host"], request: "ebLeadIntakeRequest", response: "ebLeadIntakeResult", idempotent: true, mutates_authority: true, extension_contract_version: "ez-buddy-workbench/33" });
+  expect(operationContract("eb.lead.intake")).toMatchObject({ roles: ["host"], request: "ebLeadIntakeRequest", response: "ebLeadIntakeResult", idempotent: true, mutates_authority: true, extension_contract_version: "ez-buddy-workbench/34" });
   expect(operationContract("eb.lead.query")).toMatchObject({ roles: ["host", "operator"], mutates_authority: false });
   expect(operationContract("eb.lead.dispose")).toMatchObject({ roles: ["operator"], mutates_authority: true });
   expect(operationContract("eb.lead.retention")).toMatchObject({ roles: ["host", "operator"], mutates_authority: false });
