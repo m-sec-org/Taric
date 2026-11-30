@@ -385,22 +385,18 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
   }
   const mandatory: PlannerSnapshotItem[] = [];
   const optional: PlannerSnapshotItem[] = [];
-  const omitted: Array<{ domain: string; id: string; value?: JsonValue }> = [];
   const boardOmitted: JsonObject[] = [];
   for (const item of items) {
     const value = item.value as JsonObject;
     if (item.domain === "asset") {
-      if (foldedAssets.has(item.id)) omitted.push({ domain: item.domain, id: item.id, value: json(value) });
-      else mandatory.push(item);
+      if (!foldedAssets.has(item.id)) mandatory.push(item);
     } else if (item.domain === "assignment") {
-      if (foldedAssignments.has(item.id)) omitted.push({ domain: item.domain, id: item.id, value: json(value) });
-      else mandatory.push(item);
+      if (!foldedAssignments.has(item.id)) mandatory.push(item);
     } else if (item.domain === "job") {
-      if (foldedJobs.has(item.id)) omitted.push({ domain: item.domain, id: item.id, value: json(value) });
-      else mandatory.push(item);
+      if (!foldedJobs.has(item.id)) mandatory.push(item);
     } else if (item.domain === "coverage") {
       const actionable = (value.gaps as JsonValue[]).length > 0 || UNTESTED.includes(String(value.status));
-      if (foldedAssets.has(String(value.assetId)) && !actionable) omitted.push({ domain: item.domain, id: item.id, value: json(value) });
+      if (foldedAssets.has(String(value.assetId)) && !actionable) { /* 省略：由 keptKeys 差集声明 */ }
       else if (!actionable) optional.push(item);
       else mandatory.push(item);
     } else if (item.domain === "test_item") {
@@ -427,7 +423,7 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
   const serialize = (keptOptional: PlannerSnapshotItem[], keptSummaries: typeof summaryEntries, resume: JsonObject): { prompt: string; omittedCount: number } => {
     const keptItems = sortItems([...mandatory, ...keptOptional]);
     const keptKeys = new Set(keptItems.map(itemKey));
-    const omittedItems = [...omitted, ...items.filter(item => !keptKeys.has(itemKey(item))).map(item => ({ domain: item.domain, id: item.id, value: json(item.value) }))];
+    const omittedItems = items.filter(item => !keptKeys.has(itemKey(item))).map(item => ({ domain: item.domain, id: item.id, value: json(item.value) }));
     const keptSummaryIds = new Set(keptSummaries.map(entry => entry.summaryId));
     const omittedSummaries = activeSummaries.filter(row => !keptSummaryIds.has(row.summary_id)).map(row => ({ summaryId: row.summary_id, digest: summaryView(row, engagementId).digest }));
     const ranges = omittedRanges(omittedItems, boardOmitted, omittedSummaries);
