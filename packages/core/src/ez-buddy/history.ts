@@ -340,12 +340,14 @@ export async function prepareContext(tx: EbTransaction, principal: EbPrincipal, 
 
 export async function recordContextSummary(tx: EbTransaction, principal: EbPrincipal, request: EbContextSummaryRecordRequest): Promise<EbContextSummaryRecordResult> {
   requirePrincipalScope(principal, request.engagementId);
+  requireFence(request.fence);
   const prior = await priorRequest(tx, principal, "eb.context.summary.record", request as unknown as JsonObject);
   if (prior) return prior as unknown as EbContextSummaryRecordResult;
   const row = await tx.sql.get<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? AND session_id=? AND operation_id=?", principal.engagementId, request.sessionId, request.operationId);
   if (!row) throw new DomainError("conflict", "压缩操作不存在");
   if (row.state === "committed" || row.state === "aborted") throw new DomainError("conflict", "压缩操作已处置");
   if (row.state !== "prepared") throw new DomainError("conflict", "摘要已记录");
+  if (canonicalJson(request.fence) !== row.fence_body) throw new DomainError("authorization_error", "摘要请求与压缩操作 fence 不符");
   const host = parseJson<JsonObject>(row.host_sections, "hostSections");
   const sections = request.summary.sections;
   if (!sections || typeof sections !== "object" || Array.isArray(sections)) throw new DomainError("validation_error", "摘要 sections 无效");
@@ -374,6 +376,11 @@ export async function commitContext(tx: EbTransaction, principal: EbPrincipal, r
   if (!row) throw new DomainError("conflict", "压缩操作不存在");
   if (row.state === "aborted") throw new DomainError("conflict", "压缩操作已终止");
   if (row.state !== "summary_generated" && row.state !== "committed") throw new DomainError("conflict", "压缩操作尚未生成摘要");
+  if (canonicalJson(request.fence) !== row.fence_body) throw new DomainError("authorization_error", "压缩提交与操作 fence 不符");
+  const sessionFence = await tx.sql.get<{ body: string }>("SELECT body FROM eb_history_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, request.sessionId);
+  if (!sessionFence) throw new DomainError("conflict", "压缩会话不存在");
+  const sessionBody = parseJson<{ fence: EbFence | null }>(sessionFence.body, "压缩会话");
+  if (!sessionBody.fence || digest(sessionBody.fence) !== digest(request.fence)) throw new DomainError("authorization_error", "压缩提交与会话 fence 不符");
   if (row.state === "committed") return parseJson<EbContextCommitResult>(row.body, "压缩提交结果");
   if (row.summary_manifest_id !== request.summaryManifestId) throw new DomainError("conflict", "提交与摘要 manifest 不匹配");
   const manifest = await tx.sql.get<{ body: string }>("SELECT body FROM eb_summary_manifests WHERE engagement_id=? AND session_id=? AND manifest_id=?", principal.engagementId, request.sessionId, request.summaryManifestId);

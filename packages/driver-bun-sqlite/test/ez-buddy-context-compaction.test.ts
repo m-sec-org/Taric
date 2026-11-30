@@ -89,7 +89,7 @@ test("summary record preserves host sections and rejects a model rewrite", async
       baseRevision: 0, retainFromEventId: second.ref, throughSequence: 2, hostSections,
     });
     const summaryManifestId = uuidv7();
-    const request = { engagementId: f.engagementId, requestId: uuidv7(), sessionId: report.sessionId, operationId: prepared.operationId, summaryManifestId, summary: { version: "ez-summary-manifest/1", sections: summarySections(), discardedPolicy: { retainFromEventId: second.ref }, originalEventIds: prepared.originalEventIds } };
+    const request = { engagementId: f.engagementId, requestId: uuidv7(), sessionId: report.sessionId, operationId: prepared.operationId, summaryManifestId, fence: report.execution.fence, summary: { version: "ez-summary-manifest/1", sections: summarySections(), discardedPolicy: { retainFromEventId: second.ref }, originalEventIds: prepared.originalEventIds } };
     const recorded = await f.dispatch("eb.context.summary.record", f.host, request);
     expect(recorded).toMatchObject({ state: "summary_generated", summaryManifestId });
     await expect(f.dispatch("eb.context.summary.record", f.host, { ...request, requestId: uuidv7(), summary: { ...request.summary, sections: { ...summarySections(), scope: { scopeRevision: "forged" } } } })).rejects.toMatchObject({ code: "conflict" });
@@ -108,6 +108,7 @@ test("commit CAS installs one revision and keeps the committed fact after abort"
     const summaryManifestId = uuidv7();
     await f.dispatch("eb.context.summary.record", f.host, {
       engagementId: f.engagementId, requestId: uuidv7(), sessionId: report.sessionId, operationId: prepared.operationId, summaryManifestId,
+      fence: report.execution.fence,
       summary: { version: "ez-summary-manifest/1", sections: summarySections(), discardedPolicy: { retainFromEventId: second.ref }, originalEventIds: prepared.originalEventIds },
     });
     const messages = [{ role: "system", content: [], timestamp: 1 }, { role: "user", content: [{ type: "text", text: "开始" }], timestamp: 1 }];

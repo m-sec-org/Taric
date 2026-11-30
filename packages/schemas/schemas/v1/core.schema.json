@@ -22718,6 +22718,9 @@
         },
         "summary": {
           "$ref": "#/$defs/ebSummaryManifest"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
         }
       },
       "required": [
@@ -22726,7 +22729,8 @@
         "sessionId",
         "operationId",
         "summaryManifestId",
-        "summary"
+        "summary",
+        "fence"
       ]
     },
     "ebContextSummaryRecordResult": {
