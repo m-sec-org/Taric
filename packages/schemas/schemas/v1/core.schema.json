@@ -19077,7 +19077,7 @@
         },
         "sourceRefs": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 0,
           "maxItems": 32,
           "items": {
             "$ref": "#/$defs/ebCandidateSourceRef"
