@@ -65,6 +65,8 @@ export const apiErrorCodes = [
   "qa_not_independent",
   "qa_required",
   "report_not_published",
+  "history_ingest_gap",
+  "invalid_compaction_boundary",
 ] as const;
 export type ApiErrorCode = (typeof apiErrorCodes)[number];
 
@@ -210,6 +212,15 @@ const builtinOperationContracts: OperationContract[] = [
   { operation: "eb.history.append", roles: ["host"], request: "ebHistoryAppendRequest", response: "ebHistoryAppendResult", errors: [...COMMON_WRITE_ERRORS], idempotent: true, mutates_authority: true, engagement_scoped: true },
   { operation: "eb.history.barrier", roles: ["host"], request: "ebHistoryBarrierRequest", response: "ebHistoryBarrierResult", errors: [...COMMON_READ_ERRORS, "conflict"], idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.context.install", roles: ["host"], request: "ebContextInstallRequest", response: "ebContextInstallResult", errors: [...COMMON_WRITE_ERRORS], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.history.session.open", roles: ["host"], request: "ebHistorySessionOpenRequest", response: "ebHistorySessionOpenResult", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.history.branch.create", roles: ["host"], request: "ebHistoryBranchCreateRequest", response: "ebHistoryBranchCreateResult", errors: COMMON_WRITE_ERRORS, idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.history.frontier", roles: ["host"], request: "ebHistoryFrontierRequest", response: "ebHistoryFrontierResult", errors: [...COMMON_READ_ERRORS, "history_ingest_gap"], idempotent: false, mutates_authority: false, engagement_scoped: true },
+  { operation: "eb.context.prepare", roles: ["host"], request: "ebContextPrepareRequest", response: "ebContextPrepareResult", errors: [...COMMON_WRITE_ERRORS, "history_ingest_gap", "invalid_compaction_boundary"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.context.summary.record", roles: ["host"], request: "ebContextSummaryRecordRequest", response: "ebContextSummaryRecordResult", errors: [...COMMON_WRITE_ERRORS, "invalid_compaction_boundary"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.context.commit", roles: ["host"], request: "ebContextCommitRequest", response: "ebContextCommitResult", errors: [...COMMON_WRITE_ERRORS, "history_ingest_gap"], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.context.operation.get", roles: ["host"], request: "ebContextOperationGetRequest", response: "ebContextOperationState", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },
+  { operation: "eb.context.abort", roles: ["host"], request: "ebContextAbortRequest", response: "ebContextOperationState", errors: [...COMMON_WRITE_ERRORS], idempotent: true, mutates_authority: true, engagement_scoped: true },
+  { operation: "eb.context.recovery.list", roles: ["host"], request: "ebContextRecoveryListRequest", response: "ebContextRecoveryListResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "eb.context.query", roles: ["host"], request: "ebContextQueryRequest", response: "ebContextQueryResult", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },
   { operation: "engagement.init", roles: ["operator"], request: "engagementInitRequest", response: "apiSuccess", errors: COMMON_WRITE_ERRORS, idempotent: false, mutates_authority: true, engagement_scoped: false },
   { operation: "engagement.status", roles: ["model", "host", "operator"], request: "engagementStatusRequest", response: "apiSuccess", errors: COMMON_READ_ERRORS, idempotent: false, mutates_authority: false, engagement_scoped: true },

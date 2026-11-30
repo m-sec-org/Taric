@@ -91,7 +91,7 @@ export type EbAuthorityActivateRequest = { engagementId: string; requestId: stri
 export type EbAuthorityReadyRequest = { engagementId: string; requestId: string; expectedRevision: number; managerEpoch: number; reconciliationReceipt: EbReconciliationReceipt };
 export type EbAuthorityResult = { managerEpoch: number; revision: number; executionGeneration: number };
 export type EbProviderBudget = { tokens: number; bytes: number; costMicros: number };
-export type EbProviderBeginRequest = { engagementId: string; requestId: string; providerAttemptId: string; jobId: string; runId: string; attemptId: string; generation: number; managerEpoch: number; requestDigest: string; modelDigest: string; approvalRef: string; rateVersion: string; currency: string; deadlineAt: string; reserve: EbProviderBudget };
+export type EbProviderBeginRequest = { engagementId: string; requestId: string; providerAttemptId: string; jobId: string; runId: string; attemptId: string; generation: number; managerEpoch: number; requestDigest: string; modelDigest: string; approvalRef: string; rateVersion: string; currency: string; deadlineAt: string; reserve: EbProviderBudget; tokenMeterDigest?: Sha256 };
 export type EbProviderUsage = EbProviderBudget & { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; tokenSource: "provider"; byteSource: "transport"; costSource: "approved_rate"; rateVersion: string; currency: string; evidenceRef: string };
 export type EbProviderSettleRequest = { engagementId: string; requestId: string; providerAttemptId: string; expectedRevision: number; usage: EbProviderUsage; outcome: "completed" | "error"; terminalDigest: string };
 export type EbProviderUnknownRequest = { engagementId: string; requestId: string; providerAttemptId: string; expectedRevision: number; reason: string };
@@ -156,6 +156,25 @@ export type EbContextQueryRequest = {
   sessionId: string;
 };
 export type EbContextQueryResult = EbContextInstallResult;
+export type EbHistorySessionOpenRequest = { engagementId: Uuid; requestId: string; sessionId: string; fence: EbFence };
+export type EbHistorySessionOpenResult = { sessionId: string; branchId: "main"; activeBranch: "main"; revision: number; sourceWatermark: number; state: "open" };
+export type EbHistoryBranchCreateRequest = { engagementId: Uuid; requestId: string; sessionId: string; branchId: string; parentBranchId: "main"; forkEventId: string };
+export type EbHistoryBranchCreateResult = { sessionId: string; branchId: string; parentBranchId: "main"; forkEventId: string; activeBranch: "main" };
+export type EbHistoryFrontierRequest = { engagementId: Uuid; sessionId: string; branchId: "main" };
+export type EbHistoryFrontierResult = { sessionId: string; branchId: "main"; activeBranch: "main"; durableThrough: number; durableHead: Sha256 | null; gaps: number[]; authorityReadSeq: number; executionReadSeq: number; artifactCatalogWatermark: number; artifactIndexWatermark: number; indexStatus: string; sidecarStatus: string; incomplete: boolean };
+export type EbContextPrepareRequest = { engagementId: Uuid; requestId: string; sessionId: string; operationId: string; fence: EbFence; baseRevision: number; retainFromEventId: string; throughSequence: number; hostSections: JsonObject };
+export type EbContextPrepareResult = { sessionId: string; operationId: string; state: "prepared"; baseRevision: number; retainFromEventId: string; throughSequence: number; originalEventIds: string[]; retainedEventIds: string[]; discardedEventIds: string[]; hostSections: JsonObject };
+export type EbSummaryManifest = { version: "ez-summary-manifest/1"; sections: JsonObject; discardedPolicy: JsonObject; originalEventIds: string[] };
+export type EbContextSummaryRecordRequest = { engagementId: Uuid; requestId: string; sessionId: string; operationId: string; summaryManifestId: string; summary: EbSummaryManifest };
+export type EbContextSummaryRecordResult = { sessionId: string; operationId: string; state: "summary_generated"; summaryManifestId: string };
+export type EbContextCommitRequest = { engagementId: Uuid; requestId: string; sessionId: string; operationId: string; fence: EbFence; baseRevision: number; summaryManifestId: string; context: JsonObject };
+export type EbContextCommitResult = EbContextInstallResult & { summaryManifestId: string; originalEventIds: string[] };
+export type EbContextOperationGetRequest = { engagementId: Uuid; sessionId: string; operationId: string };
+export type EbContextOperationState = { sessionId: string; operationId: string; state: "prepared" | "summary_generated" | "committed" | "aborted"; baseRevision: number; retainFromEventId: string; throughSequence: number; originalEventIds: string[]; retainedEventIds: string[]; discardedEventIds: string[]; summaryManifestId: string | null; contextRevision: number | null };
+export type EbContextAbortRequest = { engagementId: Uuid; requestId: string; sessionId: string; operationId: string; reason: string };
+export type EbContextRecoveryListRequest = { engagementId: Uuid; sessionId?: string };
+export type EbContextRecoveryListResult = { operations: EbContextOperationState[] };
+
 
 export type Uuid = string;
 export type Timestamp = string;

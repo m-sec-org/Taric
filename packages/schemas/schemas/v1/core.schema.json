@@ -4192,7 +4192,10 @@
           ]
         },
         "availability": {
-          "enum": ["expired", "unavailable"]
+          "enum": [
+            "expired",
+            "unavailable"
+          ]
         }
       },
       "required": [
@@ -5099,6 +5102,9 @@
         },
         "reserve": {
           "$ref": "#/$defs/ebProviderBudget"
+        },
+        "tokenMeterDigest": {
+          "$ref": "#/$defs/sha256"
         }
       },
       "required": [
@@ -22322,6 +22328,672 @@
         "coverageBindings",
         "reports",
         "nextReportRevision"
+      ]
+    },
+    "ebHistorySessionOpenRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "sessionId",
+        "fence"
+      ]
+    },
+    "ebHistorySessionOpenResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "branchId": {
+          "const": "main"
+        },
+        "activeBranch": {
+          "const": "main"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sourceWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "const": "open"
+        }
+      },
+      "required": [
+        "sessionId",
+        "branchId",
+        "activeBranch",
+        "revision",
+        "sourceWatermark",
+        "state"
+      ]
+    },
+    "ebHistoryBranchCreateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "branchId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "parentBranchId": {
+          "const": "main"
+        },
+        "forkEventId": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "sessionId",
+        "branchId",
+        "parentBranchId",
+        "forkEventId"
+      ]
+    },
+    "ebHistoryBranchCreateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "branchId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "parentBranchId": {
+          "const": "main"
+        },
+        "forkEventId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "activeBranch": {
+          "const": "main"
+        }
+      },
+      "required": [
+        "sessionId",
+        "branchId",
+        "parentBranchId",
+        "forkEventId",
+        "activeBranch"
+      ]
+    },
+    "ebHistoryFrontierRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "branchId": {
+          "const": "main"
+        }
+      },
+      "required": [
+        "engagementId",
+        "sessionId",
+        "branchId"
+      ]
+    },
+    "ebHistoryFrontierResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "branchId": {
+          "const": "main"
+        },
+        "activeBranch": {
+          "const": "main"
+        },
+        "durableThrough": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "durableHead": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "authorityReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executionReadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactCatalogWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifactIndexWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "indexStatus": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "sidecarStatus": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "incomplete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId",
+        "branchId",
+        "activeBranch",
+        "durableThrough",
+        "durableHead",
+        "gaps",
+        "authorityReadSeq",
+        "executionReadSeq",
+        "artifactCatalogWatermark",
+        "artifactIndexWatermark",
+        "indexStatus",
+        "sidecarStatus",
+        "incomplete"
+      ]
+    },
+    "ebContextPrepareRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "baseRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "retainFromEventId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "throughSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hostSections": {
+          "$ref": "#/$defs/ebJsonObject"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "sessionId",
+        "operationId",
+        "fence",
+        "baseRevision",
+        "retainFromEventId",
+        "throughSequence",
+        "hostSections"
+      ]
+    },
+    "ebContextPrepareResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "state": {
+          "const": "prepared"
+        },
+        "baseRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "retainFromEventId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "throughSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "originalEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "retainedEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "discardedEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "hostSections": {
+          "$ref": "#/$defs/ebJsonObject"
+        }
+      },
+      "required": [
+        "sessionId",
+        "operationId",
+        "state",
+        "baseRevision",
+        "retainFromEventId",
+        "throughSequence",
+        "originalEventIds",
+        "retainedEventIds",
+        "discardedEventIds",
+        "hostSections"
+      ]
+    },
+    "ebSummaryManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "ez-summary-manifest/1"
+        },
+        "sections": {
+          "$ref": "#/$defs/ebJsonObject"
+        },
+        "discardedPolicy": {
+          "$ref": "#/$defs/ebJsonObject"
+        },
+        "originalEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "sections",
+        "discardedPolicy",
+        "originalEventIds"
+      ]
+    },
+    "ebContextSummaryRecordRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "summaryManifestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "summary": {
+          "$ref": "#/$defs/ebSummaryManifest"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "sessionId",
+        "operationId",
+        "summaryManifestId",
+        "summary"
+      ]
+    },
+    "ebContextSummaryRecordResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "state": {
+          "const": "summary_generated"
+        },
+        "summaryManifestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "sessionId",
+        "operationId",
+        "state",
+        "summaryManifestId"
+      ]
+    },
+    "ebContextCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "fence": {
+          "$ref": "#/$defs/ebFence"
+        },
+        "baseRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "summaryManifestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "context": {
+          "$ref": "#/$defs/ebJsonObject"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "sessionId",
+        "operationId",
+        "fence",
+        "baseRevision",
+        "summaryManifestId",
+        "context"
+      ]
+    },
+    "ebContextCommitResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sourceWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebJsonValue"
+          }
+        },
+        "summaryManifestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "originalEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        }
+      },
+      "required": [
+        "sessionId",
+        "revision",
+        "digest",
+        "sourceWatermark",
+        "messages",
+        "summaryManifestId",
+        "originalEventIds"
+      ]
+    },
+    "ebContextOperationGetRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "engagementId",
+        "sessionId",
+        "operationId"
+      ]
+    },
+    "ebContextOperationState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "state": {
+          "enum": [
+            "prepared",
+            "summary_generated",
+            "committed",
+            "aborted"
+          ]
+        },
+        "baseRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "retainFromEventId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "throughSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "originalEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "retainedEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "discardedEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "summaryManifestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contextRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "operationId",
+        "state",
+        "baseRevision",
+        "retainFromEventId",
+        "throughSequence",
+        "originalEventIds",
+        "retainedEventIds",
+        "discardedEventIds",
+        "summaryManifestId",
+        "contextRevision"
+      ]
+    },
+    "ebContextAbortRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "reason": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "sessionId",
+        "operationId",
+        "reason"
+      ]
+    },
+    "ebContextRecoveryListRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebContextRecoveryListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebContextOperationState"
+          }
+        }
+      },
+      "required": [
+        "operations"
       ]
     }
   }

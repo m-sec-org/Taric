@@ -51,7 +51,7 @@ import { ArtifactContentStore, ARTIFACT_CHUNK_BYTES, type ArtifactBeginInput, ty
 import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { loadPinnedQualityReleaseActivation } from "./quality-release-activation.js";
-import { appendHistory, historyBarrier, installContext, queryContext } from "./ez-buddy/history.js";
+import { abortContext, appendHistory, commitContext, createHistoryBranch, getContextOperation, historyBarrier, historyFrontier, installContext, openHistorySession, prepareContext, queryContext, recordContextSummary, recoveryListContext } from "./ez-buddy/history.js";
 import type { EbContextInstallRequest, EbContextQueryRequest, EbHistoryAppendRequest, EbHistoryBarrierRequest, JsonObject } from "@taric/schemas";
 export { API_CONTRACT_VERSION };
 export type PrincipalRole = "model" | "host" | "reviewer" | "writer" | "operator";
@@ -2082,6 +2082,15 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.authority.activate") return activateAuthority(tx, actor, request as unknown as EbAuthorityActivateRequest, ezBuddy);
                         if (operation === "eb.authority.ready") return readyAuthority(tx, actor, request as unknown as EbAuthorityReadyRequest, ezBuddy);
                         if (operation === "eb.history.append") return appendHistory(tx, actor, request as unknown as EbHistoryAppendRequest) as unknown as JsonObject;
+                        if (operation === "eb.history.session.open") return openHistorySession(tx, actor, request as unknown as import("@taric/schemas").EbHistorySessionOpenRequest) as unknown as JsonObject;
+                        if (operation === "eb.history.branch.create") return createHistoryBranch(tx, actor, request as unknown as import("@taric/schemas").EbHistoryBranchCreateRequest) as unknown as JsonObject;
+                        if (operation === "eb.history.frontier") return historyFrontier(tx, actor, request as unknown as import("@taric/schemas").EbHistoryFrontierRequest) as unknown as JsonObject;
+                        if (operation === "eb.context.prepare") return prepareContext(tx, actor, request as unknown as import("@taric/schemas").EbContextPrepareRequest) as unknown as JsonObject;
+                        if (operation === "eb.context.summary.record") return recordContextSummary(tx, actor, request as unknown as import("@taric/schemas").EbContextSummaryRecordRequest) as unknown as JsonObject;
+                        if (operation === "eb.context.commit") return commitContext(tx, actor, request as unknown as import("@taric/schemas").EbContextCommitRequest) as unknown as JsonObject;
+                        if (operation === "eb.context.operation.get") return getContextOperation(tx, actor, request as unknown as import("@taric/schemas").EbContextOperationGetRequest) as unknown as JsonObject;
+                        if (operation === "eb.context.abort") return abortContext(tx, actor, request as unknown as import("@taric/schemas").EbContextAbortRequest) as unknown as JsonObject;
+                        if (operation === "eb.context.recovery.list") return recoveryListContext(tx, actor, request as unknown as import("@taric/schemas").EbContextRecoveryListRequest) as unknown as JsonObject;
                         if (operation === "eb.history.barrier") return historyBarrier(tx, actor, request as unknown as EbHistoryBarrierRequest) as unknown as JsonObject;
                         if (operation === "eb.context.install") return installContext(tx, actor, request as unknown as EbContextInstallRequest) as unknown as JsonObject;
                         if (operation === "eb.context.query") return queryContext(tx, actor, request as unknown as EbContextQueryRequest) as unknown as JsonObject;

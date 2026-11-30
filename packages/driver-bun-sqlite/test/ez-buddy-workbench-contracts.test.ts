@@ -22,7 +22,7 @@ test("系统任务种类与角色绑定严格受限而声明不授予 claim 权�
   expect(() => validateContract("ebSystemJobInput", input)).not.toThrow();
   for (const patch of [{ kind: "qa.direct-authority-write" }, { roleBinding: "planner" }, { role: "qa" }]) expect(() => validateContract("ebSystemJobInput", { ...input, ...patch })).toThrow();
   expect(operationContract("eb.job.claim")?.roles).toEqual(["host"]);
-  expect(operationContract("eb.job.claim")?.extension_contract_version).toBe("ez-buddy-workbench/28");
+  expect(operationContract("eb.job.claim")?.extension_contract_version).toBe("ez-buddy-workbench/29");
   expect(operationContract("eb.test.command")).toBeUndefined();
   await withEbAuthority(async (f) => {
     const result = await f.dispatch("eb.job.claim", f.operator, { engagementId: f.engagementId, jobId: input.processingAuthorizationRef }).then(() => "错误通过", (error: { code: string }) => error.code);

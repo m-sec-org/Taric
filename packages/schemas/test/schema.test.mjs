@@ -67,7 +67,7 @@ test("Planner 快照仅注册已定义的创建和分页合同", () => {
   assert.equal(contract.response, "ebPlannerSnapshotResult");
   assert.equal(contract.idempotent, true);
   assert.equal(contract.mutates_authority, true);
-  assert.equal(contract.extension_contract_version, "ez-buddy-workbench/28");
+  assert.equal(contract.extension_contract_version, "ez-buddy-workbench/29");
   for (const name of [contract.request, contract.response]) {
     assert.ok(contractNames.includes(name), `${name} 必须进入唯一合同清单`);
     assert.equal(coreSchema.$defs[name]?.additionalProperties, false, `${name} 必须拒绝额外字段`);

@@ -1,12 +1,30 @@
 import type {
+  EbContextAbortRequest,
+  EbContextCommitRequest,
+  EbContextCommitResult,
   EbContextInstallRequest,
   EbContextInstallResult,
+  EbContextOperationGetRequest,
+  EbContextOperationState,
+  EbContextPrepareRequest,
+  EbContextPrepareResult,
   EbContextQueryRequest,
   EbContextQueryResult,
+  EbContextRecoveryListRequest,
+  EbContextRecoveryListResult,
+  EbContextSummaryRecordRequest,
+  EbContextSummaryRecordResult,
+  EbFence,
   EbHistoryAppendRequest,
   EbHistoryAppendResult,
   EbHistoryBarrierRequest,
   EbHistoryBarrierResult,
+  EbHistoryBranchCreateRequest,
+  EbHistoryBranchCreateResult,
+  EbHistoryFrontierRequest,
+  EbHistoryFrontierResult,
+  EbHistorySessionOpenRequest,
+  EbHistorySessionOpenResult,
   EbHistorySourceRef,
   EbPrincipal,
   JsonObject,
@@ -17,8 +35,16 @@ import { digest, assertJsonValue, canonicalJson } from "./digest.js";
 import type { EbTransaction } from "./transaction.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
 
-type HistoryHead = { sequence: number; head_hash: string | null };
-type HistorySegment = { sequence: number; content_hash: string; previous_hash: string | null; content_ref: string; body: string };
+type HistoryHead = { sequence: number; head_hash: string | null; durable_head: string | null; revision: number };
+type HistorySegment = { sequence: number; event_id: string; parent_event_id: string | null; content_hash: string; previous_hash: string | null; content_ref: string; descriptor_digest: string; body: string; ready: number };
+type CompactionRow = {
+  engagement_id: string; session_id: string; branch_id: string; operation_id: string; request_id: string; fence_body: string;
+  base_revision: number; retain_from_event_id: string; through_sequence: number; host_sections: string; original_event_ids: string;
+  retained_event_ids: string; discarded_event_ids: string; state: "prepared" | "summary_generated" | "committed" | "aborted";
+  summary_manifest_id: string | null; context_revision: number | null; body: string;
+};
+
+const SUMMARY_SECTIONS = ["scope", "confirmedFacts", "undigestedLeads", "authSession", "negativeResults", "unpersistedObservations", "currentPosition", "nextActions"] as const;
 
 function requirePrincipalScope(principal: EbPrincipal, engagementId: string): void {
   if (principal.role !== "host" || principal.engagementId !== engagementId) throw new DomainError("authorization_error", "历史权威只接受当前项目的可信主机");
@@ -30,6 +56,16 @@ function requireMainBranch(branchId: string): asserts branchId is "main" {
 
 function requireSequence(sequence: number, field: string): void {
   if (!Number.isSafeInteger(sequence) || sequence < 0) throw new DomainError("validation_error", `${field} 必须是非负安全整数`);
+}
+
+function requireFence(fence: EbFence): void {
+  if (!fence || typeof fence !== "object") throw new DomainError("validation_error", "历史 fence 无效");
+  for (const key of ["workItemId", "runId", "attemptId", "owner"] as const) if (typeof fence[key] !== "string" || !fence[key]) throw new DomainError("validation_error", `历史 fence.${key} 无效`);
+  for (const key of ["generation", "managerEpoch"] as const) if (!Number.isSafeInteger(fence[key]) || fence[key] < 0) throw new DomainError("validation_error", `历史 fence.${key} 无效`);
+}
+
+function parseJson<T>(value: string, label: string): T {
+  try { return JSON.parse(value) as T; } catch { throw new DomainError("conflict", `${label} 损坏`); }
 }
 
 async function requireSession(tx: EbTransaction, principal: EbPrincipal, sessionId: string): Promise<{ mode: string; work_run_id: string | null; attempt_id: string | null; generation: number | null; owner_host: string | null }> {
@@ -46,19 +82,31 @@ async function requireOpenGate(tx: EbTransaction, principal: EbPrincipal): Promi
   if (row.launch_gate !== "open") throw new DomainError("stale_version", "启动门已关闭，不能安装迟到的上下文");
 }
 
+async function ensureHistorySession(tx: EbTransaction, principal: EbPrincipal, sessionId: string, fence?: EbFence): Promise<void> {
+  const artifact = await requireSession(tx, principal, sessionId);
+  const existing = await tx.sql.get<{ work_run_id: string | null; body: string }>("SELECT work_run_id,body FROM eb_history_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
+  const body = canonicalJson({ fence: fence ?? null });
+  if (!existing) {
+    await tx.sql.run("INSERT INTO eb_history_sessions(engagement_id,session_id,work_run_id,active_branch,body) VALUES(?,?,?,'main',?)", principal.engagementId, sessionId, artifact.work_run_id, body);
+    await tx.sql.run("INSERT INTO eb_history_branches(engagement_id,session_id,branch_id,parent_branch_id,fork_event_id,body) VALUES(?,?, 'main',NULL,NULL,?) ON CONFLICT(engagement_id,session_id,branch_id) DO NOTHING", principal.engagementId, sessionId, canonicalJson({ active: true }));
+    return;
+  }
+  if (existing.work_run_id !== null && artifact.work_run_id !== null && existing.work_run_id !== artifact.work_run_id) throw new DomainError("conflict", "历史会话已绑定其他 WorkRun");
+  const current = parseJson<{ fence: EbFence | null }>(existing.body, "历史会话");
+  if (fence) {
+    if (current.fence && digest(current.fence) !== digest(fence)) throw new DomainError("conflict", "历史会话 fence 已变化");
+    await tx.sql.run("UPDATE eb_history_sessions SET work_run_id=COALESCE(?,work_run_id),body=? WHERE engagement_id=? AND session_id=?", artifact.work_run_id, body, principal.engagementId, sessionId);
+  }
+}
+
 async function readHead(tx: EbTransaction, principal: EbPrincipal, sessionId: string): Promise<HistoryHead> {
-  await tx.sql.run("INSERT INTO eb_history_heads(engagement_id,session_id,branch_id,sequence,head_hash) VALUES(?,?,?,0,NULL) ON CONFLICT(engagement_id,session_id,branch_id) DO NOTHING", principal.engagementId, sessionId, "main");
-  return (await tx.sql.get<HistoryHead>("SELECT sequence,head_hash FROM eb_history_heads WHERE engagement_id=? AND session_id=? AND branch_id='main'", principal.engagementId, sessionId)) ?? { sequence: 0, head_hash: null };
+  await ensureHistorySession(tx, principal, sessionId);
+  await tx.sql.run("INSERT INTO eb_history_heads(engagement_id,session_id,branch_id,sequence,head_hash,durable_head,revision) VALUES(?,?, 'main',0,NULL,NULL,0) ON CONFLICT(engagement_id,session_id,branch_id) DO NOTHING", principal.engagementId, sessionId);
+  return (await tx.sql.get<HistoryHead>("SELECT sequence,head_hash,durable_head,revision FROM eb_history_heads WHERE engagement_id=? AND session_id=? AND branch_id='main'", principal.engagementId, sessionId)) ?? { sequence: 0, head_hash: null, durable_head: null, revision: 0 };
 }
 
 function sourceRef(engagementId: string, sessionId: string, sequence: number, hash: string): EbHistorySourceRef {
-  return {
-    ref: `history:${engagementId}:${sessionId}:main:${sequence}`,
-    hash,
-    watermark: sequence,
-    visibility: "shared",
-    assignmentId: null,
-  };
+  return { ref: `history:${engagementId}:${sessionId}:main:${sequence}`, hash, watermark: sequence, visibility: "shared", assignmentId: null };
 }
 
 function appendResult(request: EbHistoryAppendRequest, ref: EbHistorySourceRef, watermark: number): EbHistoryAppendResult {
@@ -68,15 +116,17 @@ function appendResult(request: EbHistoryAppendRequest, ref: EbHistorySourceRef, 
 async function advanceHead(tx: EbTransaction, principal: EbPrincipal, sessionId: string, head: HistoryHead): Promise<HistoryHead> {
   let sequence = head.sequence;
   let headHash = head.head_hash;
+  let durableHead = head.durable_head ?? head.head_hash;
   while (true) {
-    const next = await tx.sql.get<HistorySegment>("SELECT sequence,content_hash,previous_hash,content_ref,body FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, sessionId, sequence + 1);
-    if (!next) break;
+    const next = await tx.sql.get<HistorySegment>("SELECT sequence,event_id,parent_event_id,content_hash,previous_hash,content_ref,descriptor_digest,body,ready FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, sessionId, sequence + 1);
+    if (!next || next.ready !== 1) break;
     if ((sequence === 0 && next.previous_hash !== null) || (sequence > 0 && next.previous_hash !== headHash)) break;
     sequence = next.sequence;
     headHash = next.content_hash;
+    durableHead = next.event_id;
   }
-  if (sequence !== head.sequence || headHash !== head.head_hash) await tx.sql.run("UPDATE eb_history_heads SET sequence=?,head_hash=? WHERE engagement_id=? AND session_id=? AND branch_id='main'", sequence, headHash, principal.engagementId, sessionId);
-  return { sequence, head_hash: headHash };
+  if (sequence !== head.sequence || headHash !== head.head_hash || durableHead !== head.durable_head) await tx.sql.run("UPDATE eb_history_heads SET sequence=?,head_hash=?,durable_head=?,revision=revision+1 WHERE engagement_id=? AND session_id=? AND branch_id='main'", sequence, headHash, durableHead, principal.engagementId, sessionId);
+  return { sequence, head_hash: headHash, durable_head: durableHead, revision: head.revision + (sequence !== head.sequence || headHash !== head.head_hash || durableHead !== head.durable_head ? 1 : 0) };
 }
 
 export async function appendHistory(tx: EbTransaction, principal: EbPrincipal, request: EbHistoryAppendRequest): Promise<EbHistoryAppendResult> {
@@ -92,16 +142,16 @@ export async function appendHistory(tx: EbTransaction, principal: EbPrincipal, r
   const head = await readHead(tx, principal, request.sessionId);
   const hash = digest(request.event);
   const ref = sourceRef(principal.engagementId, request.sessionId, request.sequence, hash);
-  const existing = await tx.sql.get<HistorySegment>("SELECT sequence,content_hash,previous_hash,content_ref,body FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, request.sessionId, request.sequence);
+  const existing = await tx.sql.get<HistorySegment>("SELECT sequence,event_id,parent_event_id,content_hash,previous_hash,content_ref,descriptor_digest,body,ready FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, request.sessionId, request.sequence);
   if (existing) {
     if (existing.content_hash !== hash || existing.previous_hash !== request.previousHash || existing.body !== canonicalEvent) throw new DomainError("idempotency_conflict", "历史序号已绑定不同原文");
     const current = await readHead(tx, principal, request.sessionId);
     return appendResult(request, ref, current.sequence);
   }
   if (request.sequence <= head.sequence) throw new DomainError("conflict", "历史序号已经越过当前连续水位");
-  const previous = request.sequence > 1 ? await tx.sql.get<{ content_hash: string }>("SELECT content_hash FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, request.sessionId, request.sequence - 1) : undefined;
+  const previous = request.sequence > 1 ? await tx.sql.get<{ content_hash: string; event_id: string }>("SELECT content_hash,event_id FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, request.sessionId, request.sequence - 1) : undefined;
   if (previous && request.previousHash !== previous.content_hash) throw new DomainError("conflict", "历史 previousHash 与前一段不符");
-  await tx.sql.run("INSERT INTO eb_history_segments(engagement_id,session_id,sequence,branch_id,content_ref,content_hash,previous_hash,body) VALUES(?,?,?,?,?,?,?,?)", principal.engagementId, request.sessionId, request.sequence, "main", ref.ref, hash, request.previousHash, canonicalEvent);
+  await tx.sql.run("INSERT INTO eb_history_segments(engagement_id,session_id,sequence,branch_id,event_id,parent_event_id,content_ref,content_hash,previous_hash,descriptor_digest,body,ready) VALUES(?,?,?,?,?,?,?,?,?,?,?,1)", principal.engagementId, request.sessionId, request.sequence, "main", ref.ref, previous?.event_id ?? null, ref.ref, hash, request.previousHash, digest({ ref: ref.ref, event: request.event }), canonicalEvent);
   const advanced = await advanceHead(tx, principal, request.sessionId, head);
   const output = appendResult(request, ref, advanced.sequence);
   await rememberRequest(tx, principal, "eb.history.append", request as unknown as JsonObject, output as unknown as JsonObject);
@@ -112,28 +162,65 @@ export async function historyBarrier(tx: EbTransaction, principal: EbPrincipal, 
   requirePrincipalScope(principal, request.engagementId);
   requireMainBranch(request.branchId);
   requireSequence(request.throughSequence, "throughSequence");
-  await requireSession(tx, principal, request.sessionId);
   const head = await readHead(tx, principal, request.sessionId);
   const advanced = await advanceHead(tx, principal, request.sessionId, head);
   return { sessionId: request.sessionId, branchId: "main", complete: advanced.sequence >= request.throughSequence, watermark: advanced.sequence, headHash: advanced.head_hash as string | null };
 }
 
-function contextBody(sessionId: string, revision: number, sourceWatermark: number, messages: JsonValue[], valueDigest: string): JsonObject {
-  return { sessionId, revision, sourceWatermark, digest: valueDigest, messages };
+export async function openHistorySession(tx: EbTransaction, principal: EbPrincipal, request: EbHistorySessionOpenRequest): Promise<EbHistorySessionOpenResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  requireFence(request.fence);
+  const prior = await priorRequest(tx, principal, "eb.history.session.open", request as unknown as JsonObject);
+  if (prior) return prior as unknown as EbHistorySessionOpenResult;
+  const artifact = await requireSession(tx, principal, request.sessionId);
+  if (artifact.work_run_id !== null && artifact.work_run_id !== request.fence.runId) throw new DomainError("conflict", "历史会话与 WorkRun 不匹配");
+  await ensureHistorySession(tx, principal, request.sessionId, request.fence);
+  const head = await readHead(tx, principal, request.sessionId);
+  const output: EbHistorySessionOpenResult = { sessionId: request.sessionId, branchId: "main", activeBranch: "main", revision: head.revision, sourceWatermark: head.sequence, state: "open" };
+  await rememberRequest(tx, principal, "eb.history.session.open", request as unknown as JsonObject, output as unknown as JsonObject);
+  return output;
+}
+
+export async function createHistoryBranch(tx: EbTransaction, principal: EbPrincipal, request: EbHistoryBranchCreateRequest): Promise<EbHistoryBranchCreateResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  const prior = await priorRequest(tx, principal, "eb.history.branch.create", request as unknown as JsonObject);
+  if (prior) return prior as unknown as EbHistoryBranchCreateResult;
+  await ensureHistorySession(tx, principal, request.sessionId);
+  if (request.parentBranchId !== "main") throw new DomainError("validation_error", "当前压缩只允许从 main 建立记录分支");
+  await tx.sql.run("INSERT INTO eb_history_branches(engagement_id,session_id,branch_id,parent_branch_id,fork_event_id,body) VALUES(?,?,?,?,?,?) ON CONFLICT(engagement_id,session_id,branch_id) DO NOTHING", principal.engagementId, request.sessionId, request.branchId, request.parentBranchId, request.forkEventId, canonicalJson({ active: false }));
+  const output: EbHistoryBranchCreateResult = { sessionId: request.sessionId, branchId: request.branchId, parentBranchId: request.parentBranchId, forkEventId: request.forkEventId, activeBranch: "main" };
+  await rememberRequest(tx, principal, "eb.history.branch.create", request as unknown as JsonObject, output as unknown as JsonObject);
+  return output;
+}
+
+export async function historyFrontier(tx: EbTransaction, principal: EbPrincipal, request: EbHistoryFrontierRequest): Promise<EbHistoryFrontierResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  requireMainBranch(request.branchId);
+  const head = await readHead(tx, principal, request.sessionId);
+  const advanced = await advanceHead(tx, principal, request.sessionId, head);
+  const rows = await tx.sql.all<{ sequence: number }>("SELECT sequence FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' ORDER BY sequence", principal.engagementId, request.sessionId);
+  const present = new Set(rows.map(row => Number(row.sequence)));
+  const max = rows.length ? Number(rows[rows.length - 1]!.sequence) : advanced.sequence;
+  const gaps: number[] = [];
+  for (let sequence = advanced.sequence + 1; sequence <= max; sequence += 1) if (!present.has(sequence)) gaps.push(sequence);
+  const authority = await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events WHERE payload LIKE ?", `%${request.sessionId}%`);
+  return { sessionId: request.sessionId, branchId: "main", activeBranch: "main", durableThrough: advanced.sequence, durableHead: advanced.head_hash, gaps, authorityReadSeq: Number(authority?.seq ?? 0), executionReadSeq: 0, artifactCatalogWatermark: 0, artifactIndexWatermark: 0, indexStatus: "available", sidecarStatus: "available", incomplete: gaps.length > 0 };
+}
+
+function contextBody(sessionId: string, revision: number, sourceWatermark: number, messages: JsonValue[], valueDigest: string, metadata: JsonObject = {}): JsonObject {
+  return { sessionId, revision, sourceWatermark, digest: valueDigest, messages, ...metadata };
 }
 
 async function readContext(tx: EbTransaction, principal: EbPrincipal, sessionId: string): Promise<EbContextQueryResult> {
-  await requireSession(tx, principal, sessionId);
+  await ensureHistorySession(tx, principal, sessionId);
   const head = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_context_heads WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
-  if (!head) {
-    const empty: JsonValue[] = [];
-    return { sessionId, revision: 0, digest: digest(empty), sourceWatermark: 0, messages: empty };
-  }
+  if (!head) { const empty: JsonValue[] = []; return { sessionId, revision: 0, digest: digest(empty), sourceWatermark: 0, messages: empty }; }
   const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, sessionId, head.revision);
   if (!row) throw new DomainError("conflict", "上下文指针缺少对应修订原文");
-  const body = JSON.parse(row.body) as { sessionId: string; revision: number; sourceWatermark: number; digest: string; messages: JsonValue[] };
+  const body = parseJson<{ sessionId: string; revision: number; sourceWatermark: number; digest: string; messages: JsonValue[] }>(row.body, "上下文修订原文");
   if (body.sessionId !== sessionId || body.revision !== head.revision || !Array.isArray(body.messages) || !/^sha256:[a-f0-9]{64}$/.test(body.digest)) throw new DomainError("conflict", "上下文修订原文损坏");
   assertJsonValue(body.messages);
+  if (body.digest !== digest(body.messages)) throw new DomainError("conflict", "上下文修订摘要不一致");
   return { sessionId, revision: body.revision, digest: body.digest, sourceWatermark: body.sourceWatermark, messages: body.messages };
 }
 
@@ -154,20 +241,14 @@ export async function installContext(tx: EbTransaction, principal: EbPrincipal, 
   const valueDigest = digest(request.messages);
   if (currentRevision !== request.expectedRevision) {
     const latest = currentRevision > 0 ? await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", request.engagementId, request.sessionId, currentRevision) : undefined;
-    if (latest) {
-      const body = JSON.parse(latest.body) as { sourceWatermark?: number; digest?: string };
-      if (body.sourceWatermark === request.sourceWatermark && body.digest === valueDigest) return JSON.parse(latest.body) as EbContextInstallResult;
-    }
+    if (latest) { const body = parseJson<{ sourceWatermark?: number; digest?: string }>(latest.body, "上下文修订原文"); if (body.sourceWatermark === request.sourceWatermark && body.digest === valueDigest) return parseJson<EbContextInstallResult>(latest.body, "上下文修订原文"); }
     throw new DomainError("conflict", "ContextRevision expectedRevision 已过期");
   }
   const revision = currentRevision + 1;
   const output = { sessionId: request.sessionId, revision, digest: valueDigest, sourceWatermark: request.sourceWatermark, messages: request.messages } satisfies EbContextInstallResult;
   await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body) VALUES(?,?,?,?)", request.engagementId, request.sessionId, revision, JSON.stringify(contextBody(request.sessionId, revision, request.sourceWatermark, request.messages, valueDigest)));
   if (!current) await tx.sql.run("INSERT INTO eb_context_heads(engagement_id,session_id,revision) VALUES(?,?,?)", request.engagementId, request.sessionId, revision);
-  else {
-    const changed = await tx.sql.run("UPDATE eb_context_heads SET revision=? WHERE engagement_id=? AND session_id=? AND revision=?", revision, request.engagementId, request.sessionId, currentRevision);
-    if (changed.changes !== 1) throw new DomainError("stale_version", "ContextRevision 并发提交失败");
-  }
+  else { const changed = await tx.sql.run("UPDATE eb_context_heads SET revision=? WHERE engagement_id=? AND session_id=? AND revision=?", revision, request.engagementId, request.sessionId, currentRevision); if (changed.changes !== 1) throw new DomainError("stale_version", "ContextRevision 并发提交失败"); }
   await rememberRequest(tx, principal, "eb.context.install", request as unknown as JsonObject, output as unknown as JsonObject);
   return output;
 }
@@ -175,4 +256,176 @@ export async function installContext(tx: EbTransaction, principal: EbPrincipal, 
 export async function queryContext(tx: EbTransaction, principal: EbPrincipal, request: EbContextQueryRequest): Promise<EbContextQueryResult> {
   requirePrincipalScope(principal, request.engagementId);
   return readContext(tx, principal, request.sessionId);
+}
+
+function toolCalls(event: JsonObject): string[] {
+  if (event.type !== "message_end") return [];
+  const message = event.message as JsonObject | undefined;
+  if (!message || message.role !== "assistant" || !Array.isArray(message.content)) return [];
+  return message.content.filter((part): part is JsonObject => Boolean(part && typeof part === "object" && !Array.isArray(part) && (part as JsonObject).type === "toolCall" && typeof (part as JsonObject).id === "string")).map(part => String(part.id));
+}
+
+function toolResultId(event: JsonObject): string | null {
+  if (event.type !== "message_end") return null;
+  const message = event.message as JsonObject | undefined;
+  if (!message || message.role !== "toolResult" || typeof message.toolCallId !== "string") return null;
+  return message.toolCallId;
+}
+
+async function assertBoundary(tx: EbTransaction, principal: EbPrincipal, sessionId: string, throughSequence: number, retainFromEventId: string): Promise<number> {
+  const target = await tx.sql.get<{ sequence: number }>("SELECT sequence FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND event_id=?", principal.engagementId, sessionId, retainFromEventId);
+  if (!target) throw new DomainError("history_ingest_gap", "切分点缺少已归档原文事件");
+  const cut = Number(target.sequence);
+  if (cut < 1 || cut > throughSequence) throw new DomainError("invalid_compaction_boundary", "切分点超出压缩水位");
+  const rows = await tx.sql.all<{ sequence: number; body: string }>("SELECT sequence,body FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence<=? ORDER BY sequence", principal.engagementId, sessionId, throughSequence);
+  const pending = new Set<string>();
+  for (const row of rows) {
+    const event = parseJson<JsonObject>(row.body, "历史事件");
+    const sequence = Number(row.sequence);
+    if (sequence < cut) {
+      for (const id of toolCalls(event)) pending.add(id);
+      const result = toolResultId(event);
+      if (result) pending.delete(result);
+    }
+  }
+  if (pending.size) {
+    for (const row of rows) {
+      if (Number(row.sequence) < cut) continue;
+      const event = parseJson<JsonObject>(row.body, "历史事件");
+      const result = toolResultId(event);
+      if (result && pending.has(result)) throw new DomainError("invalid_compaction_boundary", "切分点落在 assistant(toolCall) 与 toolResult 之间");
+    }
+  }
+  return cut;
+}
+
+function compactionOutput(row: CompactionRow): EbContextOperationState {
+  return { sessionId: row.session_id, operationId: row.operation_id, state: row.state, baseRevision: row.base_revision, retainFromEventId: row.retain_from_event_id, throughSequence: row.through_sequence, originalEventIds: parseJson<string[]>(row.original_event_ids, "originalEventIds"), retainedEventIds: parseJson<string[]>(row.retained_event_ids, "retainedEventIds"), discardedEventIds: parseJson<string[]>(row.discarded_event_ids, "discardedEventIds"), summaryManifestId: row.summary_manifest_id, contextRevision: row.context_revision };
+}
+
+export async function prepareContext(tx: EbTransaction, principal: EbPrincipal, request: EbContextPrepareRequest): Promise<EbContextPrepareResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  requireFence(request.fence);
+  requireSequence(request.baseRevision, "baseRevision");
+  requireSequence(request.throughSequence, "throughSequence");
+  assertJsonValue(request.hostSections);
+  const prior = await priorRequest(tx, principal, "eb.context.prepare", request as unknown as JsonObject);
+  if (prior) return prior as unknown as EbContextPrepareResult;
+  const artifact = await requireSession(tx, principal, request.sessionId);
+  if (artifact.work_run_id !== null && artifact.work_run_id !== request.fence.runId) throw new DomainError("conflict", "压缩请求与历史会话 WorkRun 不匹配");
+  await ensureHistorySession(tx, principal, request.sessionId, request.fence);
+  const head = await readHead(tx, principal, request.sessionId);
+  const advanced = await advanceHead(tx, principal, request.sessionId, head);
+  if (advanced.sequence < request.throughSequence) throw new DomainError("history_ingest_gap", "原文屏障存在缺口，禁止摘要");
+  const current = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_context_heads WHERE engagement_id=? AND session_id=?", request.engagementId, request.sessionId);
+  const currentRevision = current?.revision ?? 0;
+  if (currentRevision !== request.baseRevision) throw new DomainError("stale_version", "压缩基线 ContextRevision 已过期");
+  const cut = await assertBoundary(tx, principal, request.sessionId, request.throughSequence, request.retainFromEventId);
+  const originalEventIds: string[] = [];
+  const retainedEventIds: string[] = [];
+  const discardedEventIds: string[] = [];
+  for (let sequence = 1; sequence <= request.throughSequence; sequence += 1) {
+    const row = await tx.sql.get<{ event_id: string }>("SELECT event_id FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND branch_id='main' AND sequence=?", principal.engagementId, request.sessionId, sequence);
+    if (!row) throw new DomainError("history_ingest_gap", "原文事件缺失");
+    originalEventIds.push(row.event_id);
+    if (sequence >= cut) retainedEventIds.push(row.event_id); else discardedEventIds.push(row.event_id);
+  }
+  const output: EbContextPrepareResult = { sessionId: request.sessionId, operationId: request.operationId, state: "prepared", baseRevision: request.baseRevision, retainFromEventId: request.retainFromEventId, throughSequence: request.throughSequence, originalEventIds, retainedEventIds, discardedEventIds, hostSections: request.hostSections };
+  await tx.sql.run("INSERT INTO eb_history_compactions(engagement_id,session_id,branch_id,operation_id,request_id,fence_body,base_revision,retain_from_event_id,through_sequence,host_sections,original_event_ids,retained_event_ids,discarded_event_ids,state,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'prepared',?)", principal.engagementId, request.sessionId, "main", request.operationId, request.requestId, canonicalJson(request.fence), request.baseRevision, request.retainFromEventId, request.throughSequence, canonicalJson(request.hostSections), canonicalJson(originalEventIds), canonicalJson(retainedEventIds), canonicalJson(discardedEventIds), canonicalJson(output));
+  await rememberRequest(tx, principal, "eb.context.prepare", request as unknown as JsonObject, output as unknown as JsonObject);
+  return output;
+}
+
+export async function recordContextSummary(tx: EbTransaction, principal: EbPrincipal, request: EbContextSummaryRecordRequest): Promise<EbContextSummaryRecordResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  const prior = await priorRequest(tx, principal, "eb.context.summary.record", request as unknown as JsonObject);
+  if (prior) return prior as unknown as EbContextSummaryRecordResult;
+  const row = await tx.sql.get<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? AND session_id=? AND operation_id=?", principal.engagementId, request.sessionId, request.operationId);
+  if (!row) throw new DomainError("conflict", "压缩操作不存在");
+  if (row.state === "committed" || row.state === "aborted") throw new DomainError("conflict", "压缩操作已处置");
+  if (row.state !== "prepared") throw new DomainError("conflict", "摘要已记录");
+  const host = parseJson<JsonObject>(row.host_sections, "hostSections");
+  const sections = request.summary.sections;
+  if (!sections || typeof sections !== "object" || Array.isArray(sections)) throw new DomainError("validation_error", "摘要 sections 无效");
+  const keys = Object.keys(sections).sort();
+  const expected = [...SUMMARY_SECTIONS].sort();
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) throw new DomainError("validation_error", "摘要必须固定包含 8 个段落");
+  if (digest((sections as JsonObject).scope) !== digest(host.scope) || digest((sections as JsonObject).undigestedLeads) !== digest(host.undigestedLeads)) throw new DomainError("conflict", "模型不得改写宿主不可变摘要段");
+  const original = parseJson<string[]>(row.original_event_ids, "originalEventIds");
+  if (digest(request.summary.originalEventIds) !== digest(original)) throw new DomainError("conflict", "摘要 originalEventIds 与准备阶段不一致");
+  const manifestBody = { ...request.summary, summaryManifestId: request.summaryManifestId, operationId: request.operationId, sessionId: request.sessionId };
+  await tx.sql.run("INSERT INTO eb_summary_manifests(engagement_id,session_id,manifest_id,operation_id,body) VALUES(?,?,?,?,?)", principal.engagementId, request.sessionId, request.summaryManifestId, request.operationId, canonicalJson(manifestBody));
+  const changed = await tx.sql.run("UPDATE eb_history_compactions SET state='summary_generated',summary_manifest_id=? WHERE engagement_id=? AND session_id=? AND operation_id=? AND state='prepared'", request.summaryManifestId, principal.engagementId, request.sessionId, request.operationId);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "压缩状态并发变化");
+  const output: EbContextSummaryRecordResult = { sessionId: request.sessionId, operationId: request.operationId, state: "summary_generated", summaryManifestId: request.summaryManifestId };
+  await rememberRequest(tx, principal, "eb.context.summary.record", request as unknown as JsonObject, output as unknown as JsonObject);
+  return output;
+}
+
+export async function commitContext(tx: EbTransaction, principal: EbPrincipal, request: EbContextCommitRequest): Promise<EbContextCommitResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  requireFence(request.fence);
+  requireSequence(request.baseRevision, "baseRevision");
+  const prior = await priorRequest(tx, principal, "eb.context.commit", request as unknown as JsonObject);
+  if (prior) return prior as unknown as EbContextCommitResult;
+  const row = await tx.sql.get<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? AND session_id=? AND operation_id=?", principal.engagementId, request.sessionId, request.operationId);
+  if (!row) throw new DomainError("conflict", "压缩操作不存在");
+  if (row.state === "aborted") throw new DomainError("conflict", "压缩操作已终止");
+  if (row.state !== "summary_generated" && row.state !== "committed") throw new DomainError("conflict", "压缩操作尚未生成摘要");
+  if (row.state === "committed") return parseJson<EbContextCommitResult>(row.body, "压缩提交结果");
+  if (row.summary_manifest_id !== request.summaryManifestId) throw new DomainError("conflict", "提交与摘要 manifest 不匹配");
+  const manifest = await tx.sql.get<{ body: string }>("SELECT body FROM eb_summary_manifests WHERE engagement_id=? AND session_id=? AND manifest_id=?", principal.engagementId, request.sessionId, request.summaryManifestId);
+  if (!manifest) throw new DomainError("history_ingest_gap", "摘要 manifest 缺失");
+  const manifestBody = parseJson<EbContextSummaryRecordRequest["summary"]>(manifest.body, "摘要 manifest");
+  const context = request.context;
+  if (!context || typeof context !== "object" || Array.isArray(context)) throw new DomainError("validation_error", "压缩 context 无效");
+  const messages = (context as JsonObject).messages;
+  if (!Array.isArray(messages)) throw new DomainError("validation_error", "压缩 messages 必须是数组");
+  assertJsonValue(messages);
+  const digestValue = digest(messages);
+  if ((context as JsonObject).digest !== undefined && (context as JsonObject).digest !== digestValue) throw new DomainError("conflict", "压缩 context digest 不匹配");
+  const sourceWatermark = (context as JsonObject).sourceWatermark;
+  if (!Number.isSafeInteger(sourceWatermark) || Number(sourceWatermark) !== row.through_sequence) throw new DomainError("conflict", "压缩 sourceWatermark 与准备阶段不一致");
+  if ((context as JsonObject).summaryManifestId !== request.summaryManifestId) throw new DomainError("conflict", "压缩 context 与摘要 manifest 不匹配");
+  const originalEventIds = manifestBody.originalEventIds;
+  if (digest((context as JsonObject).originalEventIds) !== digest(originalEventIds)) throw new DomainError("conflict", "压缩 originalEventIds 与摘要不一致");
+  const current = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_context_heads WHERE engagement_id=? AND session_id=?", request.engagementId, request.sessionId);
+  const currentRevision = current?.revision ?? 0;
+  if (currentRevision !== request.baseRevision) throw new DomainError("stale_version", "ContextRevision 并发提交失败");
+  const revision = currentRevision + 1;
+  const output = { sessionId: request.sessionId, revision, digest: digestValue, sourceWatermark: Number(sourceWatermark), messages, summaryManifestId: request.summaryManifestId, originalEventIds } satisfies EbContextCommitResult;
+  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body) VALUES(?,?,?,?)", request.engagementId, request.sessionId, revision, JSON.stringify(contextBody(request.sessionId, revision, Number(sourceWatermark), messages, digestValue, { summaryManifestId: request.summaryManifestId, originalEventIds })));
+  if (!current) await tx.sql.run("INSERT INTO eb_context_heads(engagement_id,session_id,revision) VALUES(?,?,?)", request.engagementId, request.sessionId, revision);
+  else { const changed = await tx.sql.run("UPDATE eb_context_heads SET revision=? WHERE engagement_id=? AND session_id=? AND revision=?", revision, request.engagementId, request.sessionId, currentRevision); if (changed.changes !== 1) throw new DomainError("stale_version", "ContextRevision 并发提交失败"); }
+  await tx.sql.run("UPDATE eb_history_compactions SET state='committed',context_revision=?,body=? WHERE engagement_id=? AND session_id=? AND operation_id=? AND state='summary_generated'", revision, canonicalJson(output), request.engagementId, request.sessionId, request.operationId);
+  await rememberRequest(tx, principal, "eb.context.commit", request as unknown as JsonObject, output as unknown as JsonObject);
+  return output;
+}
+
+export async function getContextOperation(tx: EbTransaction, principal: EbPrincipal, request: EbContextOperationGetRequest): Promise<EbContextOperationState> {
+  requirePrincipalScope(principal, request.engagementId);
+  const row = await tx.sql.get<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? AND session_id=? AND operation_id=?", principal.engagementId, request.sessionId, request.operationId);
+  if (!row) throw new DomainError("conflict", "压缩操作不存在");
+  return compactionOutput(row);
+}
+
+export async function abortContext(tx: EbTransaction, principal: EbPrincipal, request: EbContextAbortRequest): Promise<EbContextOperationState> {
+  requirePrincipalScope(principal, request.engagementId);
+  const prior = await priorRequest(tx, principal, "eb.context.abort", request as unknown as JsonObject);
+  if (prior) return prior as unknown as EbContextOperationState;
+  const row = await tx.sql.get<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? AND session_id=? AND operation_id=?", principal.engagementId, request.sessionId, request.operationId);
+  if (!row) throw new DomainError("conflict", "压缩操作不存在");
+  if (row.state === "committed") throw new DomainError("conflict", "已提交 ContextRevision 是持久事实，不能回滚");
+  if (row.state !== "aborted") { const changed = await tx.sql.run("UPDATE eb_history_compactions SET state='aborted' WHERE engagement_id=? AND session_id=? AND operation_id=? AND state<> 'committed'", principal.engagementId, request.sessionId, request.operationId); if (changed.changes !== 1) throw new DomainError("stale_version", "压缩状态并发变化"); }
+  const output = compactionOutput((await tx.sql.get<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? AND session_id=? AND operation_id=?", principal.engagementId, request.sessionId, request.operationId))!);
+  await rememberRequest(tx, principal, "eb.context.abort", request as unknown as JsonObject, output as unknown as JsonObject);
+  return output;
+}
+
+export async function recoveryListContext(tx: EbTransaction, principal: EbPrincipal, request: EbContextRecoveryListRequest): Promise<EbContextRecoveryListResult> {
+  requirePrincipalScope(principal, request.engagementId);
+  const rows = request.sessionId
+    ? await tx.sql.all<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? AND session_id=? ORDER BY operation_id", principal.engagementId, request.sessionId)
+    : await tx.sql.all<CompactionRow>("SELECT * FROM eb_history_compactions WHERE engagement_id=? ORDER BY session_id,operation_id", principal.engagementId);
+  return { operations: rows.map(compactionOutput) };
 }
