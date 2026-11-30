@@ -3456,6 +3456,15 @@
           "items": {
             "$ref": "#/$defs/ebJsonValue"
           }
+        },
+        "summaryManifestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "originalEventIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
         }
       },
       "required": [

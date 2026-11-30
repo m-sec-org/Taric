@@ -150,6 +150,8 @@ export type EbContextInstallResult = {
   digest: Sha256;
   sourceWatermark: number;
   messages: JsonValue[];
+  summaryManifestId?: string;
+  originalEventIds?: string[];
 };
 export type EbContextQueryRequest = {
   engagementId: Uuid;

@@ -51,6 +51,15 @@ test("Provider 请求状态必须由 Authority 持久查询", async () => {
   });
 });
 
+test("Provider begin 记录动态预算的 TokenMeter 摘要", async () => {
+  await withEbAuthority(async (f) => {
+    const p = await liveSolver(f);
+    const begin = { ...providerBegin(p), tokenMeterDigest: `sha256:${"b".repeat(64)}` };
+    const saved = await f.dispatch("eb.provider.begin", p.host, begin);
+    expect(saved.tokenMeterDigest).toBe(begin.tokenMeterDigest);
+  });
+});
+
 test("没有真实用量证据不能仅凭调用方数字结算", async () => {
   await withEbAuthority(async (f) => {
     const p = await liveSolver(f);

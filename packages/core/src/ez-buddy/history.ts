@@ -217,11 +217,13 @@ async function readContext(tx: EbTransaction, principal: EbPrincipal, sessionId:
   if (!head) { const empty: JsonValue[] = []; return { sessionId, revision: 0, digest: digest(empty), sourceWatermark: 0, messages: empty }; }
   const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, sessionId, head.revision);
   if (!row) throw new DomainError("conflict", "上下文指针缺少对应修订原文");
-  const body = parseJson<{ sessionId: string; revision: number; sourceWatermark: number; digest: string; messages: JsonValue[] }>(row.body, "上下文修订原文");
+  const body = parseJson<{ sessionId: string; revision: number; sourceWatermark: number; digest: string; messages: JsonValue[]; summaryManifestId?: string; originalEventIds?: string[] }>(row.body, "上下文修订原文");
   if (body.sessionId !== sessionId || body.revision !== head.revision || !Array.isArray(body.messages) || !/^sha256:[a-f0-9]{64}$/.test(body.digest)) throw new DomainError("conflict", "上下文修订原文损坏");
   assertJsonValue(body.messages);
   if (body.digest !== digest(body.messages)) throw new DomainError("conflict", "上下文修订摘要不一致");
-  return { sessionId, revision: body.revision, digest: body.digest, sourceWatermark: body.sourceWatermark, messages: body.messages };
+  if (body.summaryManifestId !== undefined && !body.summaryManifestId.trim()) throw new DomainError("conflict", "上下文摘要标识无效");
+  if (body.originalEventIds !== undefined && (!Array.isArray(body.originalEventIds) || body.originalEventIds.some(id => !id.trim()))) throw new DomainError("conflict", "上下文原始事件闭包无效");
+  return { sessionId, revision: body.revision, digest: body.digest, sourceWatermark: body.sourceWatermark, messages: body.messages, ...(body.summaryManifestId !== undefined ? { summaryManifestId: body.summaryManifestId } : {}), ...(body.originalEventIds !== undefined ? { originalEventIds: body.originalEventIds } : {}) };
 }
 
 export async function installContext(tx: EbTransaction, principal: EbPrincipal, request: EbContextInstallRequest): Promise<EbContextInstallResult> {
