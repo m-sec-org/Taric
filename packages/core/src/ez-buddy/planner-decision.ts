@@ -16,6 +16,16 @@ import { queryAssets, queryTestItems, queryScopeProjection } from "./engagement-
 import { queryCoverage } from "./engagement-coverage.js";
 import { historicalExecution } from "./effects.js";
 import { changeEngagementState } from "./engagement-control.js";
+import { plannerAssignLead, plannerDisposeLead, MAX_LEAD_ATTEMPTS } from "./leads.js";
+
+type FrozenLeadItem = Extract<PlannerSnapshotItem, { domain: "lead" }>;
+/** 线索派生复验允许的覆盖单元状态：已结案首测单元可凭 parentLeadIds 重测；进行中单元仍被未解决分派检查拒绝。 */
+const LEAD_RETESTABLE_STATUSES = ["not_tested", "tested_no_observation", "inconclusive", "blocked"];
+function frozenLeadItem(items: PlannerSnapshotItem[], leadId: string): FrozenLeadItem {
+  const item = items.find((candidate): candidate is FrozenLeadItem => candidate.domain === "lead" && candidate.id === leadId);
+  if (!item) reject("规划线索不在冻结快照的非终态线索域");
+  return item!;
+}
 
 function reject(message: string): never { throw new DomainError("conflict", message); }
 const json = (value: unknown) => value as JsonValue;
@@ -94,6 +104,19 @@ export function plannerContentFromAssistant(message: JsonObject): PlannerDecisio
       }
     }
     if (count === 0) reject("规划展开单元数量必须在1至100之间");
+    const leadIds = new Set<string>();
+    for (const target of value.targets) for (const leadId of target.parentLeadIds ?? []) {
+      if (leadIds.has(leadId)) reject("同一线索不能在一次派发中重复消化");
+      leadIds.add(leadId);
+    }
+  }
+  if (value.kind === "dispose_leads") {
+    const leadIds = new Set<string>();
+    for (const disposition of value.dispositions) {
+      if (leadIds.has(disposition.leadId)) reject("同一线索不能重复处置");
+      leadIds.add(disposition.leadId);
+      if (!disposition.reason.trim() || disposition.reason.length > 4096) reject("线索处置理由必须非空且不超过4096个UTF-16字符");
+    }
   }
   return value;
 }
@@ -234,6 +257,17 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     const assignments = await tx.sql.all<{ task_manifest: string; phase: string; status: string }>("SELECT a.task_manifest,a.phase,j.status FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.engagement_id=?", principal.engagementId);
     const selected: { asset: typeof assets[number]; testItem: typeof testItems[number]; cell: typeof coverage.bindings[number] }[] = [];
     const cellIds = new Set<string>();
+    // parentLeadIds 必须绑定冻结快照中 undigested 且资产一致的线索；当前修订必须仍与冻结事实一致。
+    const parentLeads = new Map<string, { assetId: string; lead: FrozenLeadItem["value"] }>();
+    for (const target of content.targets) for (const leadId of target.parentLeadIds ?? []) {
+      const frozenLead = frozenLeadItem(frozen.items, leadId);
+      if (frozenLead.value.status !== "undigested") reject("Planner 只能对 undigested 线索自动派生");
+      if (frozenLead.value.assetId !== target.assetId) reject("线索资产与派发目标资产不一致");
+      if (frozenLead.value.derivationAttempts >= MAX_LEAD_ATTEMPTS) reject(`线索已达 maxLeadAttempts=${MAX_LEAD_ATTEMPTS} 派生上限，禁止再次自动派生`);
+      const current = await tx.sql.get<{ revision: number; status: string }>("SELECT revision,status FROM eb_leads WHERE engagement_id=? AND lead_id=?", principal.engagementId, leadId);
+      if (!current || current.revision !== frozenLead.value.revision || current.status !== "undigested") reject("线索修订已变化，必须基于新快照重新规划");
+      parentLeads.set(leadId, { assetId: target.assetId, lead: frozenLead.value });
+    }
     for (const target of content.targets) for (const testItemId of target.testItemIds) {
       const asset = assets.find(a => a.assetId === target.assetId);
       const testItem = testItems.find(item => item.testItemId === testItemId);
@@ -248,7 +282,7 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
       const assetRecord = asset ? await transactionStore(tx).get(asset.assetId) : undefined;
       const itemRow = await tx.sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE engagement_id=? AND test_item_id=?", principal.engagementId, testItemId);
       const native = await transactionStore(tx).get(cell.cellId);
-      if (!asset || !testItem || oldAsset?.domain !== "asset" || oldItem?.domain !== "test_item" || oldCell?.domain !== "coverage" || oldAsset.value.version !== assetRecord?.version || oldItem.value.version !== itemRow?.version || oldCell.value.version !== native?.version || native?.status !== "not_tested" || frozen.header.coverageProof.manifestRef !== coverage.manifestRef || !context.scope.assetIds.includes(asset.assetId) || !testItem.applicableAssetIds.includes(asset.assetId) || !context.scope.allowedActionCategories.includes(testItem.actionCategory) || context.scope.forbiddenActions.includes(testItem.actionCategory)) reject("规划目标不属于当前可初次派发的单元或版本已变化");
+      if (!asset || !testItem || oldAsset?.domain !== "asset" || oldItem?.domain !== "test_item" || oldCell?.domain !== "coverage" || oldAsset.value.version !== assetRecord?.version || oldItem.value.version !== itemRow?.version || oldCell.value.version !== native?.version || !((target.parentLeadIds?.length ?? 0) > 0 ? LEAD_RETESTABLE_STATUSES.includes(String(native?.status)) : native?.status === "not_tested") || frozen.header.coverageProof.manifestRef !== coverage.manifestRef || !context.scope.assetIds.includes(asset.assetId) || !testItem.applicableAssetIds.includes(asset.assetId) || !context.scope.allowedActionCategories.includes(testItem.actionCategory) || context.scope.forbiddenActions.includes(testItem.actionCategory)) reject("规划目标不属于当前可初次派发的单元或版本已变化");
       const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
       const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
       if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) reject("规划目标不满足当前范围目标及协议");
@@ -268,14 +302,44 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
     let currentRevision = control.revision;
     const effects: JsonObject[] = [];
+    const leadsByAsset = new Map<string, string[]>();
+    for (const [leadId, parent] of parentLeads) {
+      const list = leadsByAsset.get(parent.assetId) ?? [];
+      list.push(leadId);
+      leadsByAsset.set(parent.assetId, list);
+    }
+    const firstAssignmentByAsset = new Map<string, string>();
     for (const { asset, testItem, cell } of selected) {
       const credentialRefs = context.scope.credentialUseRule.mode === "named_refs_only" ? [...context.scope.credentialUseRule.allowedRefs] : [];
-      const taskManifest = { title: `初次测试：${asset.assetId}／${testItem.testItemId}`, objective: "仅对以下宿主冻结事实执行一次初次测试。只使用本次任务已批准的工具、范围、命名凭据和引用；不得扩展目标或读取凭据正文。若现有权限与材料不足以满足验收标准，记录真实阻断，不得猜测、绕过或宣称完成。冻结事实：" + canonicalJson({ version: "eb.planner.solver-task/1", assetId: asset.assetId, canonicalTarget: asset.canonicalTarget, testItemId: testItem.testItemId, actionCategory: testItem.actionCategory, requiredEvidenceKinds: testItem.requiredEvidenceKinds }), acceptanceCriteria: [...testItem.acceptanceCriteria], coverageManifestRef: coverage.manifestRef, coverageCellRefs: [cell!.cellId], sourceRefs: [], credentialRefs };
+      const parentLeadIds = (leadsByAsset.get(asset.assetId) ?? []).sort();
+      // 最小派单（白皮书第 8 节）：只注入线索简报，不复制前序会话历史；Worker 按 evidenceRefs 以 leadId 绑定按需回读原文。
+      const leadBriefs = parentLeadIds.map(leadId => {
+        const lead = parentLeads.get(leadId)!.lead;
+        return { leadId, summary: lead.statement, limitations: [...lead.limitations], recoveryEntry: lead.recoveryEntry, evidenceRefs: lead.evidenceRefs };
+      });
+      const taskManifest = { title: `${parentLeadIds.length ? "线索派生验证" : "初次测试"}：${asset.assetId}／${testItem.testItemId}`, objective: (parentLeadIds.length ? "仅对以下宿主冻结事实执行一次线索派生复验。线索是 L0 待消化事实，不可当结论；不复制前序会话历史，按 leadBriefs.evidenceRefs 用 read_evidence_artifact 绑定 leadId 按需回读原文。只使用本次任务已批准的工具、范围、命名凭据和引用；不得扩展目标或读取凭据正文。若现有权限与材料不足以满足验收标准，记录真实阻断，不得猜测、绕过或宣称完成。冻结事实：" : "仅对以下宿主冻结事实执行一次初次测试。只使用本次任务已批准的工具、范围、命名凭据和引用；不得扩展目标或读取凭据正文。若现有权限与材料不足以满足验收标准，记录真实阻断，不得猜测、绕过或宣称完成。冻结事实：") + canonicalJson({ version: "eb.planner.solver-task/1", assetId: asset.assetId, canonicalTarget: asset.canonicalTarget, testItemId: testItem.testItemId, actionCategory: testItem.actionCategory, requiredEvidenceKinds: testItem.requiredEvidenceKinds }), acceptanceCriteria: [...testItem.acceptanceCriteria], coverageManifestRef: coverage.manifestRef, coverageCellRefs: [cell!.cellId], sourceRefs: [], credentialRefs, ...(parentLeadIds.length ? { parentLeadIds, leadBriefs } : {}) };
       const assignment = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:assignment:${job.job_id}:${cell.cellId}`, expectedRevision: currentRevision, scopeRevision: input.scopeRevision, processingAuthorizationRef: input.solverProcessingAuthorizationRef, deadlineAt, budget, taskManifest });
       currentRevision = Number(assignment.revision);
       effects.push({ assetId: asset.assetId, testItemId: testItem.testItemId, cellId: cell.cellId, assignmentId: assignment.assignmentId!, jobId: assignment.jobId!, workItemId: assignment.workItemId! });
+      if (!firstAssignmentByAsset.has(asset.assetId)) firstAssignmentByAsset.set(asset.assetId, String(assignment.assignmentId));
     }
-    effect = { kind: "assignments", assignments: effects };
+    // 线索推进 assigned 与派生分派创建在同一 Authority 事务内提交；血缘写入修订审计链。
+    const leadAssignments: JsonObject[] = [];
+    for (const [leadId, parent] of [...parentLeads.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+      const assignmentId = firstAssignmentByAsset.get(parent.assetId);
+      if (!assignmentId) reject("线索缺少对应资产的派生分派");
+      const assigned = await plannerAssignLead(tx, principal, { leadId, expectedRevision: parent.lead.revision, assignmentId: assignmentId!, authorizationRef: input.processingAuthorizationRef });
+      leadAssignments.push({ leadId, assignmentId: assignmentId!, revision: assigned.revision });
+    }
+    effect = { kind: "assignments", assignments: effects, ...(leadAssignments.length ? { leadAssignments } : {}) };
+  } else if (content.kind === "dispose_leads") {
+    const dispositions: JsonObject[] = [];
+    for (const disposition of content.dispositions) {
+      const frozenLead = frozenLeadItem(frozen.items, disposition.leadId);
+      const disposed = await plannerDisposeLead(tx, principal, { leadId: disposition.leadId, expectedRevision: frozenLead.value.revision, action: disposition.action, reason: disposition.reason, authorizationRef: input.processingAuthorizationRef });
+      dispositions.push({ leadId: disposed.leadId, status: disposed.status, revision: disposed.revision });
+    }
+    effect = { kind: "lead_dispositions", dispositions };
   } else if (content.kind === "continue_assignment") {
     const review = await tx.sql.get<{ assignment_id: string; snapshot_hash: string | null; snapshot_body: string | null; phase: string }>("SELECT assignment_id,snapshot_hash,snapshot_body,phase FROM eb_review_cases WHERE engagement_id=? AND review_case_id=?", principal.engagementId, content.reviewCaseId);
     if (!review?.snapshot_body || !review.snapshot_hash || review.phase !== "awaiting_planner") reject("continuation缺少完整待规划审核快照");

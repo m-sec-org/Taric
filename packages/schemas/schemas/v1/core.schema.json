@@ -6546,6 +6546,27 @@
             "id",
             "value"
           ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "lead"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotLead"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
         }
       ]
     },
@@ -6778,6 +6799,11 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
+            },
+            "lead": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -6796,7 +6822,8 @@
             "budget",
             "history",
             "board",
-            "candidate"
+            "candidate",
+            "lead"
           ]
         },
         "totalItems": {
@@ -6808,9 +6835,7 @@
           "$ref": "#/$defs/plannerCoverageProof"
         },
         "unsupported": {
-          "const": [
-            "observer"
-          ]
+          "const": []
         },
         "snapshotDigest": {
           "type": "string",
@@ -7056,7 +7081,8 @@
             "hold",
             "pause_project",
             "seal_ready",
-            "continue_assignment"
+            "continue_assignment",
+            "dispose_leads"
           ]
         },
         "targets": {
@@ -7077,6 +7103,15 @@
                 },
                 "minItems": 1,
                 "uniqueItems": true
+              },
+              "parentLeadIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                }
               }
             },
             "required": [
@@ -7109,6 +7144,14 @@
           "minItems": 1,
           "maxItems": 100,
           "uniqueItems": true
+        },
+        "dispositions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/plannerLeadDisposition"
+          }
         }
       },
       "required": [
@@ -7228,6 +7271,56 @@
             "properties": {
               "reviewCaseId": false,
               "missingItemIds": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispose_leads"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "dispositions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "$ref": "#/$defs/plannerLeadDisposition"
+                }
+              }
+            },
+            "required": [
+              "dispositions"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "dispose_leads"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "dispositions": false
             }
           }
         }
@@ -7507,7 +7600,8 @@
             "hold",
             "pause_project",
             "seal_ready",
-            "continue_assignment"
+            "continue_assignment",
+            "dispose_leads"
           ]
         },
         "targets": {
@@ -7527,6 +7621,15 @@
                 "minItems": 1,
                 "maxItems": 100,
                 "uniqueItems": true
+              },
+              "parentLeadIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/uuidV7"
+                }
               }
             },
             "required": [
@@ -7555,6 +7658,14 @@
           "minItems": 1,
           "maxItems": 100,
           "uniqueItems": true
+        },
+        "dispositions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/plannerLeadDisposition"
+          }
         }
       },
       "required": [
@@ -7666,6 +7777,56 @@
               "missingItemIds": false
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispose_leads"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "dispositions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "$ref": "#/$defs/plannerLeadDisposition"
+                }
+              }
+            },
+            "required": [
+              "dispositions"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "dispose_leads"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "dispositions": false
+            }
+          }
         }
       ]
     },
@@ -7760,7 +7921,8 @@
             "hold",
             "pause_project",
             "seal_ready",
-            "continue_assignment"
+            "continue_assignment",
+            "dispose_leads"
           ]
         },
         "resultRef": {
@@ -7818,6 +7980,14 @@
                       "jobId",
                       "workItemId"
                     ]
+                  }
+                },
+                "leadAssignments": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "items": {
+                    "$ref": "#/$defs/plannerLeadAssignment"
                   }
                 }
               },
@@ -7917,6 +8087,49 @@
                 "reviewCaseId",
                 "missingItemIds"
               ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "lead_dispositions"
+                },
+                "dispositions": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "leadId": {
+                        "$ref": "#/$defs/uuidV7"
+                      },
+                      "status": {
+                        "enum": [
+                          "deferred",
+                          "dismissed"
+                        ]
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "leadId",
+                      "status",
+                      "revision"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "kind",
+                "dispositions"
+              ]
             }
           ]
         }
@@ -7989,6 +8202,14 @@
                         "jobId",
                         "workItemId"
                       ]
+                    }
+                  },
+                  "leadAssignments": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": {
+                      "$ref": "#/$defs/plannerLeadAssignment"
                     }
                   }
                 },
@@ -8151,6 +8372,65 @@
                   "workItemId",
                   "reviewCaseId",
                   "missingItemIds"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispose_leads"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "effect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "lead_dispositions"
+                  },
+                  "dispositions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "leadId": {
+                          "$ref": "#/$defs/uuidV7"
+                        },
+                        "status": {
+                          "enum": [
+                            "deferred",
+                            "dismissed"
+                          ]
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "leadId",
+                        "status",
+                        "revision"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "kind",
+                  "dispositions"
                 ]
               }
             }
@@ -9048,6 +9328,23 @@
           "items": {
             "type": "string",
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@v[1-9][0-9]*$"
+          }
+        },
+        "parentLeadIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "leadBriefs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/ebLeadBrief"
           }
         }
       },
@@ -19339,6 +19636,18 @@
         },
         "updatedAt": {
           "$ref": "#/$defs/timestamp"
+        },
+        "derivedAssignmentIds": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "derivationAttempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -19364,7 +19673,9 @@
         "reviewCaseId",
         "reason",
         "createdAt",
-        "updatedAt"
+        "updatedAt",
+        "derivedAssignmentIds",
+        "derivationAttempts"
       ]
     },
     "ebLeadQueryRequest": {
@@ -25230,6 +25541,238 @@
         "resumeDelta",
         "foldSummaries",
         "omissions"
+      ]
+    },
+    "ebLeadBrief": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "summary": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "recoveryEntry": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/ebCandidateSourceRef"
+          }
+        }
+      },
+      "required": [
+        "leadId",
+        "summary",
+        "limitations",
+        "recoveryEntry",
+        "evidenceRefs"
+      ]
+    },
+    "plannerLeadDisposition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "action": {
+          "enum": [
+            "defer",
+            "dismiss"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "leadId",
+        "action",
+        "reason"
+      ]
+    },
+    "plannerLeadAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "leadId",
+        "assignmentId",
+        "revision"
+      ]
+    },
+    "plannerSnapshotLead": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leadId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "kind": {
+          "enum": [
+            "scanner_signal",
+            "anomaly",
+            "manual",
+            "operator_escalated"
+          ]
+        },
+        "status": {
+          "enum": [
+            "undigested",
+            "assigned",
+            "deferred"
+          ]
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "trustLevel": {
+          "const": "L0"
+        },
+        "assetId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "statement": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "recoveryEntry": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/ebCandidateSourceRef"
+          }
+        },
+        "originAssignmentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originObservationId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originCandidateId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidateId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "derivedAssignmentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "derivedAssignmentIds": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "derivationAttempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "leadId",
+        "revision",
+        "kind",
+        "status",
+        "priority",
+        "trustLevel",
+        "assetId",
+        "statement",
+        "limitations",
+        "recoveryEntry",
+        "evidenceRefs",
+        "originAssignmentId",
+        "originObservationId",
+        "originCandidateId",
+        "candidateId",
+        "derivedAssignmentId",
+        "derivedAssignmentIds",
+        "derivationAttempts",
+        "reason"
       ]
     }
   }

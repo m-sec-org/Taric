@@ -132,7 +132,7 @@ test("Planner快照冻结看板版本与候选水位", async () => {
       processingAuthorizationRef: authorization.processingAuthorizationRef,
       policyDigest: workbench.authorizationInput.policyDigest, limit: 100,
     });
-    expect(page.header.unsupported).toEqual(["observer"]);
+    expect(page.header.unsupported).toEqual([]);
     expect(page.header.totals.board).toBe(1);
     expect(page.header.totals.candidate).toBe(1);
     expect(page.items).toEqual(expect.arrayContaining([

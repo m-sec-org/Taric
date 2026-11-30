@@ -30,7 +30,7 @@ export type EbJobCommitRequest = { engagementId: string; requestId: string; exec
 export type EbJobQueryRequest = EbJobClaimRequest;
 export type EbJobProviderBinding = { planRevision: string; processingAuthorizationRef: string; approval: import("./ez-buddy/engagement.js").ProviderApproval; rates: import("./ez-buddy/engagement.js").ProviderRates; deadlineAt: string };
 export type EbJobQueryResult = EbJobRef & { providerBinding?: EbJobProviderBinding; fence?: EbFence; status: "queued" | "running" | "completed" | "failed"; resultRef?: string; resultDigest?: string; result?: JsonObject };
-export type EbTaskManifest = { title: string; objective: string; acceptanceCriteria: string[]; coverageManifestRef: string; coverageCellRefs: string[]; sourceRefs: string[]; credentialRefs: string[] };
+export type EbTaskManifest = { title: string; objective: string; acceptanceCriteria: string[]; coverageManifestRef: string; coverageCellRefs: string[]; sourceRefs: string[]; credentialRefs: string[]; parentLeadIds?: string[]; leadBriefs?: import("./ez-buddy/lead.js").EbLeadBrief[] };
 export type EbAssignmentCreateRequest = { engagementId: string; requestId: string; expectedRevision: number; taskManifest: EbTaskManifest; scopeRevision: string; deadlineAt: string; budget: JsonObject; processingAuthorizationRef?: string };
 export type EbAssignmentCreateResult = EbJobRef & { assignmentId: string; revision: number };
 export type EbChecklistResult = { itemId: string; conclusion: string; evidenceRefs: string[] };
@@ -1583,6 +1583,10 @@ export interface ContractTypeMap {
   plannerSnapshotReview: import("./ez-buddy/planner.js").PlannerSnapshotReview;
   plannerSnapshotBudget: import("./ez-buddy/planner.js").PlannerSnapshotBudget;
   plannerSnapshotHistory: import("./ez-buddy/planner.js").PlannerSnapshotHistory;
+  plannerSnapshotLead: import("./ez-buddy/planner.js").PlannerSnapshotLead;
+  plannerLeadDisposition: import("./ez-buddy/planner.js").PlannerLeadDisposition;
+  plannerLeadAssignment: import("./ez-buddy/planner.js").PlannerLeadAssignment;
+  ebLeadBrief: import("./ez-buddy/lead.js").EbLeadBrief;
   plannerSnapshotItem: import("./ez-buddy/planner.js").PlannerSnapshotItem;
   plannerCoverageProof: import("./ez-buddy/planner.js").PlannerCoverageProof;
   plannerSnapshotHeader: import("./ez-buddy/planner.js").PlannerSnapshotHeader;

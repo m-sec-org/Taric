@@ -17,6 +17,9 @@ import type { EzBuddyConfiguration } from "./types.js";
 
 /** 线索信任级固定 L0；扫描器信号/截断预览/单次异常永不自动升级为已确认结论。 */
 const LEAD_TRUST = "L0" as const;
+/** 防死循环回退（借鉴 BreachWeave HypothesisBacklog）：同一线索第 3 次派生无果即自动受限 deferred，禁止第 4 次自动派生。 */
+export const MAX_LEAD_ATTEMPTS = 3;
+const TERMINAL_ASSIGNMENT_PHASES = ["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"] as const;
 /** 配对消费追踪项的 Authority 固定有效期；到期只关闭追踪项，绝不处置线索本体。 */
 const LEAD_CANDIDATE_TTL_MS = 30 * 24 * 3600 * 1000;
 const TERMINAL: readonly EbLeadStatus[] = ["verified", "dismissed", "superseded"];
@@ -41,14 +44,15 @@ type LeadRow = {
 };
 
 /** 修订正文携带完整投影与 commitSeq，固定 readSeq 分页只读修订审计链。 */
-type LeadBody = Omit<EbLeadItem, "leadId" | "revision" | "status"> & {
+type LeadBody = Omit<EbLeadItem, "leadId" | "revision" | "status" | "derivedAssignmentIds" | "derivationAttempts"> & {
   leadId: string; revision: number; status: EbLeadStatus;
   requestId: string; commitSeq: number; supersededByLeadId: string | null;
   canonical: { observationRef: string; evidenceRecordIds: string[] };
 };
 
-function item(body: LeadBody): EbLeadItem {
+function item(body: LeadBody, stats: { derivedAssignmentIds: string[]; derivationAttempts: number }): EbLeadItem {
   return {
+    derivedAssignmentIds: stats.derivedAssignmentIds, derivationAttempts: stats.derivationAttempts,
     leadId: body.leadId, revision: body.revision, kind: body.kind, status: body.status, priority: body.priority,
     trustLevel: LEAD_TRUST, assetId: body.assetId, executionGeneration: body.executionGeneration,
     originAssignmentId: body.originAssignmentId, originRunId: body.originRunId, originObservationId: body.originObservationId,
@@ -68,6 +72,23 @@ async function leadRow(tx: EbTransaction, engagementId: string, leadId: string):
   const row = await tx.sql.get<LeadRow>("SELECT * FROM eb_leads WHERE engagement_id=? AND lead_id=?", engagementId, leadId);
   if (!row) throw new DomainError("validation_error", "线索不存在");
   return row;
+}
+
+/** 修订审计链累计投影：全部派生分派与尝试次数；链不可变，因此与 readSeq 无关。 */
+export async function leadChainStats(tx: EbTransaction, engagementId: string, leadId: string, throughRevision: number): Promise<{ derivedAssignmentIds: string[]; derivationAttempts: number }> {
+  const rows = await tx.sql.all<{ derived_assignment_id: string }>(
+    "SELECT derived_assignment_id FROM eb_lead_revisions WHERE engagement_id=? AND lead_id=? AND revision<=? AND derived_assignment_id IS NOT NULL ORDER BY revision",
+    engagementId, leadId, throughRevision);
+  const ids = rows.map((row) => row.derived_assignment_id);
+  return { derivedAssignmentIds: [...new Set(ids)], derivationAttempts: ids.length };
+}
+
+/** 无果派生次数：派生分派已结案（线索仍未 verified）的 assign 修订数。 */
+async function fruitlessDerivationAttempts(tx: EbTransaction, engagementId: string, leadId: string): Promise<number> {
+  const row = await tx.sql.get<{ value: number }>(
+    `SELECT COUNT(*) AS value FROM eb_lead_revisions r JOIN eb_assignments a ON a.engagement_id=r.engagement_id AND a.assignment_id=r.derived_assignment_id WHERE r.engagement_id=? AND r.lead_id=? AND r.derived_assignment_id IS NOT NULL AND a.phase IN (${TERMINAL_ASSIGNMENT_PHASES.map(() => "?").join(",")})`,
+    engagementId, leadId, ...TERMINAL_ASSIGNMENT_PHASES);
+  return Number(row!.value);
 }
 
 async function validateAsset(tx: EbTransaction, engagementId: string, assetId: string): Promise<void> {
@@ -245,7 +266,13 @@ export async function disposeLead(tx: EbTransaction, principal: EbPrincipal, inp
   if (!TRANSITIONS[row.status].includes(input.action)) throw new DomainError("conflict", `不允许从 ${row.status} 执行 ${input.action}`);
   const reason = input.reason?.trim() || null;
   if ((input.action === "dismiss" || input.action === "defer" || input.action === "supersede") && !reason) throw new DomainError("validation_error", `${input.action} 必须携带非空理由`);
-  const status = ACTION_STATUS[input.action];
+  let status = ACTION_STATUS[input.action];
+  let effectiveReason = reason;
+  if (input.action === "reopen" && row.status === "assigned" && await fruitlessDerivationAttempts(tx, principal.engagementId, input.leadId) >= MAX_LEAD_ATTEMPTS) {
+    // 第 3 次派生无果后的重开不再回到 undigested：自动受限 deferred 并生成人工复核提示；操作员仍可显式 reopen deferred。
+    status = "deferred";
+    effectiveReason = `${reason ? `${reason}；` : ""}同一线索已连续 ${MAX_LEAD_ATTEMPTS} 次派生无果（maxLeadAttempts=${MAX_LEAD_ATTEMPTS}），自动转入 deferred 等待人工复核：请操作员复核证据限制后决定重新打开、人工指派或 dismiss`;
+  }
   if (input.action === "assign") {
     if (!input.derivedAssignmentId) throw new DomainError("validation_error", "assign 必须绑定目标分派");
     const assignment = await tx.sql.get<{ phase: string }>("SELECT phase FROM eb_assignments WHERE engagement_id=? AND assignment_id=?", principal.engagementId, input.derivedAssignmentId);
@@ -273,7 +300,7 @@ export async function disposeLead(tx: EbTransaction, principal: EbPrincipal, inp
     await insertLeadCandidate(tx, principal.engagementId, candidateId, `${input.requestId}:candidate`, control.execution_generation, body.evidenceRefs, now);
   }
   const next = baseBody(row, body, {
-    revision, status, updatedAt: now, commitSeq: (await ledgerSequence(tx)) + 1, reason,
+    revision, status, updatedAt: now, commitSeq: (await ledgerSequence(tx)) + 1, reason: effectiveReason,
     derivedAssignmentId: input.action === "assign" ? input.derivedAssignmentId : body.derivedAssignmentId,
     derivedFindingId: input.action === "verify" ? input.derivedFindingId : body.derivedFindingId,
     reviewCaseId: input.action === "verify" ? input.reviewCaseId : body.reviewCaseId,
@@ -285,11 +312,11 @@ export async function disposeLead(tx: EbTransaction, principal: EbPrincipal, inp
     status, revision, JSON.stringify(next), now, principal.engagementId, input.leadId, input.expectedRevision,
   );
   if (changed.changes !== 1) throw new DomainError("stale_version", "线索 revision 并发冲突");
-  await appendRevision(tx, principal, row, next, principal.role, reason, input.action === "assign" ? input.derivedAssignmentId : null, input.action === "verify" ? input.derivedFindingId : null);
-  if (input.action !== "reopen") {
+  await appendRevision(tx, principal, row, next, principal.role, effectiveReason, input.action === "assign" ? input.derivedAssignmentId : null, input.action === "verify" ? input.derivedFindingId : null);
+  if (input.action !== "reopen" || status === "deferred") {
     const disposition =
       input.action === "assign" ? { kind: "assigned" as const, assignmentId: input.derivedAssignmentId!, authorizationRef: input.requestId }
-      : input.action === "defer" ? { kind: "deferred" as const, reason: reason!, authorizationRef: input.requestId, limitationRef: `lead:${input.leadId}` }
+      : status === "deferred" ? { kind: "deferred" as const, reason: effectiveReason!, authorizationRef: input.requestId, limitationRef: `lead:${input.leadId}` }
       : input.action === "verify" ? { kind: "covered" as const, coverageRef: (input.derivedFindingId ?? input.reviewCaseId)!, authorizationRef: input.requestId }
       : { kind: "excluded" as const, reason: reason!, authorizationRef: input.requestId, limitationRef: `lead:${input.leadId}` };
     await completeLeadCandidate(tx, principal.engagementId, body.candidateId, disposition);
@@ -338,7 +365,9 @@ export async function queryLeads(tx: EbTransaction, principal: EbPrincipal, inpu
   const selected = rows.slice(0, limit).map((row) => JSON.parse(row.body) as LeadBody);
   const last = selected.at(-1);
   const nextCursor = rows.length > limit && last ? cursorFor(readSeq, { priority: last.priority, revision: last.revision, leadId: last.leadId }) : null;
-  const result: EbLeadQueryResult = { engagementId: principal.engagementId, readSeq, count, items: selected.map(item), nextCursor };
+  const items: EbLeadItem[] = [];
+  for (const body of selected) items.push(item(body, await leadChainStats(tx, principal.engagementId, body.leadId, body.revision)));
+  const result: EbLeadQueryResult = { engagementId: principal.engagementId, readSeq, count, items, nextCursor };
   return result;
 }
 
@@ -411,6 +440,52 @@ export async function escalateObservation(tx: EbTransaction, principal: EbPrinci
 }
 
 /** 非终态线索（含 deferred）的资产/分派保护集；状态折叠与保留策略共用此唯一权威接入点。 */
+/**
+ * Planner 线索消化效应：只在 eb.planner.commit 的同一 Authority 事务内调用；
+ * 幂等由规划提交合同承担，这里不建立第二套请求回执。
+ */
+export async function plannerAssignLead(tx: EbTransaction, principal: EbPrincipal, input: { leadId: string; expectedRevision: number; assignmentId: string; authorizationRef: string }): Promise<{ leadId: string; revision: number; status: "assigned" }> {
+  const row = await leadRow(tx, principal.engagementId, input.leadId);
+  if (row.revision !== input.expectedRevision) throw new DomainError("stale_version", "线索 revision 已过期");
+  if (row.status !== "undigested") throw new DomainError("conflict", "Planner 只能对 undigested 线索自动派生");
+  if (await fruitlessDerivationAttempts(tx, principal.engagementId, input.leadId) >= MAX_LEAD_ATTEMPTS) throw new DomainError("conflict", `线索已达 maxLeadAttempts=${MAX_LEAD_ATTEMPTS} 派生上限，禁止再次自动派生；请操作员人工复核`);
+  const assignment = await tx.sql.get<{ phase: string }>("SELECT phase FROM eb_assignments WHERE engagement_id=? AND assignment_id=?", principal.engagementId, input.assignmentId);
+  if (!assignment || (TERMINAL_ASSIGNMENT_PHASES as readonly string[]).includes(assignment.phase)) throw new DomainError("conflict", "线索派生目标分派不存在或已结案");
+  const body = JSON.parse(row.body) as LeadBody;
+  const now = await tx.sql.now();
+  const revision = row.revision + 1;
+  const next = baseBody(row, body, { revision, status: "assigned", updatedAt: now, commitSeq: (await ledgerSequence(tx)) + 1, reason: null, derivedAssignmentId: input.assignmentId, derivedFindingId: body.derivedFindingId, reviewCaseId: body.reviewCaseId, supersededByLeadId: body.supersededByLeadId });
+  const changed = await tx.sql.run("UPDATE eb_leads SET status='assigned',revision=?,body=?,updated_at=? WHERE engagement_id=? AND lead_id=? AND revision=?", revision, JSON.stringify(next), now, principal.engagementId, input.leadId, input.expectedRevision);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "线索 revision 并发冲突");
+  await appendRevision(tx, principal, row, next, "planner", null, input.assignmentId, null);
+  await completeLeadCandidate(tx, principal.engagementId, body.candidateId, { kind: "assigned", assignmentId: input.assignmentId, authorizationRef: input.authorizationRef });
+  return { leadId: input.leadId, revision, status: "assigned" };
+}
+
+/** Planner 受控 dispose_leads：operator_escalated 线索默认仅允许 dispatch 或由操作员处置。 */
+export async function plannerDisposeLead(tx: EbTransaction, principal: EbPrincipal, input: { leadId: string; expectedRevision: number; action: "defer" | "dismiss"; reason: string; authorizationRef: string }): Promise<{ leadId: string; revision: number; status: "deferred" | "dismissed" }> {
+  const row = await leadRow(tx, principal.engagementId, input.leadId);
+  if (row.kind === "operator_escalated") throw new DomainError("authorization_error", "operator_escalated 线索只允许 dispatch 或由操作员处置，Planner 不得处置");
+  if (row.revision !== input.expectedRevision) throw new DomainError("stale_version", "线索 revision 已过期");
+  if (!TRANSITIONS[row.status].includes(input.action)) throw new DomainError("conflict", `不允许从 ${row.status} 执行 ${input.action}`);
+  const reason = input.reason.trim();
+  if (!reason) throw new DomainError("validation_error", `${input.action} 必须携带非空理由`);
+  const status = ACTION_STATUS[input.action] as "deferred" | "dismissed";
+  const body = JSON.parse(row.body) as LeadBody;
+  if (!body.limitations.length || !body.recoveryEntry.trim()) throw new DomainError("conflict", "线索缺少证据限制或恢复入口，不能处置");
+  const now = await tx.sql.now();
+  const revision = row.revision + 1;
+  const next = baseBody(row, body, { revision, status, updatedAt: now, commitSeq: (await ledgerSequence(tx)) + 1, reason, derivedAssignmentId: body.derivedAssignmentId, derivedFindingId: body.derivedFindingId, reviewCaseId: body.reviewCaseId, supersededByLeadId: body.supersededByLeadId });
+  const changed = await tx.sql.run("UPDATE eb_leads SET status=?,revision=?,body=?,updated_at=? WHERE engagement_id=? AND lead_id=? AND revision=?", status, revision, JSON.stringify(next), now, principal.engagementId, input.leadId, input.expectedRevision);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "线索 revision 并发冲突");
+  await appendRevision(tx, principal, row, next, "planner", reason, null, null);
+  const disposition = status === "deferred"
+    ? { kind: "deferred" as const, reason, authorizationRef: input.authorizationRef, limitationRef: `lead:${input.leadId}` }
+    : { kind: "excluded" as const, reason, authorizationRef: input.authorizationRef, limitationRef: `lead:${input.leadId}` };
+  await completeLeadCandidate(tx, principal.engagementId, body.candidateId, disposition);
+  return { leadId: input.leadId, revision, status };
+}
+
 export async function nonTerminalLeadProtection(tx: EbTransaction, engagementId: string): Promise<{ leadIds: string[]; protectedAssetIds: string[]; protectedAssignmentIds: string[]; rows: Array<{ leadId: string; status: EbLeadStatus; priority: number; assetId: string; body: LeadBody }> }> {
   const rows = await tx.sql.all<LeadRow>("SELECT * FROM eb_leads WHERE engagement_id=? AND status IN ('undigested','assigned','deferred') ORDER BY priority DESC, revision ASC, lead_id ASC", engagementId);
   const protectedAssetIds = new Set<string>();

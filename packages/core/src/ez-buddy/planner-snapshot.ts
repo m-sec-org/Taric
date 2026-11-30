@@ -16,8 +16,9 @@ import { boardSnapshot, type BoardRow } from "./board.js";
 import { candidateManifestItem, type CandidateRow } from "./candidates.js";
 import type { EzBuddyConfiguration } from "./types.js";
 import { syncStateFoldNodes } from "./state-fold.js";
+import { nonTerminalLeadProtection, leadChainStats } from "./leads.js";
 
-export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate"] as const;
+export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead"] as const;
 const OPERATION = "eb.planner.snapshot";
 const ORDER = "domain-id/1";
 type HeaderBody = Omit<PlannerSnapshotHeader, "snapshotDigest" | "semanticDigest">;
@@ -167,6 +168,18 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
     "SELECT * FROM eb_candidates WHERE engagement_id=? ORDER BY intake_sequence",
     principal.engagementId,
   )) add("candidate", candidate.candidate_id, candidateManifestItem(candidate));
+  // 非终态待消化线索（L0）：不可当结论，但可派生验证任务或受控处置；终态线索已由发现/审核域表达。
+  for (const lead of (await nonTerminalLeadProtection(tx, principal.engagementId)).rows) {
+    const stats = await leadChainStats(tx, principal.engagementId, lead.leadId, lead.body.revision);
+    add("lead", lead.leadId, {
+      leadId: lead.leadId, revision: lead.body.revision, kind: lead.body.kind, status: lead.status as "undigested" | "assigned" | "deferred",
+      priority: lead.priority, trustLevel: "L0", assetId: lead.assetId, statement: lead.body.statement,
+      limitations: lead.body.limitations, recoveryEntry: lead.body.recoveryEntry, evidenceRefs: lead.body.evidenceRefs,
+      originAssignmentId: lead.body.originAssignmentId, originObservationId: lead.body.originObservationId, originCandidateId: lead.body.originCandidateId,
+      candidateId: lead.body.candidateId, derivedAssignmentId: lead.body.derivedAssignmentId,
+      derivedAssignmentIds: stats.derivedAssignmentIds, derivationAttempts: stats.derivationAttempts, reason: lead.body.reason,
+    });
+  }
   items.sort((a, b) => PLANNER_SNAPSHOT_DOMAINS.indexOf(a.domain) - PLANNER_SNAPSHOT_DOMAINS.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { items, proof: observed.proof };
 }
@@ -237,7 +250,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
   await syncStateFoldNodes(tx, principal.engagementId, items);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];
-  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: ["observer"] };
+  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [] };
   const header = { ...body, ...plannerSnapshotDigests(body, items) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));
   for (const [ordinal, item] of items.entries()) await tx.sql.run("INSERT INTO eb_planner_snapshot_items(snapshot_id,ordinal,domain,item_id,body) VALUES(?,?,?,?,?)", header.snapshotId, ordinal, item.domain, item.id, canonicalJson(item));

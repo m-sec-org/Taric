@@ -31,6 +31,15 @@ export type EbLeadIntakeResult = {
   duplicate: boolean;
 };
 
+/** 线索派生任务的最小冻结简报：只含摘要、限制、恢复入口与证据引用，不复制前序会话历史。 */
+export type EbLeadBrief = {
+  leadId: string;
+  summary: string;
+  limitations: string[];
+  recoveryEntry: string;
+  evidenceRefs: EbSourceRef[];
+};
+
 export type EbLeadItem = {
   leadId: string;
   revision: number;
@@ -50,6 +59,10 @@ export type EbLeadItem = {
   recoveryEntry: string;
   candidateId: string;
   derivedAssignmentId: string | null;
+  /** 修订审计链累计的全部派生分派（每个 assign 修订一个，按修订序）。 */
+  derivedAssignmentIds: string[];
+  /** 修订审计链累计的派生尝试次数（assign 修订数）。 */
+  derivationAttempts: number;
   derivedFindingId: string | null;
   reviewCaseId: string | null;
   reason: string | null;
@@ -84,6 +97,10 @@ export type EbLeadDisposeRequest = {
   action: EbLeadAction;
   reason: string | null;
   derivedAssignmentId: string | null;
+  /** 修订审计链累计的全部派生分派（每个 assign 修订一个，按修订序）。 */
+  derivedAssignmentIds: string[];
+  /** 修订审计链累计的派生尝试次数（assign 修订数）。 */
+  derivationAttempts: number;
   derivedFindingId: string | null;
   reviewCaseId: string | null;
   supersededByLeadId: string | null;

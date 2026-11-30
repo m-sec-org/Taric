@@ -346,7 +346,7 @@ export async function queryStateFold(tx: EbTransaction, principal: EbPrincipal, 
   return result as unknown as JsonObject;
 }
 
-const DOMAIN_ORDER = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate"];
+const DOMAIN_ORDER = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead"];
 const UNTESTED = ["not_tested", "queued", "in_progress", "blocked", "blocked_by_control"];
 function sortItems(items: PlannerSnapshotItem[]): PlannerSnapshotItem[] {
   return [...items].sort((a, b) => DOMAIN_ORDER.indexOf(a.domain) - DOMAIN_ORDER.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
