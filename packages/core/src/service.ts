@@ -22,7 +22,7 @@ import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecu
 import { queryAssignment } from "./ez-buddy/assignments.js";
 import { prepareReport, verifyReportBytes, acceptReport, queryReport, type ReportTestHooks, type VerifiedReport } from "./ez-buddy/reports.js";
 import { prepareReview, verifyReviewBytes, freezeReview, queryReview, type ReviewPreparation } from "./ez-buddy/reviews.js";
-import { assertAuditSourcesUnchanged, buildAuditSummary, loadAuditSummary, readAuditHistoryEvent, saveAuditSummary } from "./ez-buddy/review-audit-summary.js";
+import { assertAuditSourcesUnchanged, buildAuditSummary, loadAuditSummary, readAuditHistoryEvent, saveAuditSummary, type ReadArtifactPage } from "./ez-buddy/review-audit-summary.js";
 import { readReviewAuditSources } from "./ez-buddy/review-audit-source.js";
 import { disposeObservation, queryObservations, recordObservation } from "./ez-buddy/review-observations.js";
 import { intakeLead, disposeLead, queryLeads, escalateObservation, leadRetentionProtection } from "./ez-buddy/leads.js";
@@ -478,6 +478,9 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
     const ezBuddy = trustedEzBuddyConfiguration(ezBuddyConfiguration);
     await store.ready;
     const artifactStore = new ArtifactContentStore(contentRoot, store);
+    const readReviewArtifact = (actor: EbPrincipal): ReadArtifactPage => (source, chunk_cursor) => artifactStore.read({
+        engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, chunk_cursor, principal_id: actor.id,
+    }, false);
     const recoveryContentRoot = resolve(contentRoot);
     await artifactStore.initialize();
     /** 行政会话只允许读取明确批准的精确来源；旧会话仍保留绑定，不能退回基础权限。 */
@@ -1896,7 +1899,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.review.observation.query") {
                             if (!ezBuddy) return error("unapproved_build", "人工观察查询需要部署签名配置");
                             const input = request as unknown as QueryObservations;
-                            const data = await store.readEzBuddyTransaction(actor, operation, tx => queryObservations(tx, actor, input, ezBuddy));
+                            const data = await store.readEzBuddyTransaction(actor, operation, tx => queryObservations(tx, actor, input, ezBuddy, readReviewArtifact(actor)));
                             return { ok: true, data };
                         }
                         if (operation === "eb.review.observation.escalate") {
@@ -1904,8 +1907,8 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                             return { ok: true, data };
                         }
                         const data = await store.withEzBuddyTransaction(actor, operation, tx => operation === "eb.review.observation.record"
-                            ? recordObservation(tx, actor, request as unknown as RecordObservation)
-                            : disposeObservation(tx, actor, request as unknown as DisposeObservation));
+                            ? recordObservation(tx, actor, request as unknown as RecordObservation, readReviewArtifact(actor))
+                            : disposeObservation(tx, actor, request as unknown as DisposeObservation, readReviewArtifact(actor)));
                         return { ok: true, data };
                     });
                 }
@@ -1917,9 +1920,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     return safe<import("@taric/schemas").AuditSummary | import("@taric/schemas").AuditSourcePage | import("@taric/schemas").AuditSourceRead>(async () => {
                         const load = (tx: EbTransaction) => loadAuditSummary(tx, actor, input);
                         const first = await store.readEzBuddyTransaction(actor, readOperation, load);
-                        const readArtifact: Parameters<typeof buildAuditSummary>[1] = (source, chunk_cursor) => artifactStore.read({
-                            engagement_id: actor.engagementId, session_id: source.sessionId, content_ref: source.ref, chunk_cursor, principal_id: actor.id,
-                        }, false);
+                        const readArtifact = readReviewArtifact(actor);
                         const readHistory: Parameters<typeof buildAuditSummary>[2] = source =>
                             store.readEzBuddyTransaction(actor, readOperation, tx => readAuditHistoryEvent(tx, actor.engagementId, source));
                         const recheck = async (tx: EbTransaction) => {

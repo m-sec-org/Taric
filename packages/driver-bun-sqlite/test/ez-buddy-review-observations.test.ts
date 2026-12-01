@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createPrincipal, registerTransportPrincipal, uuidv7 } from "@taric/core";
 import { ebDigest, prepareEbReport, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 
@@ -129,6 +131,35 @@ test("binds archived sources to the exact case snapshot and current catalog", as
     expect((await f.dispatch(query, r.operator, r.input)).items[0].source).toEqual({ kind: "archived", position, availability: "unavailable" });
     await f.driver.run("DELETE FROM artifact_catalog WHERE content_ref=?", r.evidence.content_ref);
     expect((await f.dispatch(query, r.operator, r.input)).items[0].source).toEqual({ kind: "archived", position, availability: "unavailable" });
+  });
+});
+
+test("checks archived evidence bytes without changing the observation's frozen position", async () => {
+  await withEbAuthority(async f => {
+    const r = await review(f);
+    const evidenceRef = r.evidence.content_ref;
+    const archived = { ...r.request, source: { kind: "archived", snapshotRevision: 1, evidenceRef } };
+    const chunk = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", evidenceRef);
+    const path = join(f.contentRoot, r.evidence.session_id, chunk.relative_path);
+    const bytes = await readFile(path);
+    await unlink(path);
+    await expect(f.dispatch(record, r.operator, archived)).rejects.toMatchObject({ code: "source_incomplete" });
+    await writeFile(path, bytes);
+    const saved = await f.dispatch(record, r.operator, archived);
+    const position = {
+      snapshotRevision: 1, snapshotHash: r.snapshot.snapshotHash, evidenceRef, hash: r.evidence.content_hash,
+    };
+    const source = await f.driver.get("SELECT source_body FROM eb_review_observation_revisions");
+    const catalog = await f.driver.get("SELECT body FROM artifact_catalog WHERE content_ref=?", evidenceRef);
+    await unlink(path);
+    const page = await f.dispatch(query, r.operator, r.input);
+    expect(page.items[0]).toMatchObject({ ...saved, source: { kind: "archived", position, availability: "unavailable" } });
+    expect(await f.driver.get("SELECT source_body FROM eb_review_observation_revisions")).toEqual(source);
+    expect(await f.driver.get("SELECT body FROM artifact_catalog WHERE content_ref=?", evidenceRef)).toEqual(catalog);
+    await writeFile(path, Buffer.alloc(bytes.length));
+    await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_snapshot_changed" });
+    await writeFile(path, bytes);
+    expect((await f.dispatch(query, r.operator, r.input)).items[0].source).toEqual({ kind: "archived", position, availability: "available" });
   });
 });
 

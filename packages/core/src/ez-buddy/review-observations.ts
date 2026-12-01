@@ -7,7 +7,9 @@ import { ContractValidationError as DomainError, validateContract } from "../val
 import { digest } from "./digest.js";
 import { decodeCursor, encodeCursor } from "./manager-snapshot.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
-import { readFrozenReviewArtifact, readFrozenReviewSnapshot } from "./review-audit-summary.js";
+import {
+  readFrozenReviewArtifact, readFrozenReviewSnapshot, verifyArtifactWithoutProjection, type ReadArtifactPage,
+} from "./review-audit-summary.js";
 import { readReviewCase } from "./reviews.js";
 import type { EbTransaction } from "./transaction.js";
 import type { EzBuddyConfiguration } from "./types.js";
@@ -62,7 +64,7 @@ async function frozenEvidence(
 }
 
 async function currentSource(
-  tx: EbTransaction, principal: EbPrincipal, reviewCaseId: string, source: StoredSource,
+  tx: EbTransaction, principal: EbPrincipal, reviewCaseId: string, source: StoredSource, readArtifact: ReadArtifactPage,
 ): Promise<ObservationItem["source"]> {
   if (source.kind === "missing") return { kind: "missing", reason: source.reason };
   const { snapshot, evidence, position } = await frozenEvidence(tx, principal, reviewCaseId, { kind: "archived", ...source.position });
@@ -72,6 +74,7 @@ async function currentSource(
   let availability: "available" | "unavailable";
   try {
     const artifact = await readFrozenReviewArtifact(tx, principal.engagementId, snapshot, "evidence", evidence.ref, evidence.hash, evidence.catalog);
+    await verifyArtifactWithoutProjection(artifact, readArtifact);
     availability = artifact.availability ? "unavailable" : "available";
   } catch (cause) {
     if (!(cause instanceof DomainError) || (cause.code !== "source_incomplete" && cause.code !== "archive_pending")) throw cause;
@@ -105,7 +108,9 @@ async function appendRevision(
   return outcome;
 }
 
-export async function recordObservation(tx: EbTransaction, principal: EbPrincipal, input: RecordObservation): Promise<ObservationReceipt> {
+export async function recordObservation(
+  tx: EbTransaction, principal: EbPrincipal, input: RecordObservation, readArtifact: ReadArtifactPage,
+): Promise<ObservationReceipt> {
   const review = await caseFor(tx, principal, input);
   const replay = await priorRequest(tx, principal, recordOperation, input);
   if (replay) {
@@ -125,6 +130,7 @@ export async function recordObservation(tx: EbTransaction, principal: EbPrincipa
     const { snapshot, evidence, position } = await frozenEvidence(tx, principal, input.reviewCaseId, input.source);
     const artifact = await readFrozenReviewArtifact(tx, principal.engagementId, snapshot, "evidence", evidence.ref, evidence.hash, evidence.catalog);
     if (artifact.availability) throw new DomainError("source_incomplete", "指定审核证据正文目前不可用");
+    await verifyArtifactWithoutProjection(artifact, readArtifact);
     source = { kind: "archived", position };
   }
 
@@ -132,7 +138,9 @@ export async function recordObservation(tx: EbTransaction, principal: EbPrincipa
   return appendRevision(tx, principal, recordOperation, input, outcome, input.reportRevision, input.observation.trim(), null, JSON.stringify(source));
 }
 
-export async function disposeObservation(tx: EbTransaction, principal: EbPrincipal, input: DisposeObservation): Promise<ObservationReceipt> {
+export async function disposeObservation(
+  tx: EbTransaction, principal: EbPrincipal, input: DisposeObservation, readArtifact: ReadArtifactPage,
+): Promise<ObservationReceipt> {
   await caseFor(tx, principal, input);
   const replay = await priorRequest(tx, principal, disposeOperation, input);
   if (replay) {
@@ -147,14 +155,14 @@ export async function disposeObservation(tx: EbTransaction, principal: EbPrincip
   if (!current) throw new DomainError("authorization_error", "人工观察不属于当前审核案例");
   if (current.revision !== input.expectedRevision) throw new DomainError("stale_version", "人工观察修订已变更");
   if (!transitions[current.status].includes(input.status)) throw new DomainError("conflict", "不允许该人工观察状态转换");
-  await currentSource(tx, principal, input.reviewCaseId, JSON.parse(current.source_body) as StoredSource);
+  await currentSource(tx, principal, input.reviewCaseId, JSON.parse(current.source_body) as StoredSource, readArtifact);
 
   const outcome = { observationId: input.observationId, revision: current.revision + 1, status: input.status };
   return appendRevision(tx, principal, disposeOperation, input, outcome, current.report_revision, current.observation, input.reason.trim(), current.source_body);
 }
 
 export async function queryObservations(
-  tx: EbTransaction, principal: EbPrincipal, input: QueryObservations, config: EzBuddyConfiguration,
+  tx: EbTransaction, principal: EbPrincipal, input: QueryObservations, config: EzBuddyConfiguration, readArtifact: ReadArtifactPage,
 ): Promise<ObservationPage> {
   await caseFor(tx, principal, input);
   // Keep the signed cursor bounded independently of the transport's actor ID length.
@@ -198,7 +206,7 @@ export async function queryObservations(
     items.push({
       observationId: row.observation_id, revision: row.revision, status: row.status,
       observation: row.observation, reason: row.reason, submittedBy: row.submitted_by, submittedAt: row.submitted_at,
-      source: await currentSource(tx, principal, input.reviewCaseId, JSON.parse(row.source_body) as StoredSource),
+      source: await currentSource(tx, principal, input.reviewCaseId, JSON.parse(row.source_body) as StoredSource, readArtifact),
     });
   }
   const last = selected.at(-1);

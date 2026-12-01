@@ -1,5 +1,6 @@
-const sensitiveKeys = ["authorization", "password", "passwd", "secret", "token", "cookie"];
-const longestKey = Math.max(...sensitiveKeys.map(key => key.length));
+const sensitiveKey = /(?:authorization|password|passwd|secret|token|cookie|credentials?|api[_-]?key|private[_-]?key|connection[_-]?string)$/;
+const sensitiveHeader = /^(?:(?:proxy-)?authorization|(?:set-)?cookie|(?:x-)?api-key|x-(?:auth|access)-token|x-client-secret)$/;
+const longestKey = "proxy-authorization".length;
 const lineStartBoundary = /[\r\n\u2028\u2029]/u;
 const replacement = '"[已脱敏]"';
 
@@ -38,8 +39,8 @@ export function auditRedactor(limit: number, startByte = 0) {
   }
 
   function ordinary(point: string): void {
-    const letter = /^[a-z]$/i.test(point);
-    if (letter && (lineIndent || firstWordBytes > 0)) {
+    const keyCharacter = /^[a-z_-]$/i.test(point);
+    if (keyCharacter && (lineIndent || firstWordBytes > 0)) {
       firstWordBytes = Math.min(firstWordBytes + 1, longestKey + 1);
     } else {
       firstWordBytes = 0;
@@ -48,15 +49,14 @@ export function auditRedactor(limit: number, startByte = 0) {
     else if (point !== " " && point !== "\t") lineIndent = false;
 
     emit(point);
-    if (!letter) {
+    if (!keyCharacter) {
       tail = "";
       return;
     }
     tail = (tail + point.toLowerCase()).slice(-longestKey);
-    const key = sensitiveKeys.find(candidate => tail.endsWith(candidate));
-    if (key) {
+    if (sensitiveKey.test(tail)) {
       // The first word of a line can be a full HTTP header.
-      headerKey = firstWordBytes === key.length && (key === "authorization" || key === "cookie");
+      headerKey = firstWordBytes === tail.length && sensitiveHeader.test(tail);
       keyQuote = false;
       state = "key";
     }

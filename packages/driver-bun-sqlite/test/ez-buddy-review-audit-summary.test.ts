@@ -710,6 +710,26 @@ test("bounded redaction agrees with the existing header and assignment rules acr
   }
 });
 
+test("redacts credential assignments and sensitive header values across chunk splits", () => {
+  const cases = [
+    ['"api_key" = "synthetic api value" visible', '"api_key" = "[已脱敏]" visible'],
+    ['credentials=synthetic-value visible', 'credentials="[已脱敏]" visible'],
+    ['private-key=synthetic-value visible', 'private-key="[已脱敏]" visible'],
+    ['connection_string=synthetic-value visible', 'connection_string="[已脱敏]" visible'],
+    ['\tProxy-Authorization: Bearer synthetic-value\nvisible', '\tProxy-Authorization: "[已脱敏]"\nvisible'],
+    ['Set-Cookie: synthetic=one; second=two\r\nvisible', 'Set-Cookie: "[已脱敏]"\r\nvisible'],
+    ['X-API-Key: first part of synthetic value\nvisible', 'X-API-Key: "[已脱敏]"\nvisible'],
+  ];
+  for (const [input, expected] of cases) {
+    for (let split = 0; split <= input.length; split++) {
+      const redactor = auditRedactor(4096);
+      redactor.write(input.slice(0, split));
+      redactor.write(input.slice(split));
+      expect(redactor.finish()).toEqual({ text: expected, truncated: false, redacted: true });
+    }
+  }
+});
+
 test("structured payloads beyond the parser depth remain hidden", async () => {
   await withEbAuthority(async f => {
     let nested: unknown = "不可呈现的深层结构";

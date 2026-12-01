@@ -454,7 +454,7 @@ export function assertAuditSourcesUnchanged(first: FrozenReviewAuditManifest, cu
   }
 }
 
-async function verifyArtifactWithoutProjection(source: ArtifactSource, read: ReadArtifactPage): Promise<void> {
+export async function verifyArtifactWithoutProjection(source: ArtifactSource, read: ReadArtifactPage): Promise<void> {
   for await (const _page of verifyAuditArtifact(source, read)) { /* Verify all pages. */ }
 }
 
