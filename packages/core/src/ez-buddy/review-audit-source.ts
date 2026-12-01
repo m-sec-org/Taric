@@ -15,7 +15,7 @@ const bodyBytes = 4096;
 const responseBytes = 16384;
 
 function sourceCursor(
-  principal: EbPrincipal, request: AuditSourcePageRequest | AuditSourceReadRequest, key: CursorKey,
+  principal: EbPrincipal, request: AuditSourcePageRequest | AuditSourceReadRequest, key: CursorKey, createKey: boolean,
 ) {
   const domain = canonicalJson([
     "review-audit-source/1", principal.id, principal.engagementId, request.reviewCaseId, request.snapshotRevision,
@@ -24,7 +24,7 @@ function sourceCursor(
   const signature = (position: number, create: boolean) => createHmac("sha256", loadAuthorityCursorKey(key.root, key.authority, create))
     .update(domain).update(".").update(String(position)).digest("base64url");
 
-  if (!request.cursor) return { position: 0, encode: (position: number) => `a1.${position}.${signature(position, true)}` };
+  if (!request.cursor) return { position: 0, encode: (position: number) => `a1.${position}.${signature(position, createKey)}` };
   const parts = /^a1\.([1-9][0-9]{0,15})\.([A-Za-z0-9_-]{43})$/u.exec(request.cursor);
   const position = Number(parts?.[1]);
   if (!parts || !Number.isSafeInteger(position) ||
@@ -53,7 +53,7 @@ export async function readReviewAuditSources(
   if (request.summaryDigest !== auditSummaryDigest(manifest.source)) {
     throw new ContractValidationError("source_snapshot_changed", "摘要与冻结清单绑定不符");
   }
-  const cursor = sourceCursor(principal, request, key);
+  const cursor = sourceCursor(principal, request, key, !("kind" in manifest.source));
   if ("sourceRef" in request) {
     const entry = manifest.entries.find(item => item.ref === request.sourceRef);
     if (!entry) throw new ContractValidationError("source_snapshot_changed", "所选来源不在冻结清单");

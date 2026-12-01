@@ -1,5 +1,6 @@
 /** Public Taric Core entry point. */
 export const TARIC_SCHEMA_VERSION = "1.0.0" as const;
+export { AUTHORITY_CURSOR_KEY_FILE, loadAuthorityCursorKey } from "./cursor-key.js";
 export { providerRequestDigest } from "./ez-buddy/digest.js";
 export { plannerContentFromAssistant } from "./ez-buddy/planner-decision.js";
 
@@ -34,6 +35,7 @@ export { openRuntimeService, runtimeImplementationDigest, buildRuntimeActivation
 export { createAuthorityRuntimeScenarios, type AuthorityRuntimeConformanceFixture, type AuthorityConformanceRestoreFixture } from "./runtime-conformance.js";
 export { SqliteAuthorityDriver, PostgresAuthorityDriver, type AuthoritySqlDriver, type SqlRunResult, type SqlMetrics, type SqlMetricsSnapshot, type SqlTransactionMode } from "./sql-driver.js";
 export { AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA } from "./sql-schema.js";
+export { canonicalJson as canonicalEbJson, digest as digestEbJson } from "./ez-buddy/digest.js";
 export { normalizeScopePolicy } from "./scope-revision.js";
 
 export { digest } from "./ez-buddy/digest.js";

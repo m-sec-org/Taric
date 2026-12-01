@@ -4175,6 +4175,42 @@
       ],
       "additionalProperties": false
     },
+    "ebLegacyFrozenAuditSource": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "legacy_migrated"
+        },
+        "reviewCaseId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "snapshotRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "verifiedAtReadSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sourceManifestDigest": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "kind",
+        "reviewCaseId",
+        "snapshotRevision",
+        "snapshotHash",
+        "verifiedAtReadSeq",
+        "sourceManifestDigest"
+      ],
+      "additionalProperties": false
+    },
     "ebAuditSourceItem": {
       "type": "object",
       "properties": {
@@ -4217,13 +4253,22 @@
       "additionalProperties": false
     },
     "ebAuditSummary": {
+      "$ref": "#/$defs/ebAuditSummaryQuery",
       "type": "object",
       "properties": {
         "source": {
           "$ref": "#/$defs/ebFrozenAuditSource"
+        }
+      }
+    },
+    "ebAuditSummaryQuery": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "object"
         },
         "policyVersion": {
-          "const": "review-audit/1"
+          "type": "string"
         },
         "inputBudgetBytes": {
           "const": 16384
@@ -4269,7 +4314,29 @@
         "digest",
         "projectionDigest"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "source": {
+              "$ref": "#/$defs/ebFrozenAuditSource"
+            },
+            "policyVersion": {
+              "const": "review-audit/1"
+            }
+          }
+        },
+        {
+          "properties": {
+            "source": {
+              "$ref": "#/$defs/ebLegacyFrozenAuditSource"
+            },
+            "policyVersion": {
+              "const": "review-audit-legacy/1"
+            }
+          }
+        }
+      ]
     },
     "ebAuditSourcePageRequest": {
       "type": "object",

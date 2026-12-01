@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { auditTextCollector } from "../../core/dist/ez-buddy/audit-text-projection.js";
 import { auditRedactor } from "../../core/dist/ez-buddy/audit-text-redaction.js";
+import { AUTHORITY_CURSOR_KEY_FILE } from "../../core/dist/cursor-key.js";
 import { redactText } from "../../core/dist/ez-buddy/reviews.js";
-import { readFile, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPrincipal, registerTransportPrincipal, uuidv7 } from "@taric/core";
+import { createPrincipal, registerTransportPrincipal, rotateContextCursorKey, uuidv7, validateContract } from "@taric/core";
 import { createEbAssignment, ebDigest, prepareEbReport, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 
 type Fixture = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
@@ -56,6 +58,118 @@ async function freeze(f: Fixture, options: {
 const query = "eb.review.audit-summary.query";
 const prepare = "eb.review.audit-summary.prepare";
 const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+
+async function markLegacySnapshot(f: Fixture, r: Awaited<ReturnType<typeof freeze>>, snapshotHash = r.frozen.snapshotHash) {
+  await f.driver.run("INSERT INTO metadata(key,value) VALUES('legacy_authority_read_only','1')");
+  const { seq } = await f.driver.get("SELECT MAX(commit_seq) AS seq FROM events");
+  await f.driver.run("INSERT INTO eb_legacy_review_snapshots VALUES(?,?,?,?,?)",
+    r.input.engagementId, r.input.reviewCaseId, r.input.snapshotRevision, snapshotHash, seq);
+  await f.driver.run("UPDATE events SET payload=json_remove(payload,'$.reviewCaseId','$.snapshotRevision','$.snapshotHash') WHERE event_type='eb.review.freeze'");
+  return seq;
+}
+
+test("operators can browse the verified migrated snapshot with a distinct audit digest", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { evidence: "synthetic evidence ".repeat(300), evidenceChunkBytes: 4096 });
+    const modern = await f.dispatch(query, r.operator, r.input);
+    await f.dispatch("eb.review.audit-source.read", r.operator, { ...r.input, summaryDigest: modern.digest, sourceRef: r.evidence.content_ref });
+    const verifiedAtReadSeq = await markLegacySnapshot(f, r);
+    const result = await f.dispatch(query, r.operator, r.input);
+    expect(result.policyVersion).toBe("review-audit-legacy/1");
+    expect(result.source).toEqual({
+      kind: "legacy_migrated", reviewCaseId: r.input.reviewCaseId, snapshotRevision: 1,
+      snapshotHash: r.frozen.snapshotHash, verifiedAtReadSeq, sourceManifestDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+    });
+    expect(result.digest).not.toBe(modern.digest);
+    const { digest, projectionDigest, ...body } = result;
+    expect(digest).toBe(ebDigest({ source: body.source, policyVersion: body.policyVersion }));
+    expect(projectionDigest).toBe(ebDigest(body));
+    validateContract("ebAuditSummaryQuery", result);
+    expect(() => validateContract("ebAuditSummary", result)).toThrow();
+    expect(() => validateContract("ebAuditSummaryQuery", { ...result, policyVersion: modern.policyVersion })).toThrow();
+
+    const browse = { ...r.input, summaryDigest: digest };
+    const page = await f.dispatch("eb.review.audit-source.page", r.operator, browse);
+    expect(page.items.find((item: { ref: string }) => item.ref === r.evidence.content_ref)).toMatchObject({ availability: "available" });
+    const selection = { ...browse, sourceRef: r.evidence.content_ref };
+    const first = await f.dispatch("eb.review.audit-source.read", r.operator, selection);
+    expect(first.nextCursor).toBeTruthy();
+    const another = createPrincipal("operator", "other-operator", f.engagementId);
+    await expect(f.dispatch("eb.review.audit-source.read", another, { ...selection, cursor: first.nextCursor })).rejects.toMatchObject({ code: "invalid_cursor" });
+    const tail = await f.dispatch("eb.review.audit-source.read", r.operator, { ...selection, cursor: first.nextCursor });
+    expect(first.text + tail.text).toBe("synthetic evidence ".repeat(300));
+    expect(tail.nextCursor).toBeNull();
+    await expect(f.dispatch("eb.review.audit-source.page", r.operator, { ...browse, summaryDigest: modern.digest })).rejects.toMatchObject({ code: "source_snapshot_changed" });
+    await expect(f.dispatch("eb.review.audit-source.read", f.host, selection)).rejects.toMatchObject({ code: "authorization_error" });
+    await f.driver.run("UPDATE artifact_catalog SET body=json_set(body,'$.content_status','expired') WHERE content_ref=?", r.evidence.content_ref);
+    const expired = await f.dispatch(query, r.operator, r.input);
+    expect(expired.digest).toBe(digest);
+    expect(expired.projectionDigest).not.toBe(projectionDigest);
+    expect(await f.dispatch("eb.review.audit-source.read", r.operator, { ...selection, cursor: first.nextCursor })).toEqual({
+      availability: "expired", text: null, nextCursor: null,
+    });
+    expect(await f.driver.get("SELECT MAX(commit_seq) AS seq FROM events")).toEqual({ seq: verifiedAtReadSeq });
+    expect((await f.driver.get("SELECT COUNT(*) AS count FROM eb_review_audit_summaries")).count).toBe(0);
+  });
+});
+
+test("a migrated snapshot lacks the freeze proof required for audit summary prepare", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    const seq = await markLegacySnapshot(f, r);
+    await expect(f.dispatch(prepare, r.operator, { ...r.input, requestId: uuidv7() })).rejects.toMatchObject({ code: "source_snapshot_changed" });
+    expect(await f.driver.get("SELECT MAX(commit_seq) AS seq FROM events")).toEqual({ seq });
+  });
+});
+
+test("a marker for a different snapshot hash cannot supply missing freeze proof", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    await markLegacySnapshot(f, r, `sha256:${"0".repeat(64)}`);
+    await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_snapshot_changed" });
+  });
+});
+
+test("legacy provenance cannot override contradictory freeze metadata", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f);
+    await markLegacySnapshot(f, r);
+    await f.driver.run(`UPDATE events SET payload=json_set(payload,'$.reviewCaseId',?,'$.snapshotRevision',?)
+      WHERE event_type='eb.review.freeze'`, r.input.reviewCaseId, r.input.snapshotRevision);
+    await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_snapshot_changed" });
+  });
+});
+
+test("legacy browsing requires an existing key to issue a continuation", async () => {
+  await withEbAuthority(async f => {
+    const r = await freeze(f, { evidence: "e".repeat(4200), evidenceChunkBytes: 4096 });
+    await markLegacySnapshot(f, r);
+    const result = await f.dispatch(query, r.operator, r.input);
+    const selection = { ...r.input, summaryDigest: result.digest, sourceRef: r.evidence.content_ref };
+    await expect(f.dispatch("eb.review.audit-source.read", r.operator, selection)).rejects.toMatchObject({ code: "invalid_cursor" });
+    await expect(readFile(join(f.contentRoot, AUTHORITY_CURSOR_KEY_FILE))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+test("legacy browsing uses the separately provisioned cursor key directory", async () => {
+  const keyRoot = await mkdtemp(join(tmpdir(), "taric-audit-keys-"));
+  try {
+    await withEbAuthority(async f => {
+      const evidence = "e".repeat(4200);
+      const r = await freeze(f, { evidence, evidenceChunkBytes: 4096 });
+      rotateContextCursorKey(keyRoot, f.store.authorityId);
+      await markLegacySnapshot(f, r);
+      const { digest: summaryDigest } = await f.dispatch(query, r.operator, r.input);
+      const selection = { ...r.input, summaryDigest, sourceRef: r.evidence.content_ref };
+      const first = await f.dispatch("eb.review.audit-source.read", r.operator, selection);
+      const tail = await f.dispatch("eb.review.audit-source.read", r.operator, { ...selection, cursor: first.nextCursor });
+      expect(first.text + tail.text).toBe(evidence);
+      await expect(readFile(join(f.contentRoot, AUTHORITY_CURSOR_KEY_FILE))).rejects.toMatchObject({ code: "ENOENT" });
+    }, { legacyAuditCursorKeyRoot: keyRoot });
+  } finally {
+    await rm(keyRoot, { recursive: true, force: true });
+  }
+});
 
 test("query returns a full approved projection and preserves authority state", async () => {
   await withEbAuthority(async f => {

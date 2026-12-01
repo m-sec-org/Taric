@@ -46,8 +46,12 @@ export type EbReviewQueryRequest = { engagementId: string; reviewCaseId: string 
 export type EbReviewAuditSummaryQueryRequest = { engagementId: string; reviewCaseId: string; snapshotRevision: number };
 export type EbReviewAuditSummaryPrepareRequest = EbReviewAuditSummaryQueryRequest & { requestId: string };
 export type FrozenAuditSource = { reviewCaseId: string; snapshotRevision: number; snapshotHash: string; sourceReadSeq: number; sourceManifestDigest: string };
+export type LegacyFrozenAuditSource = Omit<FrozenAuditSource, "sourceReadSeq"> & { kind: "legacy_migrated"; verifiedAtReadSeq: number };
+export type ReviewAuditSource = FrozenAuditSource | LegacyFrozenAuditSource;
 export type AuditSourceItem = { ref: string; revision: string; hash: string; limitations: string[]; text: string | null; availability?: "expired" | "unavailable" };
 export type AuditSummary = { source: FrozenAuditSource; policyVersion: "review-audit/1"; inputBudgetBytes: 16384; view: "full" | "summary" | "paged"; totalCount: number; rows: AuditSourceItem[]; omittedCount: number; digest: string; projectionDigest: string };
+export type LegacyAuditSummary = Omit<AuditSummary, "source" | "policyVersion"> & { source: LegacyFrozenAuditSource; policyVersion: "review-audit-legacy/1" };
+export type AuditSummaryQuery = AuditSummary | LegacyAuditSummary;
 export type AuditSourcePageRequest = EbReviewAuditSummaryQueryRequest & { summaryDigest: string; cursor?: string };
 export type AuditSourceReadRequest = AuditSourcePageRequest & { sourceRef: string };
 export type AuditSourceAvailability = "available" | "expired" | "unavailable" | "not_collected" | "unknown";
@@ -1774,6 +1778,7 @@ export interface ContractTypeMap {
   ebFrozenAuditSource: FrozenAuditSource;
   ebAuditSourceItem: AuditSourceItem;
   ebAuditSummary: AuditSummary;
+  ebAuditSummaryQuery: AuditSummaryQuery;
   ebAuditSourcePageRequest: AuditSourcePageRequest;
   ebAuditSourceReadRequest: AuditSourceReadRequest;
   ebAuditSourcePageItem: AuditSourcePageItem;

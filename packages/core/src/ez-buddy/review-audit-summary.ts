@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type {
-  AuditSourceItem, AuditSummary, EbPrincipal, EbReviewAuditSummaryPrepareRequest,
-  EbReviewAuditSummaryQueryRequest, EbReviewSnapshot, FrozenAuditSource, JsonObject, JsonValue,
+  AuditSourceItem, AuditSummary, AuditSummaryQuery, EbPrincipal, EbReviewAuditSummaryPrepareRequest,
+  EbReviewAuditSummaryQueryRequest, EbReviewSnapshot, FrozenAuditSource, JsonObject, JsonValue, LegacyFrozenAuditSource, ReviewAuditSource,
 } from "@taric/schemas";
 import { ContractValidationError as DomainError, validateContract } from "../validation.js";
 import { canonicalJson, digest } from "./digest.js";
@@ -12,6 +12,7 @@ import { auditRedactor, type RedactedAuditText } from "./audit-text-redaction.js
 import type { EbTransaction } from "./transaction.js";
 
 const policyVersion = "review-audit/1";
+const legacyPolicyVersion = "review-audit-legacy/1";
 const inputBudgetBytes = 16384;
 const mandatoryBudgetBytes = 4096;
 const summaryTextBytes = 256;
@@ -37,8 +38,9 @@ type ChecklistSource = SourceIdentity & {
 type HistorySource = SourceIdentity & { kind: "history"; mandatory: false; sessionId: string; sequence: number };
 export type FrozenReviewAuditEntry = ArtifactSource | ChecklistSource | HistorySource;
 export type FrozenReviewAuditManifest = {
-  source: FrozenAuditSource; entries: FrozenReviewAuditEntry[]; historyHead: HistoryHead;
+  source: ReviewAuditSource; entries: FrozenReviewAuditEntry[]; historyHead: HistoryHead;
 };
+type SourceProvenance = Pick<FrozenAuditSource, "sourceReadSeq"> | Pick<LegacyFrozenAuditSource, "kind" | "verifiedAtReadSeq">;
 type AuditReadState = { manifest: FrozenReviewAuditManifest; cached: AuditSummary | undefined };
 export type ReadArtifactPage = (source: ArtifactSource, cursor?: string) => Promise<Record<string, unknown>>;
 
@@ -134,7 +136,9 @@ export async function readFrozenReviewSnapshot(tx: EbTransaction, principal: EbP
   return snapshot;
 }
 
-async function freezeSequence(tx: EbTransaction, engagementId: string, snapshot: EbReviewSnapshot): Promise<number> {
+async function frozenSourceProvenance(
+  tx: EbTransaction, engagementId: string, snapshot: EbReviewSnapshot, allowLegacy: boolean,
+): Promise<SourceProvenance> {
   const revision = tx.sql.jsonValue("payload", "snapshotRevision", "number");
   const caseId = tx.sql.jsonValue("payload", "reviewCaseId");
   const hash = tx.sql.jsonValue("payload", "snapshotHash");
@@ -143,10 +147,25 @@ async function freezeSequence(tx: EbTransaction, engagementId: string, snapshot:
     engagementId, snapshot.reviewCaseId, snapshot.snapshotRevision, snapshot.snapshotHash,
   );
   const sequence = Number(events[0]?.commit_seq);
-  if (events.length !== 1 || !Number.isSafeInteger(sequence) || sequence < 1) {
-    throw new DomainError("source_snapshot_changed", "指定审核快照缺少唯一的冻结提交序号");
+  if (events.length === 1 && Number.isSafeInteger(sequence) && sequence >= 1) return { sourceReadSeq: sequence };
+
+  if (events.length === 0 && allowLegacy && tx.sql.backend === "sqlite" &&
+      await tx.sql.get("SELECT 1 FROM metadata WHERE key='legacy_authority_read_only' AND value='1'")) {
+    const marker = await tx.sql.get<{ verified_at_read_seq: number }>(
+      `SELECT verified_at_read_seq FROM eb_legacy_review_snapshots
+       WHERE engagement_id=? AND review_case_id=? AND snapshot_revision=? AND snapshot_hash=?
+         AND verified_at_read_seq <= (SELECT MAX(commit_seq) FROM events)`,
+      engagementId, snapshot.reviewCaseId, snapshot.snapshotRevision, snapshot.snapshotHash,
+    );
+    if (marker && Number.isSafeInteger(marker.verified_at_read_seq) && marker.verified_at_read_seq >= 1) {
+      const conflicting = await tx.sql.get(
+        `SELECT 1 FROM events WHERE event_type='eb.review.freeze' AND subject_id=? AND ${caseId}=? AND ${revision}=? LIMIT 1`,
+        engagementId, snapshot.reviewCaseId, snapshot.snapshotRevision,
+      );
+      if (!conflicting) return { kind: "legacy_migrated", verifiedAtReadSeq: marker.verified_at_read_seq };
+    }
   }
-  return sequence;
+  throw new DomainError("source_snapshot_changed", "指定审核快照缺少唯一的冻结提交序号");
 }
 
 async function readSession(tx: EbTransaction, engagementId: string, sessionId: string): Promise<SessionRow> {
@@ -261,11 +280,11 @@ export async function readFrozenReviewArtifact(
 
 /** Load the full frozen source identity and recheck current scope before any projection is used. */
 export async function readFrozenReviewAuditManifest(
-  tx: EbTransaction, principal: EbPrincipal, input: EbReviewAuditSummaryQueryRequest, binding?: FrozenAuditSource,
+  tx: EbTransaction, principal: EbPrincipal, input: EbReviewAuditSummaryQueryRequest, binding?: FrozenAuditSource, allowLegacy = false,
 ): Promise<FrozenReviewAuditManifest> {
   const snapshot = await readFrozenReviewSnapshot(tx, principal, input);
-  const sourceReadSeq = await freezeSequence(tx, principal.engagementId, snapshot);
-  if (binding && (binding.snapshotHash !== snapshot.snapshotHash || binding.sourceReadSeq !== sourceReadSeq)) {
+  const provenance = await frozenSourceProvenance(tx, principal.engagementId, snapshot, allowLegacy && !binding);
+  if (binding && (binding.snapshotHash !== snapshot.snapshotHash || !("sourceReadSeq" in provenance) || binding.sourceReadSeq !== provenance.sourceReadSeq)) {
     throw new DomainError("source_snapshot_changed", "审核快照与来源读取序号绑定不符");
   }
   const { head, entries: history } = await readHistory(tx, principal.engagementId, snapshot);
@@ -288,11 +307,13 @@ export async function readFrozenReviewAuditManifest(
   }
   const entries = [...criteria, ...[...artifacts, ...history].sort(compareEntries)];
   if (new Set(entries.map(item => item.ref)).size !== entries.length) throw new DomainError("source_snapshot_changed", "冻结来源包含重复引用");
-  const source = {
-    reviewCaseId: input.reviewCaseId, snapshotRevision: snapshot.snapshotRevision, snapshotHash: snapshot.snapshotHash, sourceReadSeq,
+  const identity = {
+    reviewCaseId: snapshot.reviewCaseId, snapshotRevision: snapshot.snapshotRevision, snapshotHash: snapshot.snapshotHash, ...provenance,
+  };
+  const source: ReviewAuditSource = {
+    ...identity,
     sourceManifestDigest: digest({
-      engagementId: principal.engagementId, reviewCaseId: snapshot.reviewCaseId, snapshotRevision: snapshot.snapshotRevision, snapshotHash: snapshot.snapshotHash,
-      sourceReadSeq, historyWatermark: snapshot.historyWatermark, historyHeadHash: snapshot.historyHeadHash,
+      engagementId: principal.engagementId, ...identity, historyWatermark: snapshot.historyWatermark, historyHeadHash: snapshot.historyHeadHash,
       entries: entries.map(({ kind, ref, revision, hash, mandatory }) => ({ kind, ref, revision, hash, mandatory })),
     }),
   };
@@ -384,23 +405,27 @@ export async function readAuditSourceProjection(
 
 const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
 
-/** Cursor identity commits to immutable input and policy. Displayed bytes have their own digest. */
-export function auditSummaryDigest(source: FrozenAuditSource): string {
-  return digest({ source, policyVersion });
+function auditSummaryIdentity(source: ReviewAuditSource) {
+  return "kind" in source ? { source, policyVersion: legacyPolicyVersion } as const : { source, policyVersion } as const;
 }
 
-function assemble(source: FrozenAuditSource, view: AuditSummary["view"], totalCount: number, rows: AuditSourceItem[]): AuditSummary {
-  const body = { source, policyVersion, inputBudgetBytes, view, totalCount, rows, omittedCount: totalCount - rows.length } as const;
+/** Cursor identity commits to immutable input and policy. Displayed bytes have their own digest. */
+export function auditSummaryDigest(source: ReviewAuditSource): string {
+  return digest(auditSummaryIdentity(source));
+}
+
+function assemble(source: ReviewAuditSource, view: AuditSummary["view"], totalCount: number, rows: AuditSourceItem[]): AuditSummaryQuery {
+  const body = { ...auditSummaryIdentity(source), inputBudgetBytes, view, totalCount, rows, omittedCount: totalCount - rows.length } as const;
   return { ...body, digest: auditSummaryDigest(source), projectionDigest: digest(body) };
 }
 
 const digestPlaceholder = `sha256:${"0".repeat(64)}`;
 function fits(
-  summary: Pick<AuditSummary, "source" | "totalCount">, view: AuditSummary["view"], rows: AuditSourceItem[],
+  { source, totalCount }: Pick<AuditSummaryQuery, "source" | "totalCount">, view: AuditSummary["view"], rows: AuditSourceItem[],
   budget: number,
 ): boolean {
   return jsonBytes({
-    ...summary, policyVersion, inputBudgetBytes, view, rows, omittedCount: summary.totalCount - rows.length,
+    ...auditSummaryIdentity(source), totalCount, inputBudgetBytes, view, rows, omittedCount: totalCount - rows.length,
     digest: digestPlaceholder, projectionDigest: digestPlaceholder,
   }) <= budget;
 }
@@ -433,14 +458,15 @@ export async function loadAuditSummary(
 ): Promise<AuditReadState> {
   // Authorize the case before looking up a saved result or replay receipt.
   await readReviewCase(tx, principal, input.reviewCaseId);
-  if ("requestId" in input) await priorRequest(tx, principal, prepareOperation, input as EbReviewAuditSummaryPrepareRequest);
+  const preparing = "requestId" in input;
+  if (preparing) await priorRequest(tx, principal, prepareOperation, input as EbReviewAuditSummaryPrepareRequest);
   const rows = await tx.sql.all<CachedSummary>(
     "SELECT source_read_seq,source_manifest_digest,summary_digest,body_checksum,body FROM eb_review_audit_summaries WHERE engagement_id=? AND review_case_id=? AND snapshot_revision=? AND policy_version=? LIMIT 2",
     principal.engagementId, input.reviewCaseId, input.snapshotRevision, policyVersion,
   );
   if (rows.length > 1) throw new DomainError("source_snapshot_changed", "审核摘要有多个冻结来源绑定");
   const cached = rows[0] && readCache(rows[0]);
-  const manifest = await readFrozenReviewAuditManifest(tx, principal, input, cached?.source);
+  const manifest = await readFrozenReviewAuditManifest(tx, principal, input, cached?.source, !preparing);
   if (cached && digest(cached.source) !== digest(manifest.source)) {
     throw new DomainError("source_snapshot_changed", "持久审计摘要来源不匹配审核快照");
   }
@@ -458,7 +484,7 @@ export async function verifyArtifactWithoutProjection(source: ArtifactSource, re
   for await (const _page of verifyAuditArtifact(source, read)) { /* Verify all pages. */ }
 }
 
-export async function buildAuditSummary(state: AuditReadState, read: ReadArtifactPage, readHistory: ReadHistoryEvent): Promise<AuditSummary> {
+export async function buildAuditSummary(state: AuditReadState, read: ReadArtifactPage, readHistory: ReadHistoryEvent): Promise<AuditSummaryQuery> {
   const { entries, source } = state.manifest;
   const artifacts = entries.filter(isArtifact);
   const cachedLimitations = new Map(state.cached?.rows.map(row => [row.ref, row.limitations]) ?? []);
@@ -510,8 +536,9 @@ export async function buildAuditSummary(state: AuditReadState, read: ReadArtifac
 }
 
 export async function saveAuditSummary(
-  tx: EbTransaction, principal: EbPrincipal, input: EbReviewAuditSummaryPrepareRequest, state: AuditReadState, summary: AuditSummary,
+  tx: EbTransaction, principal: EbPrincipal, input: EbReviewAuditSummaryPrepareRequest, state: AuditReadState, summary: AuditSummaryQuery,
 ): Promise<AuditSummary> {
+  if (summary.policyVersion !== policyVersion) throw new DomainError("source_snapshot_changed", "持久审计摘要缺少冻结提交序号");
   const prior = await priorRequest(tx, principal, prepareOperation, input);
   const current = state.cached ?? summary;
   if (prior) {

@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:8f6017a7d7c56f3b1a239c063dd380665ca0a06eb6bf617b474d55f96804c7be",
+      "implementation_digest": "sha256:fbd25e4f3fc4075ee5e4c6a92941e6909d6a5759651c5b1c019186546be96ab3",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/30",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -316,6 +316,7 @@
         "ebFrozenAuditSource",
         "ebAuditSourceItem",
         "ebAuditSummary",
+        "ebAuditSummaryQuery",
         "ebAuditSourcePageRequest",
         "ebObservationSource",
         "ebRecordObservation",
@@ -2284,7 +2285,7 @@
         "operator"
       ],
       "request_schema": "ebReviewAuditSummaryQueryRequest",
-      "response_schema": "ebAuditSummary",
+      "response_schema": "ebAuditSummaryQuery",
       "errors": [
         "validation_error",
         "authorization_error",

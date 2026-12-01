@@ -108,6 +108,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS eb_report_version ON eb_reports(assignment_id,
 CREATE TABLE IF NOT EXISTS eb_evidence_assemblies (assembly_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, report_id TEXT NOT NULL, report_revision INTEGER NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS eb_review_cases (review_case_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, assignment_id TEXT NOT NULL, report_id TEXT NOT NULL, report_revision INTEGER NOT NULL, assembly_id TEXT NOT NULL, phase TEXT NOT NULL, snapshot_revision INTEGER NOT NULL DEFAULT 0, snapshot_hash TEXT, snapshot_body TEXT);
       CREATE TABLE IF NOT EXISTS eb_review_snapshot_revisions (review_case_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, snapshot_hash TEXT NOT NULL, PRIMARY KEY(review_case_id,revision));
+      CREATE TABLE IF NOT EXISTS eb_legacy_review_snapshots (
+        engagement_id TEXT NOT NULL, review_case_id TEXT NOT NULL, snapshot_revision INTEGER NOT NULL,
+        snapshot_hash TEXT NOT NULL, verified_at_read_seq INTEGER NOT NULL,
+        PRIMARY KEY(engagement_id,review_case_id,snapshot_revision)
+      );
       CREATE TABLE IF NOT EXISTS eb_review_audit_summaries (
         engagement_id TEXT NOT NULL, review_case_id TEXT NOT NULL, snapshot_revision INTEGER NOT NULL,
         source_manifest_digest TEXT NOT NULL, policy_version TEXT NOT NULL, source_read_seq BIGINT NOT NULL,

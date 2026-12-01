@@ -34,14 +34,16 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
   readonly filename: string;
   readonly authorityId: string;
   private readonly db: Database;
+  private readonly readonlyMode: boolean;
   private readonly queue: ConnectionQueue;
   private readonly sqlMetrics: SqlMetrics = { statements: 0, rows_returned: 0, rows_affected: 0, queue_wait_ms: 0, sql_elapsed_ms: 0 };
   private initialization?: Promise<void>;
   private closed = false;
-  constructor(filename = ":memory:") {
+  constructor(filename = ":memory:", options: { readonly?: boolean } = {}) {
     this.filename = filename;
     this.authorityId = filename === ":memory:" ? `memory:${randomUUID()}` : `sqlite:${resolve(filename)}`;
-    this.db = new Database(filename);
+    this.readonlyMode = options.readonly === true;
+    this.db = new Database(filename, this.readonlyMode ? { readonly: true } : undefined);
     if (filename === ":memory:") this.queue = new ConnectionQueue();
     else {
       const key = resolve(filename);
@@ -57,6 +59,8 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
       if ((hasMetadata || hasRecords) && schema?.value !== SCHEMA_VERSION) throw new ContractValidationError("unsupported_schema_version", "authority schema version is incompatible", compatibilityDiagnosticDetails({ backend: "sqlite", expected: { schema_version: SCHEMA_VERSION }, ...(schema?.value ? { observed: { schema_version: schema.value } } : {}), failed_marker: "metadata.schema_version" }));
       const storageFormat = hasMetadata ? this.db.prepare("SELECT value FROM metadata WHERE key='storage_format'").get() as { value?: string } | undefined : undefined;
       if (hasMetadata && storageFormat?.value !== AUTHORITY_SQL_SCHEMA_VERSION) throw new ContractValidationError("unsupported_schema_version", "authority storage format is incompatible", compatibilityDiagnosticDetails({ backend: "sqlite", expected: { storage_format: AUTHORITY_SQL_SCHEMA_VERSION }, ...(storageFormat?.value ? { observed: { storage_format: storageFormat.value } } : {}), failed_marker: "metadata.storage_format" }));
+      if (this.readonlyMode && !hasMetadata) throw new ContractValidationError("unsupported_schema_version", "read-only authority must be initialized");
+      if (!this.readonlyMode && hasMetadata && this.db.prepare("SELECT 1 FROM metadata WHERE key='legacy_authority_read_only' AND value='1'").get()) throw new ContractValidationError("authorization_error", "migrated authority requires read-only access");
       const proposals = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proposals'").get();
       if (proposals) {
         const columns = new Set((this.db.prepare("PRAGMA table_info(proposals)").all() as Array<{ name: string }>).map((column) => column.name));
@@ -64,6 +68,7 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
         const missing = required.filter((field) => !columns.has(field));
         if (missing.length) throw new ContractValidationError("unsupported_schema_version", "authority proposal identity format is incompatible", compatibilityDiagnosticDetails({ backend: "sqlite", expected: { proposal_identity: "v1" }, observed: { proposal_identity: "legacy" }, failed_marker: "proposals.identity", missing }));
       }
+      if (this.readonlyMode) return;
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
       this.db.exec("BEGIN IMMEDIATE");
       try {

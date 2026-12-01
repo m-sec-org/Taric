@@ -1917,7 +1917,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     if (principal.engagement_id !== actor.engagementId) return error("authorization_error", "审计来源需要明确绑定同项目操作员");
                     const readOperation = operation === "eb.review.audit-summary.prepare" ? "eb.review.audit-summary.query" : operation;
                     const input = request as EbReviewAuditSummaryPrepareRequest;
-                    return safe<import("@taric/schemas").AuditSummary | import("@taric/schemas").AuditSourcePage | import("@taric/schemas").AuditSourceRead>(async () => {
+                    return safe<import("@taric/schemas").AuditSummaryQuery | import("@taric/schemas").AuditSourcePage | import("@taric/schemas").AuditSourceRead>(async () => {
                         const load = (tx: EbTransaction) => loadAuditSummary(tx, actor, input);
                         const first = await store.readEzBuddyTransaction(actor, readOperation, load);
                         const readArtifact = readReviewArtifact(actor);
@@ -1930,7 +1930,8 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         };
                         if (operation === "eb.review.audit-source.page" || operation === "eb.review.audit-source.read") {
                             const selection = request as import("@taric/schemas").AuditSourcePageRequest | import("@taric/schemas").AuditSourceReadRequest;
-                            const data = await readReviewAuditSources(first.manifest, actor, selection, { root: contentRoot, authority: store.authorityId }, readArtifact, readHistory);
+                            const keyRoot = "kind" in first.manifest.source ? ezBuddy?.legacyAuditCursorKeyRoot ?? contentRoot : contentRoot;
+                            const data = await readReviewAuditSources(first.manifest, actor, selection, { root: keyRoot, authority: store.authorityId }, readArtifact, readHistory);
                             await store.readEzBuddyTransaction(actor, operation, recheck);
                             return { ok: true as const, data };
                         }

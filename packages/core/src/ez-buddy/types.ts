@@ -5,6 +5,7 @@ export type EzBuddyConfiguration = {
   approvedBuildDigests: readonly string[];
   approvalVersion: string;
   reconciliationKey: Uint8Array;
+  legacyAuditCursorKeyRoot?: string;
   approvedProviders?: readonly {
     approvalRef: string;
     modelDigest: string;
