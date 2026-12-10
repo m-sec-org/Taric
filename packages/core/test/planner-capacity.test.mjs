@@ -11,6 +11,11 @@ async function withCountInput(jobs, runs, verify) {
   const sql = new SqliteAuthorityDriver();
   try {
     await sql.ready;
+    // P0-C：eb_ L2 插入受租户绑定触发器保护；只读计数夹具先为全部涉及项目补默认租户绑定。
+    for (const id of new Set([engagementId, ...jobs.map(job => job.engagementId ?? engagementId)])) {
+      await sql.run("INSERT OR IGNORE INTO eb_tenants(tenant_id,body,created_at) VALUES('local-single-tenant','{\"tenantId\":\"local-single-tenant\"}',?)", timestamp);
+      await sql.run("INSERT OR IGNORE INTO eb_engagement_tenants(engagement_id,tenant_id) VALUES(?,'local-single-tenant')", id);
+    }
     for (const job of jobs) await sql.run(
       "INSERT INTO eb_jobs(job_id,engagement_id,work_item_id,kind,input_digest,input_body,budget_body,status,active_run_ref) VALUES(?,?,?,?,?,?,?,?,?)",
       job.id, job.engagementId ?? engagementId, `work:${job.id}`, job.kind ?? "solver", "只读计数夹具", "{}", "{}", job.status, job.activeRunRef ?? null,

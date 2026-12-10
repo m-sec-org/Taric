@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { linkSync, lstatSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
-import { AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, canonicalEbJson, compileSchema, ContractValidationError, digestEbJson } from "@taric/core";
+import { AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, canonicalEbJson, compileSchema, ContractValidationError, digestEbJson, sqliteTenantLayoutStatements } from "@taric/core";
 import { coreSchema, SCHEMA_VERSION, type EbReviewSnapshot, type JsonObject } from "@taric/schemas";
 
 const LEGACY_FORMAT = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/19";
@@ -319,6 +319,9 @@ function migrateCopy(db: Database): LegacyAuthorityInspection {
   const mark = db.query("INSERT INTO eb_legacy_review_snapshots(engagement_id,review_case_id,snapshot_revision,snapshot_hash,verified_at_read_seq) VALUES(?,?,?,?,?)");
   for (const gap of gaps) mark.run(gap.engagement_id, gap.review_case_id, gap.revision, gap.snapshot_hash, inspection.readSeq);
   db.query("INSERT INTO metadata(key,value) VALUES(?,'1')").run(READ_ONLY_MARKER);
+  db.exec(`INSERT OR IGNORE INTO eb_tenants(tenant_id,body,created_at) VALUES('local-single-tenant','{"tenantId":"local-single-tenant"}',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+INSERT OR IGNORE INTO eb_engagement_tenants(engagement_id,tenant_id) SELECT id,'local-single-tenant' FROM records WHERE kind='engagement';`);
+  for (const statement of sqliteTenantLayoutStatements(table => (db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name))) db.exec(statement);
   db.query("UPDATE metadata SET value=? WHERE key='storage_format'").run(AUTHORITY_SQL_SCHEMA_VERSION);
   return inspection;
 }

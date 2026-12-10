@@ -71,6 +71,8 @@ export interface Principal {
     id: string;
     role: PrincipalRole;
     engagement_id?: string;
+    /** 由可信 transport 配置的企业租户绑定；本地单租户模式缺省。请求体不得自行声明。 */
+    tenant_id?: string;
     /** Configured by a trusted transport; request bodies never populate this value. */
     transport_session_id?: string;
     capabilities?: readonly PrincipalCapability[];
@@ -197,6 +199,7 @@ export interface CoreService {
     close(): Promise<void>;
     init(engagement: {
         name?: string;
+        tenant_id?: string;
         scope?: {
             allowed_targets: string[];
             excluded_targets: string[];
@@ -489,7 +492,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
         if (!session || principal.role !== "host") return read();
         const binding = (await store.artifactSessions({ engagement_id: engagementId, session_id: session }))[0];
         if (binding?.mode !== "run-bound") return read();
-        const actor: EbPrincipal = { role: "host", id: principal.id, engagementId };
+        const actor: EbPrincipal = { role: "host", id: principal.id, engagementId, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
         return store.withEzBuddyTransaction(actor, "eb.processing.read", async (tx) => {
             const job = await tx.sql.get<{ job_id: string; work_item_id: string; kind: EbJobExecution["kind"]; input_body: string }>("SELECT j.job_id,j.work_item_id,j.kind,j.input_body FROM eb_jobs j JOIN eb_processing_bindings b ON b.job_id=j.job_id JOIN work_runs w ON w.work_item_id=j.work_item_id WHERE w.run_id=?", binding.work_run_id);
             if (job) {
@@ -654,6 +657,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
     const api = {
         async init(engagement: {
             name?: string;
+            tenant_id?: string;
             scope?: {
                 allowed_targets: string[];
                 excluded_targets: string[];
@@ -1892,7 +1896,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 return safe(async () => ({ ok: true as const, data: await store.withEngagementBootstrapTransaction(principal.id, operation, async (sql) => operation === "eb.engagement.create" ? createEngagement(store, sql, principal.id, request as unknown as CreateEngagementInput) : operation === "eb.engagement.activate" ? activateEngagement(store, sql, principal.id, request as unknown as Parameters<typeof activateEngagement>[3]) : operation === "eb.engagement.archive-query" ? queryArchiveReceipt(sql, principal.id, request as unknown as Parameters<typeof queryArchiveReceipt>[2]) : requestedEngagement ? productEngagement(store, sql, requestedEngagement) : engagementSlot(sql)) }));
             }
             if (lifecycleOperation) {
-                const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement! };
+                const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement!, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
                 if (operation === "eb.review.observation.record" || operation === "eb.review.observation.dispose" || operation === "eb.review.observation.query" || operation === "eb.review.observation.escalate") {
                     if (principal.engagement_id !== actor.engagementId) return error("authorization_error", "人工观察需要明确绑定同项目操作员");
                     return safe<ObservationPage | ObservationReceipt | import("@taric/schemas").EbReviewObservationEscalateResult>(async () => {
@@ -2225,11 +2229,11 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     return (await api.status()) as ApiResponse<unknown>;
                 }
                 if (methodName === "init") {
-                    if (Object.keys(request).some((field) => !["name", "scope", "contract_version"].includes(field)))
+                    if (Object.keys(request).some((field) => !["name", "scope", "contract_version", "tenant_id"].includes(field)))
                         return error("validation_error", "engagement identity and fields are assigned by Core");
                     if (request.name !== undefined && typeof request.name !== "string")
                         return error("validation_error", "engagement name must be a string");
-                    return (await api.init({ name: typeof request.name === "string" ? request.name : undefined, scope: request.scope as Parameters<CoreService["init"]>[0]["scope"] }));
+                    return (await api.init({ name: typeof request.name === "string" ? request.name : undefined, tenant_id: typeof request.tenant_id === "string" ? request.tenant_id : undefined, scope: request.scope as Parameters<CoreService["init"]>[0]["scope"] }));
                 }
                 if (methodName === "capabilityStatus")
                     return (await api.capabilityStatus(undefined)) as ApiResponse<unknown>;

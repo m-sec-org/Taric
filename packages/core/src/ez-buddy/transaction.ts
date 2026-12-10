@@ -2,6 +2,7 @@ import { operationContract } from "@taric/schemas";
 import type { EbPrincipal, EbFence, JsonObject } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
+import { assertTenantBinding } from "./tenant.js";
 import type { AuthorityStore } from "../store.js";
 import { digest } from "./digest.js";
 import type { JobRow } from "./processing-authorization.js";
@@ -28,6 +29,7 @@ export async function createEbTransaction(sql: AuthoritySqlDriver, principal: Eb
   if (!contract || !operation.startsWith("eb.") || !contract.roles.includes(principal.role)) throw new DomainError("authorization_error", "身份无权调用生命周期事务");
   const engagement = await sql.get<{ kind: string; body: string }>("SELECT kind,body FROM records WHERE id=? AND engagement_id=?", principal.engagementId, principal.engagementId);
   if (engagement?.kind !== "engagement") throw new DomainError("authorization_error", "项目归属不存在");
+  await assertTenantBinding(sql, principal.engagementId, principal.tenantId);
   if (!new Set(["eb.engagement.archive", "eb.engagement.pause", "eb.engagement.resume", "eb.provider.settle", "eb.provider.unknown"]).has(operation) && operationContract(operation)?.mutates_authority && JSON.parse(engagement.body).status === "archived") throw new DomainError("conflict", "归档项目只读");
   const tx: EbTransaction = {
     sql,

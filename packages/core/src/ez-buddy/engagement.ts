@@ -39,7 +39,7 @@ export async function createEngagement(store: AuthorityStore, sql: AuthoritySqlD
   if (input.expectedRevision !== 0) throw new DomainError("stale_version", "新项目的预期修订必须为零");
   const start = Date.parse(input.testWindow.startsAt), end = Date.parse(input.testWindow.endsAt);
   if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end || end <= Date.parse(await sql.now())) throw new DomainError("validation_error", "测试时间窗必须有限且尚未结束");
-  const record = await store.initializeEngagement({ name: input.name, scope: { allowed_targets: [], excluded_targets: [], rules_of_engagement_ref: "未批准范围" } });
+  const record = await store.initializeEngagement({ name: input.name, tenant_id: input.tenantId, scope: { allowed_targets: [], excluded_targets: [], rules_of_engagement_ref: "未批准范围" } });
   const metadata: EngagementMetadata = { clientProjectId: input.clientProjectId, status: "draft", testWindow: input.testWindow, currentScopeRevision: null, currentPlanRevision: null, authorizationMaterialRefs: input.authorizationMaterialRefs, roeRefs: input.roeRefs, authorizationStatus: input.authorizationMaterialRefs.length ? "recorded" : "unknown", revision: 1 };
   await updateEngagement(store, record, metadata, "eb.engagement.create", actor);
   const output = await productEngagement(store, sql, record.id);

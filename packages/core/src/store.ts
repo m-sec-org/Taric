@@ -1,5 +1,6 @@
 import { validatePlannerJob } from "./ez-buddy/planner-decision.js";
 import { assertWorkbenchActive } from "./ez-buddy/engagement.js";
+import { EZ_DEFAULT_TENANT_ID } from "./ez-buddy/tenant.js";
 import { operationContract } from "@taric/schemas";
 import { processingRunBinding, requireNewExecution } from "./ez-buddy/processing-authorization.js";
 import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
@@ -2058,6 +2059,7 @@ export class AuthorityStore {
     }
     async initializeEngagement(input: {
         name?: string;
+        tenant_id?: string;
         scope?: {
             allowed_targets: string[];
             excluded_targets: string[];
@@ -2073,6 +2075,9 @@ export class AuthorityStore {
             throw new ContractValidationError("validation_error", "engagement scope cannot set identity or writer fields");
         return (await this.transaction(async () => {
             const id = uuidv7();
+            const tenantId = typeof input.tenant_id === "string" && input.tenant_id.trim() ? input.tenant_id : EZ_DEFAULT_TENANT_ID;
+            await this.sql.run("INSERT INTO eb_tenants(tenant_id,body,created_at) VALUES(?,?,?) ON CONFLICT(tenant_id) DO NOTHING", tenantId, JSON.stringify({ tenantId }), await this.sql.now());
+            await this.sql.run("INSERT INTO eb_engagement_tenants(engagement_id,tenant_id) VALUES(?,?)", id, tenantId);
             const scopeRef = (await this.commit({ ...input.scope, id: uuidv7(), schema_version: SCHEMA_VERSION, engagement_id: id, kind: "scope" }, "L2", undefined, undefined, false, 0)).id;
             return (await this.commit({ id, schema_version: SCHEMA_VERSION, engagement_id: id, kind: "engagement", name: input.name ?? "engagement", status: "active", scope_ref: scopeRef }, "L2", undefined, undefined, false, 0));
         }));

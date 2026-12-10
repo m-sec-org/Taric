@@ -8,7 +8,7 @@ export type EngagementRecord = {
   authorizationStatus: "unknown" | "recorded" | "confirmed" | "expired";
   revision: number;
 };
-export type CreateEngagementInput = Pick<EngagementRecord, "name" | "clientProjectId" | "testWindow" | "authorizationMaterialRefs" | "roeRefs"> & { requestId: string; expectedRevision: number };
+export type CreateEngagementInput = Pick<EngagementRecord, "name" | "clientProjectId" | "testWindow" | "authorizationMaterialRefs" | "roeRefs"> & { requestId: string; expectedRevision: number; tenantId?: string };
 export type EngagementMetadata = Omit<EngagementRecord, "engagementId" | "name" | "active">;
 export type EngagementSlot = { activeEngagementId: string | null; slotRevision: number };
 export type AssetInput = { assetId?: string; kind: "url" | "domain" | "ip" | "host" | "service"; canonicalTarget: string; tags: string[] };
