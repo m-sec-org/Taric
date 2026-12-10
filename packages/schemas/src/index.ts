@@ -148,7 +148,6 @@ export const contractNames = [
 export type ContractName = (typeof contractNames)[number];
 
 export const unsupportedCapabilities = [
-  "postgresql_authority",
   "remote_push",
   "full_quality_evaluation",
   "snapshot_import",

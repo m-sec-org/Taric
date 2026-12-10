@@ -143,8 +143,8 @@ test("live PostgreSQL passes the same twelve real Core runtime conformance domai
       createService: () => createCoreService(restarted, join(directory, "content")),
     });
     assert.equal(guarded.runtime_state, "enabled");
-    const initialized = await restarted.initializeEngagement({ name: "isolated health loss", scope: { allowed_targets: ["https://health.invalid"], excluded_targets: [], rules_of_engagement_ref: "roe:health-fixture" } });
-    await ensureApprovedScope(restarted, initialized.id, "https://health.invalid");
+    const initialized = await restarted.initializeEngagement({ name: "isolated health loss", scope: { allowed_targets: ["health.invalid"], excluded_targets: [], rules_of_engagement_ref: "roe:health-fixture" } });
+    await ensureApprovedScope(restarted, initialized.id, "health.invalid");
     const item = await restarted.createRecord({ engagement_id: initialized.id, kind: "work_item", title: "health fence", status: "queued", acceptance_criteria: ["current owner only"] }, "L2");
     const run = await restarted.claimWorkRun({ engagement_id: initialized.id, work_item_id: item.id, host_id: "health-host", agent_id: "health-agent", ttl_ms: 300_000 });
     const before = await restarted.events();

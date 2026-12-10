@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { uuidv7 } from "./identity.js";
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { compatibilityDiagnosticDetails, ContractValidationError } from "./validation.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingPlannerAuthorizationSelectionLayout, sqliteTenantLayoutStatements } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, missingPlannerAuthorizationSelectionLayout, sqliteTenantLayoutStatements } from "./sql-schema.js";
 
 /** Bun 运行时没有 node:sqlite 内置模块：延迟到构造 node 驱动时才加载，
  * 让本模块（以及整个 core barrel）可在注入第三方驱动的宿主中被导入。 */
@@ -251,10 +251,11 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         }
         await client.query(`CREATE SCHEMA IF NOT EXISTS ${this.quotedSchema}`);
         await client.query(`SET LOCAL search_path TO ${this.quotedSchema},pg_catalog`);
-        await client.query(AUTHORITY_SQL_TABLES.replace("commit_seq INTEGER PRIMARY KEY AUTOINCREMENT", "commit_seq BIGINT PRIMARY KEY").replace("id INTEGER PRIMARY KEY AUTOINCREMENT", "id BIGSERIAL PRIMARY KEY"));
+        await client.query(AUTHORITY_SQL_TABLES.replace("commit_seq INTEGER PRIMARY KEY AUTOINCREMENT", "commit_seq BIGINT PRIMARY KEY").replace("id INTEGER PRIMARY KEY AUTOINCREMENT", "id BIGSERIAL PRIMARY KEY").replace("snapshot_seq INTEGER PRIMARY KEY AUTOINCREMENT", "snapshot_seq BIGSERIAL PRIMARY KEY"));
         await client.query("ALTER TABLE artifact_history_index ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', normalized_text)) STORED");
         await client.query("CREATE INDEX IF NOT EXISTS artifact_history_index_fts ON artifact_history_index USING GIN(search_vector)");
         await client.query(AUTHORITY_SQL_INDEXES);
+        await client.query(AUTHORITY_PG_TENANT_LAYOUT);
         for (const [key, value] of AUTHORITY_SQL_INITIAL_METADATA) await client.query("INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING", [key, value]);
         await client.query("INSERT INTO metadata(key,value) VALUES('authority_id',$1) ON CONFLICT(key) DO NOTHING", [uuidv7()]);
       } else {
