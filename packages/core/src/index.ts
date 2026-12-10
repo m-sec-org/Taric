@@ -35,6 +35,7 @@ export { openRuntimeService, runtimeImplementationDigest, buildRuntimeActivation
 export { createAuthorityRuntimeScenarios, type AuthorityRuntimeConformanceFixture, type AuthorityConformanceRestoreFixture } from "./runtime-conformance.js";
 export { SqliteAuthorityDriver, PostgresAuthorityDriver, type AuthoritySqlDriver, type SqlRunResult, type SqlMetrics, type SqlMetricsSnapshot, type SqlTransactionMode } from "./sql-driver.js";
 export { AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, EB_TENANT_TABLES, AUTHORITY_SQL_TENANT_TRIGGERS, sqliteTenantLayoutStatements, AUTHORITY_PG_TENANT_LAYOUT } from "./sql-schema.js";
+export { appendDomainEvent, readDomainEvents, readDomainEventPage, type EbDomainEventInput } from "./ez-buddy/events.js";
 export { EZ_DEFAULT_TENANT_ID, assertTenantBinding } from "./ez-buddy/tenant.js";
 export { canonicalJson as canonicalEbJson, digest as digestEbJson } from "./ez-buddy/digest.js";
 export { normalizeScopePolicy } from "./scope-revision.js";

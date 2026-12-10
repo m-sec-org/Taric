@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:fb17405096949e418038cfb28e9a0cbd9893855db90edaa21528db8be51c9cdd",
+      "implementation_digest": "sha256:c5880ca26ddc3a61cf8b40daecdb90951e730e597b9532d638f34ee253157baa",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/31",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -99,6 +99,7 @@
         "eb.lead.query",
         "eb.lead.dispose",
         "eb.lead.retention",
+        "eb.domain-event.page",
         "eb.review.observation.escalate",
         "eb.review.freeze",
         "eb.review.query",
@@ -151,8 +152,8 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/34",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/34",
+      "version": "ez-buddy-workbench/35",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/35",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/31",
       "contracts": [
         "ebEngagementPauseRequest",
@@ -450,7 +451,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/34",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/35",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -2501,6 +2502,27 @@
       ],
       "request_schema": "ebLeadRetentionRequest",
       "response_schema": "ebLeadRetentionResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "read"
+    },
+    {
+      "operation": "eb.domain-event.page",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebDomainEventPageRequest",
+      "response_schema": "ebDomainEventPageResult",
       "errors": [
         "validation_error",
         "authorization_error",

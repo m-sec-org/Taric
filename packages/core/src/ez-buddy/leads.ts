@@ -13,6 +13,7 @@ import { validateArtifactSource, validatePrivateAssignment } from "./source-acl.
 import { encodeCursor, decodeCursor } from "./manager-snapshot.js";
 import { readReviewCase, storedReviewSnapshot } from "./reviews.js";
 import { completeLeadCandidate } from "./candidates.js";
+import { appendDomainEvent } from "./events.js";
 import type { EzBuddyConfiguration } from "./types.js";
 
 /** 线索信任级固定 L0；扫描器信号/截断预览/单次异常永不自动升级为已确认结论。 */
@@ -228,6 +229,7 @@ export async function intakeLead(tx: EbTransaction, principal: EbPrincipal, inpu
   const row = await leadRow(tx, principal.engagementId, input.leadId);
   await appendRevision(tx, principal, row, body, principal.role, null, null, null);
   tx.auditMetadata = { leadId: input.leadId, revision: 1, status: "undigested", kind: input.kind };
+  await appendDomainEvent(tx, principal, { domain: "lead", entityId: input.leadId, revision: 1, idempotencyKey: `${input.requestId}:lead-intake`, payload: { status: "undigested", kind: input.kind, assetId: input.assetId } });
   const result: EbLeadIntakeResult = { leadId: input.leadId, revision: 1, status: "undigested", candidateId, duplicate: false };
   return rememberRequest(tx, principal, "eb.lead.intake", input as unknown as JsonObject, result as unknown as JsonObject) as unknown as EbLeadIntakeResult;
 }
@@ -322,6 +324,7 @@ export async function disposeLead(tx: EbTransaction, principal: EbPrincipal, inp
     await completeLeadCandidate(tx, principal.engagementId, body.candidateId, disposition);
   }
   tx.auditMetadata = { leadId: input.leadId, revision, status, action: input.action };
+  await appendDomainEvent(tx, principal, { domain: "lead", entityId: input.leadId, revision, idempotencyKey: `${input.requestId}:lead-dispose`, payload: { status, action: input.action } });
   const result: EbLeadDisposeResult = { leadId: input.leadId, revision, status, candidateId };
   return rememberRequest(tx, principal, "eb.lead.dispose", input as unknown as JsonObject, result as unknown as JsonObject) as unknown as EbLeadDisposeResult;
 }

@@ -1,4 +1,5 @@
 import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
+import { readDomainEventPage } from "./ez-buddy/events.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
@@ -2166,6 +2167,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                             return queryLeads(tx, actor, request as unknown as import("@taric/schemas").EbLeadQueryRequest, ezBuddy) as unknown as JsonObject;
                         }
                         if (operation === "eb.lead.retention") return leadRetentionProtection(tx, actor, request as unknown as import("@taric/schemas").EbLeadRetentionRequest) as unknown as JsonObject;
+                        if (operation === "eb.domain-event.page") return readDomainEventPage(tx, actor, request as unknown as import("@taric/schemas").EbDomainEventPageRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.intake") return intakeCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateIntakeRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.manifest") return readCandidateManifest(tx, actor, request as unknown as import("@taric/schemas").EbCandidateManifestRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.barrier") return readCandidateBarrier(tx, actor, request as unknown as import("@taric/schemas").EbCandidateBarrierRequest) as unknown as JsonObject;
