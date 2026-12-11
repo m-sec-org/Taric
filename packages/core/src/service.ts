@@ -1,5 +1,6 @@
 import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
 import { readDomainEventPage } from "./ez-buddy/events.js";
+import { assertTenantBinding, isValidTenantId } from "./ez-buddy/tenant.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
@@ -1890,11 +1891,38 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             }
             if (operation === "eb.planner.authorization.query") {
                 if (principal.engagement_id !== requestedEngagement) return error("authorization_error", "principal is not authorized for this engagement");
-                return safe(async () => ({ ok: true as const, data: await store.queryPlannerAuthorizationSelection(requestedEngagement!) }));
+                return safe(async () => ({ ok: true as const, data: await store.queryPlannerAuthorizationSelection(requestedEngagement!, principal.tenant_id) }));
             }
             if (operation === "eb.engagement.create" || operation === "eb.engagement.query" || operation === "eb.engagement.activate" || operation === "eb.engagement.archive-query") {
                 if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || ["eb.engagement.create", "eb.engagement.activate"].includes(operation) && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");
-                return safe(async () => ({ ok: true as const, data: await store.withEngagementBootstrapTransaction(principal.id, operation, async (sql) => operation === "eb.engagement.create" ? createEngagement(store, sql, principal.id, request as unknown as CreateEngagementInput) : operation === "eb.engagement.activate" ? activateEngagement(store, sql, principal.id, request as unknown as Parameters<typeof activateEngagement>[3]) : operation === "eb.engagement.archive-query" ? queryArchiveReceipt(sql, principal.id, request as unknown as Parameters<typeof queryArchiveReceipt>[2]) : requestedEngagement ? productEngagement(store, sql, requestedEngagement) : engagementSlot(sql)) }));
+                if (operation === "eb.engagement.create") {
+                    const rawInput = request as unknown as CreateEngagementInput;
+                    if (rawInput.tenantId !== undefined && !isValidTenantId(rawInput.tenantId))
+                        return error("validation_error", "tenantId 必须为非空白且无首尾空白的字符串");
+                    if (principal.tenant_id !== undefined) {
+                        if (!isValidTenantId(principal.tenant_id))
+                            return error("validation_error", "principal tenant_id 必须为非空白且无首尾空白的字符串");
+                        if (rawInput.tenantId !== undefined && rawInput.tenantId !== principal.tenant_id)
+                            return error("authorization_error", "租户绑定不符");
+                    }
+                    const effectiveInput: CreateEngagementInput = principal.tenant_id !== undefined && rawInput.tenantId === undefined
+                        ? { ...rawInput, tenantId: principal.tenant_id }
+                        : rawInput;
+                    return safe(async () => ({ ok: true as const, data: await store.withEngagementBootstrapTransaction(principal.id, operation, (sql) => createEngagement(store, sql, principal.id, effectiveInput)) }));
+                }
+                return safe(async () => ({
+                    ok: true as const,
+                    data: await store.withEngagementBootstrapTransaction(principal.id, operation, async (sql) => {
+                        if (requestedEngagement) await assertTenantBinding(sql, requestedEngagement, principal.tenant_id);
+                        return operation === "eb.engagement.activate"
+                            ? activateEngagement(store, sql, principal.id, request as unknown as Parameters<typeof activateEngagement>[3])
+                            : operation === "eb.engagement.archive-query"
+                                ? queryArchiveReceipt(sql, principal.id, request as unknown as Parameters<typeof queryArchiveReceipt>[2])
+                                : requestedEngagement
+                                    ? productEngagement(store, sql, requestedEngagement)
+                                    : engagementSlot(sql);
+                    }),
+                }));
             }
             if (lifecycleOperation) {
                 const actor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement!, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
@@ -2235,7 +2263,16 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         return error("validation_error", "engagement identity and fields are assigned by Core");
                     if (request.name !== undefined && typeof request.name !== "string")
                         return error("validation_error", "engagement name must be a string");
-                    return (await api.init({ name: typeof request.name === "string" ? request.name : undefined, tenant_id: typeof request.tenant_id === "string" ? request.tenant_id : undefined, scope: request.scope as Parameters<CoreService["init"]>[0]["scope"] }));
+                    if (request.tenant_id !== undefined && !isValidTenantId(request.tenant_id))
+                        return error("validation_error", "tenant_id must be a non-empty string without leading or trailing whitespace");
+                    if (principal.tenant_id !== undefined) {
+                        if (!isValidTenantId(principal.tenant_id))
+                            return error("validation_error", "principal tenant_id must be a non-empty string without leading or trailing whitespace");
+                        if (request.tenant_id !== undefined && request.tenant_id !== principal.tenant_id)
+                            return error("authorization_error", "principal tenant does not match requested tenant_id");
+                    }
+                    const tenantId = request.tenant_id !== undefined ? request.tenant_id : principal.tenant_id;
+                    return (await api.init({ name: typeof request.name === "string" ? request.name : undefined, ...(tenantId !== undefined ? { tenant_id: tenantId } : {}), scope: request.scope as Parameters<CoreService["init"]>[0]["scope"] }));
                 }
                 if (methodName === "capabilityStatus")
                     return (await api.capabilityStatus(undefined)) as ApiResponse<unknown>;

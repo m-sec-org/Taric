@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { uuidv7 } from "./identity.js";
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { compatibilityDiagnosticDetails, ContractValidationError } from "./validation.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, missingPlannerAuthorizationSelectionLayout, sqliteTenantLayoutStatements } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingPlannerAuthorizationSelectionLayout, sqliteTenantLayoutStatements } from "./sql-schema.js";
 
 /** Bun 运行时没有 node:sqlite 内置模块：延迟到构造 node 驱动时才加载，
  * 让本模块（以及整个 core barrel）可在注入第三方驱动的宿主中被导入。 */
@@ -108,6 +108,7 @@ export class SqliteAuthorityDriver implements AuthoritySqlDriver {
           if (!columns.some((column) => column.name === "media_type")) db.exec("ALTER TABLE artifact_catalog ADD COLUMN media_type TEXT");
           db.exec(AUTHORITY_SQL_INDEXES);
           for (const statement of sqliteTenantLayoutStatements(table => (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name))) db.exec(statement);
+          assertSqliteTenantBindingsComplete(table => Boolean(db.prepare(`SELECT 1 FROM ${table} WHERE tenant_id='' LIMIT 1`).get()));
           for (const [key, value] of AUTHORITY_SQL_INITIAL_METADATA) db.prepare("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING").run(key, value);
           db.exec("COMMIT");
         } catch (error) { db.exec("ROLLBACK"); throw error; }

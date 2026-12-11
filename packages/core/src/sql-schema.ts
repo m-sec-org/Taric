@@ -1,5 +1,6 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
 import type { PostgresQueryable } from "./sql-driver.js";
+import { ContractValidationError } from "./validation.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
 export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/31";
@@ -163,7 +164,7 @@ CREATE TABLE IF NOT EXISTS eb_reconciliation_receipts (signature TEXT PRIMARY KE
 CREATE TABLE IF NOT EXISTS reader_pins (snapshot_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, generation INTEGER NOT NULL, read_seq INTEGER NOT NULL, committed_seq INTEGER NOT NULL, projected_seq INTEGER NOT NULL, indexed_seq INTEGER NOT NULL, read_time TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_tenants (tenant_id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_engagement_tenants (engagement_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS eb_domain_events (engagement_id TEXT NOT NULL, tenant_id TEXT NOT NULL, sequence INTEGER NOT NULL, domain TEXT NOT NULL, entity_id TEXT NOT NULL, revision INTEGER NOT NULL, idempotency_key TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(engagement_id,sequence), UNIQUE(engagement_id,idempotency_key));
+CREATE TABLE IF NOT EXISTS eb_domain_events (engagement_id TEXT NOT NULL, tenant_id TEXT NOT NULL CHECK(tenant_id <> ''), sequence INTEGER NOT NULL, domain TEXT NOT NULL, entity_id TEXT NOT NULL, revision INTEGER NOT NULL, idempotency_key TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(engagement_id,sequence), UNIQUE(engagement_id,idempotency_key));
 `;
 export const AUTHORITY_SQL_INDEXES = `CREATE UNIQUE INDEX IF NOT EXISTS records_display_id_unique ON records(display_id) WHERE display_id IS NOT NULL; CREATE INDEX IF NOT EXISTS records_engagement_kind_version ON records(engagement_id,kind,version,id); CREATE INDEX IF NOT EXISTS records_engagement_id ON records(engagement_id,id); CREATE INDEX IF NOT EXISTS records_host_state_pending ON records(engagement_id,trust_level,kind,id); CREATE INDEX IF NOT EXISTS object_refs_engagement_kind_id ON object_refs(engagement_id,kind,id); CREATE INDEX IF NOT EXISTS record_versions_engagement_sequence_id ON record_versions(engagement_id,commit_seq,id); CREATE INDEX IF NOT EXISTS proposals_engagement_created_id ON proposals(engagement_id,created_at,id); CREATE INDEX IF NOT EXISTS artifact_catalog_session_time ON artifact_catalog(engagement_id,session_id,stored_at,content_ref); CREATE INDEX IF NOT EXISTS artifact_catalog_category_time ON artifact_catalog(engagement_id,session_id,category,stored_at,content_ref); CREATE INDEX IF NOT EXISTS artifact_catalog_media_time ON artifact_catalog(engagement_id,session_id,media_type,stored_at,content_ref); CREATE INDEX IF NOT EXISTS artifact_catalog_reference_version ON artifact_catalog(engagement_id,session_id,artifact_id,version); CREATE INDEX IF NOT EXISTS artifact_catalog_work_run ON artifact_catalog(engagement_id,session_id,work_run_id,attempt_id,stored_at,content_ref); CREATE INDEX IF NOT EXISTS artifact_chunks_reference ON artifact_chunks(content_ref,ordinal); CREATE INDEX IF NOT EXISTS artifact_history_index_scope ON artifact_history_index(engagement_id,session_id,work_run_id,attempt_id,index_seq,content_ref); CREATE INDEX IF NOT EXISTS execution_catalog_run ON execution_catalog(engagement_id,session_id,work_run_id,attempt_id,sequence,execution_id); CREATE INDEX IF NOT EXISTS artifact_publications_session ON artifact_publications(engagement_id,session_id,phase,updated_at);
 CREATE INDEX IF NOT EXISTS records_engagement_kind_id ON records(engagement_id,kind,id); CREATE INDEX IF NOT EXISTS work_runs_engagement_status_lease ON work_runs(engagement_id,status,lease_expires_at,run_id); CREATE INDEX IF NOT EXISTS work_runs_engagement_run ON work_runs(engagement_id,run_id); CREATE INDEX IF NOT EXISTS action_intents_run_status_id ON action_intents(run_id,status,action_id); CREATE INDEX IF NOT EXISTS record_versions_engagement_sequence_id ON record_versions(engagement_id,commit_seq,id); CREATE INDEX IF NOT EXISTS record_versions_engagement_id_sequence ON record_versions(engagement_id,id,commit_seq DESC); CREATE INDEX IF NOT EXISTS record_versions_commit_sequence ON record_versions(commit_seq); CREATE INDEX IF NOT EXISTS proposal_versions_engagement_id_sequence ON proposal_versions(engagement_id,id,commit_seq DESC); CREATE INDEX IF NOT EXISTS events_type_subject_sequence ON events(event_type,subject_id,commit_seq); CREATE INDEX IF NOT EXISTS outbox_unapplied_sequence ON outbox(commit_seq) WHERE status<>'applied'; CREATE INDEX IF NOT EXISTS outbox_commit_sequence ON outbox(commit_seq); CREATE INDEX IF NOT EXISTS eb_history_segments_scope ON eb_history_segments(engagement_id,session_id,branch_id,sequence); CREATE INDEX IF NOT EXISTS eb_context_revisions_scope ON eb_context_revisions(engagement_id,session_id,revision); CREATE INDEX IF NOT EXISTS eb_history_compactions_scope ON eb_history_compactions(engagement_id,session_id,state); CREATE INDEX IF NOT EXISTS eb_summary_manifests_scope ON eb_summary_manifests(engagement_id,session_id,operation_id);`;
@@ -172,12 +173,13 @@ export const AUTHORITY_SQL_INITIAL_METADATA = [["schema_version", SCHEMA_VERSION
 /** P0-C：当前已存在的 eb_ L2 表显式携带 tenant_id；缺绑定插入 fail-closed。P1–P4 新表必须加入本清单；eb_domain_events 例外，由 appendDomainEvent 经 assertTenantBinding 显式写入 tenant_id，不走触发器。 */
 export const EB_TENANT_TABLES = ["eb_leads", "eb_candidates", "eb_boards", "eb_assignments", "eb_jobs", "eb_test_plans", "eb_test_items", "eb_scope_revisions", "eb_coverage_projections", "eb_processing_authorizations"] as const;
 
-/** SQLite：BEFORE 触发器拒绝缺绑定插入；AFTER 触发器从绑定回填 tenant_id（同语句内完成）。 */
+/** SQLite：BEFORE INSERT 拒绝缺绑定插入；AFTER INSERT 从绑定回填 tenant_id；BEFORE UPDATE 禁止清空/篡改 tenant_id 或换绑 engagement_id。 */
 export const AUTHORITY_SQL_TENANT_TRIGGERS = EB_TENANT_TABLES.map(table => `CREATE TRIGGER IF NOT EXISTS ${table}_tenant_required BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_missing') WHERE NOT EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); END;
 CREATE TRIGGER IF NOT EXISTS ${table}_tenant_assign AFTER INSERT ON ${table} BEGIN UPDATE ${table} SET tenant_id=(SELECT b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id) WHERE rowid=NEW.rowid; END;
-CREATE TRIGGER IF NOT EXISTS ${table}_tenant_nonempty BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_missing') WHERE NEW.tenant_id='' OR NOT EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); END;`).join("\n");
+DROP TRIGGER IF EXISTS ${table}_tenant_nonempty;
+CREATE TRIGGER ${table}_tenant_nonempty BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_missing') WHERE NEW.tenant_id='' OR NOT EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); SELECT RAISE(ABORT,'tenant_binding_mismatch') WHERE NEW.engagement_id<>OLD.engagement_id OR NEW.tenant_id<>(SELECT b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); END;`).join("\n");
 
-/** 三个 SQLite 初始化点共用：补列仅为迁移便利；同事务回填存量行并建触发器，缺绑定的插入/更新 fail-closed；存量缺绑定行保留空 tenant_id，由 assertTenantBinding 在事务入口拒绝访问。 */
+/** 三个 SQLite 初始化/迁移点共用：必须在同一写事务内执行，补列回填存量行并建触发器，随后调用 assertSqliteTenantBindingsComplete 断言零空 tenant_id（否则抛 conflict 回滚）。 */
 export function sqliteTenantLayoutStatements(columnsOf: (table: string) => readonly string[]): string[] {
   const statements: string[] = [];
   for (const table of EB_TENANT_TABLES) {
@@ -188,19 +190,33 @@ export function sqliteTenantLayoutStatements(columnsOf: (table: string) => reado
   return statements;
 }
 
-/** PostgreSQL：BEFORE 触发器函数直接改写 NEW.tenant_id，缺绑定抛异常。 */
+/** 与 PostgreSQL CHECK(tenant_id <> '') 平价：三个 SQLite 初始化/迁移点在同事务执行 sqliteTenantLayoutStatements 后调用，若存在未绑定历史行立即抛 conflict 回滚。 */
+export function assertSqliteTenantBindingsComplete(hasEmptyTenantRow: (table: (typeof EB_TENANT_TABLES)[number]) => boolean): void {
+  const unbound = EB_TENANT_TABLES.filter(hasEmptyTenantRow);
+  if (unbound.length) {
+    throw new ContractValidationError("conflict", `SQLite 租户迁移失败：存在未绑定租户的历史行 (${unbound.join(", ")})`);
+  }
+}
+
+/** PostgreSQL：BEFORE INSERT OR UPDATE 触发器函数在插入时回填 NEW.tenant_id，更新时禁止篡改 tenant_id 或换绑 engagement_id，缺绑定抛异常。 */
 export const AUTHORITY_PG_TENANT_LAYOUT = EB_TENANT_TABLES.map(table => `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
 UPDATE ${table} SET tenant_id=b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=${table}.engagement_id AND ${table}.tenant_id='';
-CREATE OR REPLACE FUNCTION ${table}_tenant_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
+CREATE OR REPLACE FUNCTION ${table}_tenant_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $fn$
 DECLARE tid TEXT;
 BEGIN
   SELECT tenant_id INTO tid FROM eb_engagement_tenants WHERE engagement_id=NEW.engagement_id;
   IF tid IS NULL THEN RAISE EXCEPTION 'tenant_binding_missing'; END IF;
-  NEW.tenant_id := tid;
+  IF TG_OP = 'INSERT' THEN
+    NEW.tenant_id := tid;
+  ELSE
+    IF NEW.engagement_id IS DISTINCT FROM OLD.engagement_id OR NEW.tenant_id IS DISTINCT FROM tid THEN
+      RAISE EXCEPTION 'tenant_binding_mismatch';
+    END IF;
+  END IF;
   RETURN NEW;
 END $fn$;
 DROP TRIGGER IF EXISTS ${table}_tenant_guard ON ${table};
-CREATE TRIGGER ${table}_tenant_guard BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION ${table}_tenant_guard();
+CREATE TRIGGER ${table}_tenant_guard BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION ${table}_tenant_guard();
 ALTER TABLE ${table} ALTER COLUMN tenant_id DROP DEFAULT;
 ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_tenant_nonempty;
 ALTER TABLE ${table} ADD CONSTRAINT ${table}_tenant_nonempty CHECK (tenant_id <> '');`).join("\n");

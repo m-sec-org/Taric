@@ -94,6 +94,45 @@ test("PostgreSQL live shared-authority conformance", async (t) => {
     assert.deepEqual(restoredSnapshot.records.map((record) => record.id).sort(), backup.records.map((record) => record.id).sort());
     assert.equal((await restored.verifyAudit()).valid, true);
 
+    // Tenant trigger immutability on INSERT/UPDATE and eb_domain_events CHECK(tenant_id <> '')
+    const tenantEngA = (await source.initializeEngagement({ name: "tenant-a-live", tenant_id: "tenant-a", scope: { allowed_targets: ["https://tenant-a.invalid"], excluded_targets: [], rules_of_engagement_ref: "roe:tenant-a" } })).id;
+    const tenantEngB = (await source.initializeEngagement({ name: "tenant-b-live", tenant_id: "tenant-b", scope: { allowed_targets: ["https://tenant-b.invalid"], excluded_targets: [], rules_of_engagement_ref: "roe:tenant-b" } })).id;
+    const assignmentId = uuidv7();
+    await pool.query(
+      `INSERT INTO "${sourceSchema}".eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision,phase,revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [assignmentId, uuidv7(), tenantEngA, "scope-1", new Date(Date.now() + 600000).toISOString(), "{}", 0, "executing", 1],
+    );
+    const insertedRow = await pool.query(`SELECT tenant_id FROM "${sourceSchema}".eb_assignments WHERE assignment_id=$1`, [assignmentId]);
+    assert.equal(insertedRow.rows[0]?.tenant_id, "tenant-a");
+    await pool.query(`UPDATE "${sourceSchema}".eb_assignments SET phase='completed' WHERE assignment_id=$1`, [assignmentId]);
+    await assert.rejects(
+      pool.query(`UPDATE "${sourceSchema}".eb_assignments SET tenant_id='tenant-b' WHERE assignment_id=$1`, [assignmentId]),
+      /tenant_binding_mismatch/,
+    );
+    await assert.rejects(
+      pool.query(`UPDATE "${sourceSchema}".eb_assignments SET tenant_id='' WHERE assignment_id=$1`, [assignmentId]),
+      /tenant_binding_mismatch/,
+    );
+    await assert.rejects(
+      pool.query(`UPDATE "${sourceSchema}".eb_assignments SET engagement_id=$1 WHERE assignment_id=$2`, [tenantEngB, assignmentId]),
+      /tenant_binding_mismatch/,
+    );
+    await assert.rejects(
+      pool.query(`UPDATE "${sourceSchema}".eb_assignments SET engagement_id=$1, tenant_id='tenant-b' WHERE assignment_id=$2`, [tenantEngB, assignmentId]),
+      /tenant_binding_mismatch/,
+    );
+    await assert.rejects(
+      pool.query(`UPDATE "${sourceSchema}".eb_assignments SET engagement_id=$1 WHERE assignment_id=$2`, [uuidv7(), assignmentId]),
+      /tenant_binding_missing/,
+    );
+    await assert.rejects(
+      pool.query(
+        `INSERT INTO "${sourceSchema}".eb_domain_events(engagement_id,tenant_id,sequence,domain,entity_id,revision,idempotency_key,payload,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [tenantEngA, "", 1, "lead", uuidv7(), 1, "empty-tenant-pg", "{}", new Date().toISOString()],
+      ),
+      /check constraint|eb_domain_events_tenant_id_check/i,
+    );
+
     // Re-open the authority through a new pool after the original pool is closed.
     await pool.end();
     const restartedPool = new pgModule.Pool({ connectionString: databaseUrl, max: 8 });

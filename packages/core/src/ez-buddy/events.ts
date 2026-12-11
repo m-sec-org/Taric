@@ -5,8 +5,8 @@ import { assertTenantBinding } from "./tenant.js";
 
 export type EbDomainEventInput = { domain: string; entityId: string; revision: number; idempotencyKey: string; payload: JsonObject };
 
-/** 必须在领域写回的同一 EbTransaction 内调用；序号按 engagement 单调，幂等键重复返回原序号。 */
-export async function appendDomainEvent(tx: Pick<EbTransaction, "sql">, principal: EbPrincipal, input: EbDomainEventInput): Promise<{ sequence: number }> {
+/** 必须在领域写回的同一写事务（EbTransaction）内调用；序号按 engagement 单调，幂等键重复返回原序号。 */
+export async function appendDomainEvent(tx: Pick<EbTransaction, "sql" | "auditMetadata">, principal: EbPrincipal, input: EbDomainEventInput): Promise<{ sequence: number }> {
   if (!input.domain.trim() || !input.entityId.trim() || !input.idempotencyKey.trim()) throw new DomainError("validation_error", "领域事件缺少 domain/entityId/幂等键");
   if (!Number.isSafeInteger(input.revision) || input.revision < 1) throw new DomainError("validation_error", "领域事件 revision 必须为正安全整数");
   const tenantId = await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
@@ -19,13 +19,13 @@ export async function appendDomainEvent(tx: Pick<EbTransaction, "sql">, principa
 }
 
 export async function readDomainEvents(tx: Pick<EbTransaction, "sql">, principal: EbPrincipal, afterSequence: number, limit: number): Promise<EbDomainEventPageResult> {
-  await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
+  const tenantId = await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
   if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) throw new DomainError("validation_error", "afterSequence 必须为非负安全整数");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new DomainError("validation_error", "limit 必须在 1..100");
-  const rows = await tx.sql.all<{ sequence: number; domain: string; entity_id: string; revision: number; idempotency_key: string; payload: string }>(
-    "SELECT sequence,domain,entity_id,revision,idempotency_key,payload FROM eb_domain_events WHERE engagement_id=? AND sequence>? ORDER BY sequence LIMIT ?",
-    principal.engagementId, afterSequence, limit);
-  const events = rows.map(row => ({ domain: row.domain, entityId: row.entity_id, revision: Number(row.revision), sequence: Number(row.sequence), idempotencyKey: row.idempotency_key, payload: JSON.parse(row.payload) as JsonObject }));
+  const rows = await tx.sql.all<{ sequence: number; tenant_id: string; domain: string; entity_id: string; revision: number; idempotency_key: string; payload: string }>(
+    "SELECT sequence,tenant_id,domain,entity_id,revision,idempotency_key,payload FROM eb_domain_events WHERE engagement_id=? AND tenant_id=? AND sequence>? ORDER BY sequence LIMIT ?",
+    principal.engagementId, tenantId, afterSequence, limit);
+  const events = rows.map(row => ({ tenantId: row.tenant_id, domain: row.domain, entityId: row.entity_id, revision: Number(row.revision), sequence: Number(row.sequence), idempotencyKey: row.idempotency_key, payload: JSON.parse(row.payload) as JsonObject }));
   return { events, nextAfterSequence: events.length ? events[events.length - 1]!.sequence : afterSequence };
 }
 

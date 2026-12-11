@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { linkSync, lstatSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
-import { AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, canonicalEbJson, compileSchema, ContractValidationError, digestEbJson, sqliteTenantLayoutStatements } from "@taric/core";
+import { AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, assertSqliteTenantBindingsComplete, canonicalEbJson, compileSchema, ContractValidationError, digestEbJson, sqliteTenantLayoutStatements } from "@taric/core";
 import { coreSchema, SCHEMA_VERSION, type EbReviewSnapshot, type JsonObject } from "@taric/schemas";
 
 const LEGACY_FORMAT = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/19";
@@ -322,6 +322,7 @@ function migrateCopy(db: Database): LegacyAuthorityInspection {
   db.exec(`INSERT OR IGNORE INTO eb_tenants(tenant_id,body,created_at) VALUES('local-single-tenant','{"tenantId":"local-single-tenant"}',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 INSERT OR IGNORE INTO eb_engagement_tenants(engagement_id,tenant_id) SELECT id,'local-single-tenant' FROM records WHERE kind='engagement';`);
   for (const statement of sqliteTenantLayoutStatements(table => (db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name))) db.exec(statement);
+  assertSqliteTenantBindingsComplete(table => Boolean(db.query(`SELECT 1 FROM ${table} WHERE tenant_id='' LIMIT 1`).get()));
   db.query("UPDATE metadata SET value=? WHERE key='storage_format'").run(AUTHORITY_SQL_SCHEMA_VERSION);
   return inspection;
 }

@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { SCHEMA_VERSION } from "@taric/schemas";
-import { compatibilityDiagnosticDetails, ContractValidationError, AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, sqliteTenantLayoutStatements, type AuthoritySqlDriver, type SqlMetrics, type SqlMetricsSnapshot, type SqlRunResult, type SqlTransactionMode } from "@taric/core";
+import { compatibilityDiagnosticDetails, ContractValidationError, AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, assertSqliteTenantBindingsComplete, sqliteTenantLayoutStatements, type AuthoritySqlDriver, type SqlMetrics, type SqlMetricsSnapshot, type SqlRunResult, type SqlTransactionMode } from "@taric/core";
 
 function statementCount(sql: string): number {
   return Math.max(1, sql.split(";").map((part) => part.trim()).filter(Boolean).length);
@@ -78,6 +78,7 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
         if (!columns.some((column) => column.name === "media_type")) this.db.exec("ALTER TABLE artifact_catalog ADD COLUMN media_type TEXT");
         this.db.exec(AUTHORITY_SQL_INDEXES);
         for (const statement of sqliteTenantLayoutStatements(table => (this.db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name))) this.db.exec(statement);
+        assertSqliteTenantBindingsComplete(table => Boolean(this.db.query(`SELECT 1 FROM ${table} WHERE tenant_id='' LIMIT 1`).get()));
         for (const [key, value] of AUTHORITY_SQL_INITIAL_METADATA) this.db.prepare("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING").run(key, value);
         this.db.exec("COMMIT");
       } catch (error) { this.db.exec("ROLLBACK"); throw error; }

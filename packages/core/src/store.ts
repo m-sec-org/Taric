@@ -1,6 +1,6 @@
 import { validatePlannerJob } from "./ez-buddy/planner-decision.js";
 import { assertWorkbenchActive } from "./ez-buddy/engagement.js";
-import { EZ_DEFAULT_TENANT_ID } from "./ez-buddy/tenant.js";
+import { assertTenantBinding, EZ_DEFAULT_TENANT_ID, isValidTenantId } from "./ez-buddy/tenant.js";
 import { operationContract } from "@taric/schemas";
 import { processingRunBinding, requireNewExecution } from "./ez-buddy/processing-authorization.js";
 import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
@@ -464,8 +464,9 @@ export class AuthorityStore {
         if (operationContract(operation)?.mutates_authority !== false) throw new ContractValidationError("authorization_error", "只读事务不允许执行写操作");
         return this.readTransaction(async () => body(await createEbTransaction(this.sql, principal, operation, this)));
     }
-    async queryPlannerAuthorizationSelection(engagementId: string): Promise<import("@taric/schemas").PlannerAuthorizationQueryResult> {
+    async queryPlannerAuthorizationSelection(engagementId: string, tenantId?: string): Promise<import("@taric/schemas").PlannerAuthorizationQueryResult> {
         return this.readTransaction(async () => {
+            await assertTenantBinding(this.sql, engagementId, tenantId);
             const row = await this.sql.get<{ processing_authorization_ref: string; policy_digest: string }>(
                 "SELECT processing_authorization_ref,policy_digest FROM eb_planner_authorization_selections WHERE engagement_id=?", engagementId,
             );
@@ -2069,13 +2070,15 @@ export class AuthorityStore {
     }): Promise<Awaited<CanonicalRecord>> {
         if (input.id !== undefined || input.engagement_id !== undefined)
             throw new ContractValidationError("validation_error", "engagement identity is assigned by Core");
+        if (input.tenant_id !== undefined && !isValidTenantId(input.tenant_id))
+            throw new ContractValidationError("validation_error", "tenant_id must be a non-empty string without leading or trailing whitespace");
         if (!input.scope || typeof input.scope !== "object")
             throw new ContractValidationError("validation_error", "engagement initialization requires an explicit scope");
         if (Object.keys(input.scope).some((field) => !["allowed_targets", "excluded_targets", "rules_of_engagement_ref", "notes", "valid_from", "valid_until"].includes(field)))
             throw new ContractValidationError("validation_error", "engagement scope cannot set identity or writer fields");
         return (await this.transaction(async () => {
             const id = uuidv7();
-            const tenantId = typeof input.tenant_id === "string" && input.tenant_id.trim() ? input.tenant_id : EZ_DEFAULT_TENANT_ID;
+            const tenantId = input.tenant_id ?? EZ_DEFAULT_TENANT_ID;
             await this.sql.run("INSERT INTO eb_tenants(tenant_id,body,created_at) VALUES(?,?,?) ON CONFLICT(tenant_id) DO NOTHING", tenantId, JSON.stringify({ tenantId }), await this.sql.now());
             await this.sql.run("INSERT INTO eb_engagement_tenants(engagement_id,tenant_id) VALUES(?,?)", id, tenantId);
             const scopeRef = (await this.commit({ ...input.scope, id: uuidv7(), schema_version: SCHEMA_VERSION, engagement_id: id, kind: "scope" }, "L2", undefined, undefined, false, 0)).id;

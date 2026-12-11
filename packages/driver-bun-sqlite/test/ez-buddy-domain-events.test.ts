@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { appendDomainEvent, uuidv7 } from "../../core/dist/index.js";
+import { appendDomainEvent, registerTransportPrincipal, uuidv7 } from "../../core/dist/index.js";
 import { uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { preparePlannerWorkbench } from "./helpers/planner.js";
 
@@ -33,13 +33,13 @@ test("intake/dispose 与事件同事务提交，分页形状与 P0-A DomainEvent
     await f.dispatch("eb.lead.intake", p.host, request);
     const first = await f.dispatch("eb.domain-event.page", p.host, { engagementId: p.engagementId, afterSequence: 0 });
     expect(first.events.length).toBe(1);
-    expect(Object.keys(first.events[0]).sort()).toEqual(["domain", "entityId", "idempotencyKey", "payload", "revision", "sequence"]);
-    expect(first.events[0]).toMatchObject({ domain: "lead", entityId: leadId, revision: 1, sequence: 1, idempotencyKey: `${request.requestId}:lead-intake` });
+    expect(Object.keys(first.events[0]).sort()).toEqual(["domain", "entityId", "idempotencyKey", "payload", "revision", "sequence", "tenantId"]);
+    expect(first.events[0]).toMatchObject({ tenantId: "local-single-tenant", domain: "lead", entityId: leadId, revision: 1, sequence: 1, idempotencyKey: `${request.requestId}:lead-intake` });
     expect(first.nextAfterSequence).toBe(1);
     await f.dispatch("eb.lead.dispose", f.operator, dispose(leadId, 1));
     const second = await f.dispatch("eb.domain-event.page", p.host, { engagementId: p.engagementId, afterSequence: 1 });
     expect(second.events.length).toBe(1);
-    expect(second.events[0]).toMatchObject({ domain: "lead", entityId: leadId, revision: 2, sequence: 2 });
+    expect(second.events[0]).toMatchObject({ tenantId: "local-single-tenant", domain: "lead", entityId: leadId, revision: 2, sequence: 2 });
   });
 });
 
@@ -72,10 +72,25 @@ test("事务回滚后事件不可见；幂等键重复返回原序号", async ()
   });
 });
 
-test("跨租户事件读取拒绝", async () => {
+test("跨租户事件读取拒绝；企业租户事件携带显式 tenantId 且空 tenant_id 写入被 CHECK 拒绝", async () => {
   await withEbAuthority(async f => {
     const { p } = await leadFixture(f);
-    const intruder = { ...p.host, tenant_id: "tenant-b" };
-    await expect(f.dispatch("eb.domain-event.page", intruder, { engagementId: p.engagementId, afterSequence: 0 })).rejects.toMatchObject({ code: "authorization_error" });
+    const intruder = registerTransportPrincipal({ ...p.host, tenant_id: "tenant-b" });
+    await expect(f.dispatch("eb.domain-event.page", intruder, { engagementId: p.engagementId, afterSequence: 0 })).rejects.toMatchObject({ code: "authorization_error", message: "租户绑定不符" });
+
+    // 企业租户事件写入并读回，验证 tenantId 显式返回且空 tenant_id 受 CHECK 约束拦截
+    const tenantOperator = registerTransportPrincipal({ ...f.operator, tenant_id: "tenant-a" });
+    const created = await f.dispatch("engagement.init", tenantOperator, { tenant_id: "tenant-a", scope: { allowed_targets: ["https://example.invalid"], excluded_targets: [], rules_of_engagement_ref: "roe:租户甲事件" } });
+    const tenantHost = registerTransportPrincipal({ ...p.host, engagement_id: created.id, tenant_id: "tenant-a" });
+    await f.driver.transaction("write", () => appendDomainEvent({ sql: f.driver }, { role: "host", id: tenantHost.id, engagementId: created.id, tenantId: "tenant-a" }, { domain: "lead", entityId: uuidv7(), revision: 1, idempotencyKey: "企业事件键", payload: { ok: true } }));
+    const enterprisePage = await f.dispatch("eb.domain-event.page", tenantHost, { engagementId: created.id, afterSequence: 0 });
+    expect(enterprisePage.events).toHaveLength(1);
+    expect(Object.keys(enterprisePage.events[0]).sort()).toEqual(["domain", "entityId", "idempotencyKey", "payload", "revision", "sequence", "tenantId"]);
+    expect(enterprisePage.events[0].tenantId).toBe("tenant-a");
+
+    await expect(f.driver.run(
+      "INSERT INTO eb_domain_events(engagement_id,tenant_id,sequence,domain,entity_id,revision,idempotency_key,payload,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+      created.id, "", 99, "lead", uuidv7(), 1, "空租户事件", "{}", new Date().toISOString(),
+    )).rejects.toThrow();
   });
 });
