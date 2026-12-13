@@ -11,6 +11,7 @@ export type EngagementRecord = {
 export type CreateEngagementInput = Pick<EngagementRecord, "name" | "clientProjectId" | "testWindow" | "authorizationMaterialRefs" | "roeRefs"> & { requestId: string; expectedRevision: number; tenantId?: string };
 export type EngagementMetadata = Omit<EngagementRecord, "engagementId" | "name" | "active">;
 export type EngagementSlot = { activeEngagementId: string | null; slotRevision: number };
+export type EngagementListResult = { engagements: EngagementRecord[] };
 export type AssetInput = { assetId?: string; kind: "url" | "domain" | "ip" | "host" | "service"; canonicalTarget: string; tags: string[] };
 export type Asset = Required<AssetInput> & { scopeRevision: string | null; coverageManifestRef: string | null; coverageStatus: "pending" | "in_progress" | "tested" | "blocked"; lastAssignmentId: string | null };
 export type TestItem = { testItemId: string; actionCategory: string; applicableAssetIds: string[]; acceptanceCriteria: string[]; requiredEvidenceKinds: string[]; riskTags: string[] };

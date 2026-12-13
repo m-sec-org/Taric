@@ -8,6 +8,16 @@ export async function engagementSlot(sql: AuthoritySqlDriver): Promise<Engagemen
   const row = await sql.get<{ active_engagement_id: string | null; revision: number }>("SELECT * FROM eb_active_engagement WHERE singleton=1");
   return { activeEngagementId: row?.active_engagement_id ?? null, slotRevision: row?.revision ?? 0 };
 }
+/** 租户范围项目发现：仅返回绑定到指定租户的项目记录（fail-closed 租户隔离，供租户模式启动恢复）。 */
+export async function listTenantEngagements(store: AuthorityStore, sql: AuthoritySqlDriver, tenantId: string): Promise<EngagementRecord[]> {
+  const rows = await sql.all<{ engagement_id: string }>("SELECT engagement_id FROM eb_engagement_tenants WHERE tenant_id=? ORDER BY engagement_id", tenantId);
+  const records: EngagementRecord[] = [];
+  for (const row of rows) {
+    const record = await store.get(row.engagement_id);
+    if (record?.kind === "engagement" && record.eb_workbench) records.push(await productEngagement(store, sql, row.engagement_id));
+  }
+  return records;
+}
 export async function acquireEngagementSlot(sql: AuthoritySqlDriver, engagementId: string, expectedSlotRevision: number): Promise<void> {
   await sql.run("INSERT INTO eb_active_engagement(singleton,active_engagement_id,revision) VALUES(1,NULL,0) ON CONFLICT(singleton) DO NOTHING");
   const slot = await engagementSlot(sql);

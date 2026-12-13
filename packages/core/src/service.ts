@@ -1,6 +1,6 @@
 import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
 import { readDomainEventPage } from "./ez-buddy/events.js";
-import { assertTenantBinding, isValidTenantId } from "./ez-buddy/tenant.js";
+import { assertTenantBinding, isValidTenantId, EZ_DEFAULT_TENANT_ID } from "./ez-buddy/tenant.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
@@ -13,7 +13,7 @@ import { controlEngagement, queryResumeReceipt } from "./ez-buddy/engagement-con
 import { archiveEngagement, queryArchiveReceipt } from "./ez-buddy/engagement-archive.js";
 import { putAssets, queryAssets, putTestItems, queryTestItems, commitScope, queryScope, commitPlan, queryPlan, queryScopeProjection } from "./ez-buddy/engagement-scope.js";
 import { projectCoverage, queryCoverage } from "./ez-buddy/engagement-coverage.js";
-import { createEngagement, productEngagement, engagementSlot, activateEngagement } from "./ez-buddy/engagement.js";
+import { createEngagement, productEngagement, engagementSlot, activateEngagement, listTenantEngagements } from "./ez-buddy/engagement.js";
 import type { CreateEngagementInput } from "@taric/schemas";
 import { recoveryBinding, prepareRecoveryIngest, completeRecoveryIngest, prepareRecoveryCommit, verifyRecoveryBytes, commitRecovery } from "./ez-buddy/recovery.js";
 import type { EbRecoveryIngestRequest, EbRecoveryCommitRequest } from "@taric/schemas";
@@ -1893,7 +1893,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 if (principal.engagement_id !== requestedEngagement) return error("authorization_error", "principal is not authorized for this engagement");
                 return safe(async () => ({ ok: true as const, data: await store.queryPlannerAuthorizationSelection(requestedEngagement!, principal.tenant_id) }));
             }
-            if (operation === "eb.engagement.create" || operation === "eb.engagement.query" || operation === "eb.engagement.activate" || operation === "eb.engagement.archive-query") {
+            if (operation === "eb.engagement.create" || operation === "eb.engagement.query" || operation === "eb.engagement.activate" || operation === "eb.engagement.archive-query" || operation === "eb.engagement.list") {
                 if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || ["eb.engagement.create", "eb.engagement.activate"].includes(operation) && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");
                 if (operation === "eb.engagement.create") {
                     const rawInput = request as unknown as CreateEngagementInput;
@@ -1918,9 +1918,11 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                             ? activateEngagement(store, sql, principal.id, request as unknown as Parameters<typeof activateEngagement>[3])
                             : operation === "eb.engagement.archive-query"
                                 ? queryArchiveReceipt(sql, principal.id, request as unknown as Parameters<typeof queryArchiveReceipt>[2])
-                                : requestedEngagement
-                                    ? productEngagement(store, sql, requestedEngagement)
-                                    : engagementSlot(sql);
+                                : operation === "eb.engagement.list"
+                                    ? { engagements: await listTenantEngagements(store, sql, principal.tenant_id ?? EZ_DEFAULT_TENANT_ID) }
+                                    : requestedEngagement
+                                        ? productEngagement(store, sql, requestedEngagement)
+                                        : engagementSlot(sql);
                     }),
                 }));
             }

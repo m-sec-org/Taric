@@ -166,3 +166,32 @@ test("SQLite 迁移遇到无绑定历史行时抛 conflict 并原子回滚不留
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("eb.engagement.list 仅返回绑定到 principal 租户的项目（fail-closed 租户隔离）", async () => {
+  await withEbAuthority(async f => {
+    const opA = registerTransportPrincipal({ ...f.operator, tenant_id: "tenant-a" });
+    const opB = registerTransportPrincipal({ ...f.operator, tenant_id: "tenant-b" });
+    const input = (requestId: string) => ({
+      requestId, expectedRevision: 0, name: "列表项目", clientProjectId: "客户",
+      testWindow: { startsAt: new Date(Date.now() - 60000).toISOString(), endsAt: new Date(Date.now() + 3600000).toISOString() },
+      authorizationMaterialRefs: [], roeRefs: [],
+    });
+    const a1 = await f.dispatch("eb.engagement.create", opA, { ...input("创建甲一"), tenantId: "tenant-a" });
+    const a2 = await f.dispatch("eb.engagement.create", opA, { ...input("创建甲二"), tenantId: "tenant-a" });
+    const b1 = await f.dispatch("eb.engagement.create", opB, { ...input("创建乙一"), tenantId: "tenant-b" });
+
+    const listA = await f.dispatch("eb.engagement.list", opA, {});
+    expect(listA.engagements.map((e: { engagementId: string }) => e.engagementId).sort()).toEqual([a1.engagementId, a2.engagementId].sort());
+    const listB = await f.dispatch("eb.engagement.list", opB, {});
+    expect(listB.engagements.map((e: { engagementId: string }) => e.engagementId)).toEqual([b1.engagementId]);
+
+    // 缺省租户（local-single-tenant）操作员只见本地工作台项目，不见企业租户项目。
+    const localEng = await f.dispatch("eb.engagement.create", f.operator, input("创建本地"));
+    const listLocal = await f.dispatch("eb.engagement.list", f.operator, {});
+    expect(listLocal.engagements.some((e: { engagementId: string }) => e.engagementId === localEng.engagementId)).toBe(true);
+    expect(listLocal.engagements.some((e: { engagementId: string }) => [a1.engagementId, a2.engagementId, b1.engagementId].includes(e.engagementId))).toBe(false);
+
+    // 携带项目绑定的非 bootstrap 身份拒绝全局列表。
+    await expect(f.dispatch("eb.engagement.list", f.host, {})).rejects.toMatchObject({ code: "authorization_error" });
+  });
+});

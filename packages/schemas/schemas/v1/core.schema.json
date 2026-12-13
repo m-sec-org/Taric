@@ -2919,6 +2919,27 @@
         }
       ]
     },
+    "ebEngagementListRequest": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "ebEngagementListResult": {
+      "type": "object",
+      "properties": {
+        "engagements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebEngagementRecord"
+          }
+        }
+      },
+      "required": [
+        "engagements"
+      ],
+      "additionalProperties": false
+    },
     "ebSystemJobKind": {
       "enum": [
         "manager.recover",
