@@ -10,8 +10,14 @@ export async function appendDomainEvent(tx: Pick<EbTransaction, "sql" | "auditMe
   if (!input.domain.trim() || !input.entityId.trim() || !input.idempotencyKey.trim()) throw new DomainError("validation_error", "领域事件缺少 domain/entityId/幂等键");
   if (!Number.isSafeInteger(input.revision) || input.revision < 1) throw new DomainError("validation_error", "领域事件 revision 必须为正安全整数");
   const tenantId = await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
-  const prior = await tx.sql.get<{ sequence: number }>("SELECT sequence FROM eb_domain_events WHERE engagement_id=? AND idempotency_key=?", principal.engagementId, input.idempotencyKey);
-  if (prior) return { sequence: Number(prior.sequence) };
+  const prior = await tx.sql.get<{ sequence: number; domain: string; entity_id: string; revision: number }>("SELECT sequence,domain,entity_id,revision FROM eb_domain_events WHERE engagement_id=? AND idempotency_key=?", principal.engagementId, input.idempotencyKey);
+  if (prior) {
+    // 幂等重放须内容一致：同幂等键绑定不同 domain/entityId/revision 视为冲突（评审 M3）。
+    if (prior.domain !== input.domain || prior.entity_id !== input.entityId || Number(prior.revision) !== input.revision) {
+      throw new DomainError("idempotency_conflict", "领域事件幂等键已绑定其他内容");
+    }
+    return { sequence: Number(prior.sequence) };
+  }
   const next = Number((await tx.sql.get<{ next: number }>("SELECT COALESCE(MAX(sequence),0)+1 AS next FROM eb_domain_events WHERE engagement_id=?", principal.engagementId))!.next);
   await tx.sql.run("INSERT INTO eb_domain_events(engagement_id,tenant_id,sequence,domain,entity_id,revision,idempotency_key,payload,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
     principal.engagementId, tenantId, next, input.domain, input.entityId, input.revision, input.idempotencyKey, JSON.stringify(input.payload), await tx.sql.now());

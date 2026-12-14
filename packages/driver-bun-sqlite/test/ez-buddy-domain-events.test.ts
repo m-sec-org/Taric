@@ -94,3 +94,16 @@ test("跨租户事件读取拒绝；企业租户事件携带显式 tenantId 且�
     )).rejects.toThrow();
   });
 });
+
+test("appendDomainEvent 幂等重放内容不一致拒绝，一致返回原序号（评审 M3）", async () => {
+  await withEbAuthority(async f => {
+    const { p } = await leadFixture(f);
+    const principal = { id: p.host.id, role: p.host.role, engagementId: p.engagementId, tenantId: "local-single-tenant" };
+    const append = (entityId: string) => f.store.withEzBuddyTransaction(principal, "eb.lead.intake", tx =>
+      appendDomainEvent(tx, principal, { domain: "lead", entityId, revision: 1, idempotencyKey: "key-m3", payload: {} }));
+    const first = await append("e-1");
+    expect(first.sequence).toBe(1);
+    await expect(append("e-2")).rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect((await append("e-1")).sequence).toBe(1);
+  });
+});

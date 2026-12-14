@@ -1893,6 +1893,12 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 if (principal.engagement_id !== requestedEngagement) return error("authorization_error", "principal is not authorized for this engagement");
                 return safe(async () => ({ ok: true as const, data: await store.queryPlannerAuthorizationSelection(requestedEngagement!, principal.tenant_id) }));
             }
+            // 领域事件分页是只读查询，走读事务避免 PG schema 级 advisory 写锁争用（评审 M4）。
+            if (operation === "eb.domain-event.page") {
+                if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "领域事件分页只允许同项目身份");
+                const eventActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
+                return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(eventActor, operation, tx => readDomainEventPage(tx, eventActor, request as unknown as import("@taric/schemas").EbDomainEventPageRequest)) as unknown as JsonObject }));
+            }
             if (operation === "eb.engagement.create" || operation === "eb.engagement.query" || operation === "eb.engagement.activate" || operation === "eb.engagement.archive-query" || operation === "eb.engagement.list") {
                 if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || ["eb.engagement.create", "eb.engagement.activate"].includes(operation) && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");
                 if (operation === "eb.engagement.create") {
@@ -2197,7 +2203,6 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                             return queryLeads(tx, actor, request as unknown as import("@taric/schemas").EbLeadQueryRequest, ezBuddy) as unknown as JsonObject;
                         }
                         if (operation === "eb.lead.retention") return leadRetentionProtection(tx, actor, request as unknown as import("@taric/schemas").EbLeadRetentionRequest) as unknown as JsonObject;
-                        if (operation === "eb.domain-event.page") return readDomainEventPage(tx, actor, request as unknown as import("@taric/schemas").EbDomainEventPageRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.intake") return intakeCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateIntakeRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.manifest") return readCandidateManifest(tx, actor, request as unknown as import("@taric/schemas").EbCandidateManifestRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.barrier") return readCandidateBarrier(tx, actor, request as unknown as import("@taric/schemas").EbCandidateBarrierRequest) as unknown as JsonObject;
