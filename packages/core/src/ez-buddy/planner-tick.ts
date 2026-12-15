@@ -24,7 +24,8 @@ export async function unresolvedExecution(tx: EbTransaction, engagementId: strin
   const sql = tx.sql;
   if (await sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND status='unknown' LIMIT 1", engagementId)) return true;
   if (await sql.get("SELECT 1 FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='unknown' LIMIT 1", engagementId)) return true;
-  if (await sql.get("SELECT 1 FROM eb_runtime_effects e JOIN work_runs w ON w.run_id=e.run_id WHERE e.engagement_id=? AND (e.status='unknown' OR (e.kind='stop' AND e.status<>'applied') OR (e.status='applying' AND e.claim_expires_at<=?) OR (e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost') AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied'))) LIMIT 1", engagementId, now)) return true;
+  // 当同一 (run_id, attempt_id) 已取得 stop=applied 物理停止证明且 run 已终态时，过期的 launch=applying 不再视为未决执行（P0-2）。
+  if (await sql.get("SELECT 1 FROM eb_runtime_effects e JOIN work_runs w ON w.run_id=e.run_id WHERE e.engagement_id=? AND (e.status='unknown' OR (e.kind='stop' AND e.status<>'applied') OR (e.status='applying' AND e.claim_expires_at<=? AND NOT (e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost') AND EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied'))) OR (e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost') AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied'))) LIMIT 1", engagementId, now)) return true;
   if (await sql.get("SELECT 1 FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='authorized' AND (json_extract(a.body,'$.tool_binding.permit.reservation.deadlineAt') IS NULL OR json_extract(a.body,'$.tool_binding.permit.reservation.deadlineAt')<=?) LIMIT 1", engagementId, now)) return true;
   if (await sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND status='begun' AND deadline_at<=? LIMIT 1", engagementId, now)) return true;
   const runs = await sql.all<{ run_id: string; status: string; lease_expires_at: string | null; owner_host: string; generation: number; body: string }>("SELECT * FROM work_runs WHERE engagement_id=? AND (status NOT IN ('completed','failed','cancelled') OR EXISTS (SELECT 1 FROM eb_provider_requests p WHERE p.run_id=work_runs.run_id AND p.status='begun'))", engagementId);
@@ -87,8 +88,20 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
     const stop = await tx.sql.get<{ status: string }>("SELECT e.status FROM eb_runtime_effects e JOIN work_runs w ON e.run_id=w.run_id AND e.attempt_id=json_extract(w.body,'$.attempt_ref') WHERE e.engagement_id=? AND e.run_id=? AND e.kind='stop'", principal.engagementId, job.active_run_ref);
     const providers = await tx.sql.all<{ status: string }>("SELECT status FROM eb_provider_requests WHERE job_id=?", job.job_id);
-    const settledErrors = providers.length > 0 && providers.every(provider => provider.status === "error");
-    if (!run || !["failed", "cancelled", "lost"].includes(run.status) || stop?.status !== "applied" || providers.length !== 0 && !settledErrors) return hold("unresolved_execution");
+    // Provider 为 error 或已落盘宿主核验的 output_invalid 观察且全部终态结算（无 begun/unknown）时允许释放 pending_job_id 进入既有 1 次重试（P0-1）；
+    // 仍未结算时经 earlyHold 推进 nextTickAt 防 0ms 热循环（P0-3）。
+    const outputInvalid = providers.some(provider => provider.status === "completed")
+      ? await tx.sql.get<{ progress_id: string }>(
+        "SELECT progress_id FROM eb_planner_progress WHERE engagement_id=? AND job_id=? AND json_extract(receipt_body,'$.observation.reason')='output_invalid' LIMIT 1",
+        principal.engagementId,
+        job.job_id,
+      )
+      : undefined;
+    const settledFailure = providers.length > 0 && (
+      providers.every(provider => provider.status === "error")
+      || Boolean(outputInvalid) && providers.every(provider => provider.status === "error" || provider.status === "completed")
+    );
+    if (!run || !["failed", "cancelled", "lost"].includes(run.status) || stop?.status !== "applied" || providers.length !== 0 && !settledFailure) return earlyHold("unresolved_execution");
     const used = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id=?", principal.engagementId, job.job_id);
     const due = new Date(Date.parse(now) + PLANNER_TICK_INTERVAL_MS).toISOString();
     await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=? WHERE job_id=? AND status<>'completed'", due, job.job_id);
