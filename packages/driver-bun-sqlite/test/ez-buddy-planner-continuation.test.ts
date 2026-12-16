@@ -7,7 +7,7 @@ import { prepareDecisionFor } from "./helpers/planner-decision.js";
 import { join } from "node:path";
 
 const 哈希 = (value: unknown) => digest(value);
-const 审核策略 = { maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 48000, promptTokens: 100, outputTokens: 100 };
+const 审核策略 = { maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 66000, promptTokens: 100, outputTokens: 100 };
 const 审核策略摘要 = 哈希({ version: 1, ...审核策略, maxConcurrentShards: 2 });
 
 async function 补充完整停止(f, engagementId: string, host: { id: string }, fence: Record<string, unknown>) {

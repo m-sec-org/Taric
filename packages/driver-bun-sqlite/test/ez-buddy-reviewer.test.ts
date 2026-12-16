@@ -4,7 +4,7 @@ import { ackEbEffect, createEbAssignment, currentEbManager, withEbAuthority, pre
 
 type Fixture = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
 const sha = (value: unknown) => digest(value);
-const policyDigest = sha({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 48000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
+const policyDigest = sha({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 66000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
 
 async function ready(f: Fixture, options: { criteria?: string[] } = {}) {
   const criteria = options.criteria ?? ["只访问回环目标"];
@@ -29,7 +29,7 @@ async function ready(f: Fixture, options: { criteria?: string[] } = {}) {
     engagementId: f.engagementId, requestId: uuidv7(), roles: ["reviewer"], sourceRefs: [evidence.content_ref],
     expiresAt: new Date(Date.now() + 600_000).toISOString(), budget: { tokens: 100, bytes: 1000, costMicros: 100, currency: "USD" }, policyDigest: policyDigest,
   });
-  const reviewPolicy = { maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 48000, promptTokens: 100, outputTokens: 100 };
+  const reviewPolicy = { maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 66000, promptTokens: 100, outputTokens: 100 };
   const groups: string[][] = [];
   let currentIds: string[] = [], redactedBytes = 0, inputTokens = reviewPolicy.promptTokens + reviewPolicy.outputTokens;
   for (const item of snapshot.reviewItems) {

@@ -6,7 +6,7 @@ import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/plan
 import type { JsonObject } from "@taric/schemas";
 
 const sha256 = (value: string | Uint8Array) => `sha256:${new Bun.CryptoHasher("sha256").update(value).digest("hex")}`;
-const reviewPolicyDigest = digest({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 48000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
+const reviewPolicyDigest = digest({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 66000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
 
 async function prepareSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0], incremental = false, assetCount = 1) {
   const p = await preparePlannerWorkbench(f, 1, 1, { promptDigest: digest(PLANNER_SYSTEM), assetCount });
