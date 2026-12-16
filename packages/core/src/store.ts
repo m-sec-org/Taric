@@ -3064,7 +3064,9 @@ export class AuthorityStore {
         const tx = await createEbTransaction(this.sql, principal, "eb.job.claim", this);
         await tx.assertFence(principal, { workItemId: job.work_item_id, runId: String(body.run_id), attemptId: String(body.attempt_ref), generation: Number(body.generation), owner: hostId, managerEpoch: Number(body.eb_manager_epoch) }, job.input_digest);
         if (cleanup) return false;
-        if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") await validatePlannerJob(tx, principal, job);
+        if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") {
+            await validatePlannerJob(tx, principal, job, { allowSiblingStopping: true });
+        }
         const processing = await processingRunBinding(this.sql, body, hostId);
         if (!processing) await validateSolverJob(this.sql, job);
         return processing;

@@ -49,14 +49,22 @@ export async function plannerBasicAccess(tx: EbTransaction, principal: EbPrincip
 }
 
 /** claim、renew、begin 和新决定共用当前批准上下文，历史回执读取不调用此函数。 */
-export async function validatePlannerJob(tx: EbTransaction, principal: EbPrincipal, job: JobRow) {
+export async function validatePlannerJob(
+  tx: EbTransaction,
+  principal: EbPrincipal,
+  job: JobRow,
+  options?: { allowSiblingStopping?: boolean },
+) {
   const input = JSON.parse(job.input_body) as PlannerJobInput;
   validateContract("plannerJobInput", input);
   const control = await requireControl(tx.sql, principal.engagementId, principal.id, true);
   const context = await plannerAuthorizationContext(tx, principal, input.processingAuthorizationRef, input.policyDigest);
   const policy = context.authorization.plannerSnapshotPolicy!;
   if (digest(json(input)) !== job.input_digest || input.managerEpoch !== control.manager_epoch || input.executionGeneration !== control.execution_generation || input.planRevision !== context.plan.planRevision || input.scopeRevision !== context.scope.scopeRevision || input.promptDigest !== policy.promptDigest || input.modelRef !== policy.modelRef || input.solverProcessingAuthorizationRef !== policy.solverProcessingAuthorizationRef || !context.product.active || context.product.status !== "running" || !context.plan.autoDispatch || await tx.sql.now() >= input.deadlineAt) reject("规划任务的当前批准、代际或期限已失效");
-  if (await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now())) reject("规划执行存在真实未知或未收敛占用");
+  if (await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now(), {
+    allowSiblingStopping: options?.allowSiblingStopping === true,
+    selfRunId: job.active_run_ref,
+  })) reject("规划执行存在真实未知或未收敛占用");
   return { ...context, input, control };
 }
 

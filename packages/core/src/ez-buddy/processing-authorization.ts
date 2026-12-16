@@ -102,7 +102,9 @@ export async function requireProcessingSource(sql: AuthoritySqlDriver, engagemen
 export async function validateJobProcessingBinding(tx: EbTransaction, principal: EbPrincipal, job: JobRow): Promise<void> {
   if (job.engagement_id !== principal.engagementId) throw new DomainError("authorization_error", "任务不属于当前项目");
   await validateProcessingBinding(tx.sql, job, principal.id);
-  if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") await validatePlannerJob(tx, principal, job);
+  if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") {
+    await validatePlannerJob(tx, principal, job, { allowSiblingStopping: true });
+  }
 }
 export async function validateProcessingBinding(sql: AuthoritySqlDriver, job: JobRow, hostId?: string): Promise<ProcessingBinding> {
   await requireControl(sql, job.engagement_id, hostId);

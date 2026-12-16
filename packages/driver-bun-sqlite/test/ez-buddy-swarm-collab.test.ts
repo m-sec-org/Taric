@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { registerTransportPrincipal, uuidv7 } from "../../core/dist/index.js";
 import { withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
-import { preparePlannerWorkbench } from "./helpers/planner.js";
+import { preparePlannerWorkbench, createPlannerAssignment } from "./helpers/planner.js";
+import { currentEbManager } from "../../core/test/helpers/ez-buddy.mjs";
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 
@@ -261,5 +262,59 @@ test("eb.board.get scopeId=engagement:shared 仅跨分派聚合 shared 观察，
     expect(agg.scopeId).toBe("engagement:shared");
     expect(agg.items).toHaveLength(1);
     expect(agg.items[0].id).toBe("obs-shared-1");
+  });
+});
+
+test("流式并发 Planner 在兄弟 Solver 正常停容器过渡期内 work.renew 不被误杀，过期或 unknown 仍 fail-closed", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f, 2, 2);
+    const plannerAuth = await f.dispatch("eb.processing.authorize", p.actor, { ...p.authorizationInput, engagementId: p.engagementId, requestId: uuidv7() });
+    const solverAsg = await createPlannerAssignment(f, p, 0);
+    const solverExec = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: solverAsg.jobId });
+
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const tickRes = await f.dispatch("eb.planner.tick", p.host, {
+      version: "eb.planner.tick/1",
+      engagementId: p.engagementId,
+      requestId: uuidv7(),
+      managerEpoch: control.managerEpoch,
+      recoveryIncarnation: control.recoveryIncarnation,
+      executionGeneration: control.executionGeneration,
+      processingAuthorizationRef: plannerAuth.processingAuthorizationRef,
+      policyDigest: p.authorizationInput.policyDigest,
+    });
+    expect(tickRes.outcome).toBe("queued");
+    const plannerExec = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: tickRes.jobId });
+
+    // 兄弟 Solver 发起正常 stop 过渡（status='requested' -> 'applying'，租约均有效）
+    const stopReq = await f.dispatch("eb.effect.request", p.host, {
+      ...await currentEbManager({ ...f, engagementId: p.engagementId }),
+      requestId: uuidv7(),
+      effectId: uuidv7(),
+      runId: solverExec.fence.runId,
+      kind: "stop",
+      mode: "ensure",
+      fence: solverExec.fence,
+      physicalIdentity: { state: "unbound" },
+    });
+    expect(stopReq.status).toBe("requested");
+
+    // 1. 兄弟 Solver 在正常停容器过渡期间，正在运行的 Planner 执行 work.renew 必须放行（绝不中途误杀）
+    const renewed = await f.dispatch("work.renew", p.host, {
+      engagement_id: p.engagementId,
+      work_run_id: plannerExec.fence.runId,
+      generation: plannerExec.fence.generation,
+      lease_ttl_ms: 30_000,
+    });
+    expect(renewed.run_id).toBe(plannerExec.fence.runId);
+
+    // 2. 一旦兄弟 stop 变成 unknown，Planner work.renew 必须立即 fail-closed
+    await f.driver.run("UPDATE eb_runtime_effects SET status='unknown' WHERE effect_id=?", stopReq.effectId);
+    await expect(f.dispatch("work.renew", p.host, {
+      engagement_id: p.engagementId,
+      work_run_id: plannerExec.fence.runId,
+      generation: plannerExec.fence.generation,
+      lease_ttl_ms: 30_000,
+    })).rejects.toMatchObject({ code: "conflict", message: "规划执行存在真实未知或未收敛占用" });
   });
 });

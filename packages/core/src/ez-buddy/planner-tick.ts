@@ -20,12 +20,54 @@ type Semantic = { semantic_digest: string; snapshot_id: string; snapshot_digest:
 type Retry = { root_job_id: string; successor_job_id: string | null; retry_ordinal: number; failed_at: string; next_attempt_at: string };
 
 /** 运行时仅阻断真实风险事实；恢复盘点的健康活动执行不是全局停机条件。 */
-export async function unresolvedExecution(tx: EbTransaction, engagementId: string, control: EbControlRow, now: string): Promise<boolean> {
+export async function unresolvedExecution(
+  tx: EbTransaction,
+  engagementId: string,
+  control: EbControlRow,
+  now: string,
+  options?: { allowSiblingStopping?: boolean; selfRunId?: string | null },
+): Promise<boolean> {
   const sql = tx.sql;
+  const allowSiblingStopping = options?.allowSiblingStopping === true;
+  const selfRunId = options?.selfRunId ?? "";
   if (await sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND status='unknown' LIMIT 1", engagementId)) return true;
   if (await sql.get("SELECT 1 FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='unknown' LIMIT 1", engagementId)) return true;
   // 当同一 (run_id, attempt_id) 已取得 stop=applied 物理停止证明且 run 已终态时，过期的 launch=applying 不再视为未决执行（P0-2）。
-  if (await sql.get("SELECT 1 FROM eb_runtime_effects e JOIN work_runs w ON w.run_id=e.run_id WHERE e.engagement_id=? AND (e.status='unknown' OR (e.kind='stop' AND e.status<>'applied') OR (e.status='applying' AND e.claim_expires_at<=? AND NOT (e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost') AND EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied'))) OR (e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost') AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied'))) LIMIT 1", engagementId, now)) return true;
+  // 在流式并发 Planner 在途续租/启动（allowSiblingStopping=true）期间，同宿主同代际且租约未过期的兄弟 Solver/Reviewer 正常 100ms 停容器过渡
+  // （kind='stop' 且 status IN ('requested','applying') 未过期）不得误杀正在调用模型的 Planner（防止制造 unknown provider 死锁）；
+  // eb.planner.tick 与 eb.planner.commit 仍保持 allowSiblingStopping=false 全严格校验。
+  const effectSql = allowSiblingStopping
+    ? `SELECT 1 FROM eb_runtime_effects e JOIN work_runs w ON w.run_id=e.run_id
+       WHERE e.engagement_id=? AND (
+         e.status='unknown'
+         OR (e.kind='stop' AND e.status<>'applied' AND NOT (
+           e.run_id<>? AND e.status IN ('requested','applying')
+           AND (e.status='requested' OR e.claim_expires_at>?)
+           AND w.owner_host=? AND json_extract(w.body,'$.eb_manager_epoch')=?
+           AND w.lease_expires_at IS NOT NULL AND w.lease_expires_at>?
+         ))
+         OR (e.status='applying' AND e.claim_expires_at<=? AND NOT (
+           e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost')
+           AND EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied')
+         ))
+         OR (e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost')
+           AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied')
+           AND NOT (
+             e.run_id<>? AND w.status IN ('completed','failed','cancelled')
+             AND w.owner_host=? AND json_extract(w.body,'$.eb_manager_epoch')=?
+             AND w.lease_expires_at IS NOT NULL AND w.lease_expires_at>?
+             AND (
+               w.status='completed'
+               OR EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status IN ('requested','applying') AND (s.status='requested' OR s.claim_expires_at>?))
+             )
+           )
+         )
+       ) LIMIT 1`
+    : "SELECT 1 FROM eb_runtime_effects e JOIN work_runs w ON w.run_id=e.run_id WHERE e.engagement_id=? AND (e.status='unknown' OR (e.kind='stop' AND e.status<>'applied') OR (e.status='applying' AND e.claim_expires_at<=? AND NOT (e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost') AND EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied'))) OR (e.kind='launch' AND w.status IN ('completed','failed','cancelled','lost') AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied'))) LIMIT 1";
+  const hasBadEffect = allowSiblingStopping
+    ? await sql.get(effectSql, engagementId, selfRunId, now, control.owner_host, control.manager_epoch, now, now, selfRunId, control.owner_host, control.manager_epoch, now, now)
+    : await sql.get(effectSql, engagementId, now);
+  if (hasBadEffect) return true;
   if (await sql.get("SELECT 1 FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='authorized' AND (json_extract(a.body,'$.tool_binding.permit.reservation.deadlineAt') IS NULL OR json_extract(a.body,'$.tool_binding.permit.reservation.deadlineAt')<=?) LIMIT 1", engagementId, now)) return true;
   if (await sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND status='begun' AND deadline_at<=? LIMIT 1", engagementId, now)) return true;
   const runs = await sql.all<{ run_id: string; status: string; lease_expires_at: string | null; owner_host: string; generation: number; body: string }>("SELECT * FROM work_runs WHERE engagement_id=? AND (status NOT IN ('completed','failed','cancelled') OR EXISTS (SELECT 1 FROM eb_provider_requests p WHERE p.run_id=work_runs.run_id AND p.status='begun'))", engagementId);
