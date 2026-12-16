@@ -18,7 +18,7 @@ type CaseRow = { review_case_id: string; assignment_id: string; report_id: strin
 type ReportRow = { body: string; submission_kind: string; session_id: string; report_id: string; report_revision: number; report_artifact_ref: string; payload_hash: string; assignment_id: string; run_id: string; attempt_id: string };
 type SourceBody = Omit<EbReviewSnapshot, "snapshotRevision" | "snapshotHash">;
 export type ReviewPreparation = { prior?: JsonObject; source?: SourceBody; sourceDigest?: string; report?: EbReportAcceptRequest; sources?: CatalogSource[]; materials?: Map<string, string> };
-export const EB_REVIEW_POLICY = { version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 } as const;
+export const EB_REVIEW_POLICY = { version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 48000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 } as const;
 
 export function redactText(value: string): string {
   return value

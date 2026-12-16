@@ -7,7 +7,7 @@ import { prepareDecisionFor } from "./helpers/planner-decision.js";
 import { join } from "node:path";
 
 const 哈希 = (value: unknown) => digest(value);
-const 审核策略 = { maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, promptTokens: 100, outputTokens: 100 };
+const 审核策略 = { maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 48000, promptTokens: 100, outputTokens: 100 };
 const 审核策略摘要 = 哈希({ version: 1, ...审核策略, maxConcurrentShards: 2 });
 
 async function 补充完整停止(f, engagementId: string, host: { id: string }, fence: Record<string, unknown>) {
@@ -100,7 +100,13 @@ test("missing证据的权威continuation保留旧账目并创建可领取后继"
       processingAuthorizationRef: authorization.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest,
     });
     expect(queued.outcome).toBe("queued");
-    const decisionContent = { kind: "continue_assignment" as const, reviewCaseId: query.reviewCaseId, missingItemIds: snapshot.missingChecklistItems, targets: [], reason: "独立审核确认缺少验收证据，需要新执行补证" };
+    const plannerSnap = await f.dispatch("eb.planner.snapshot", p.host, {
+      engagementId: p.engagementId, mode: "read", snapshotId: queued.snapshotId, snapshotDigest: queued.snapshotDigest, limit: 100,
+    });
+    const frozenReview = plannerSnap.items.find((item: { domain: string; id: string }) => item.domain === "review" && item.id === query.reviewCaseId);
+    expect(frozenReview?.value.missingItemIds).toEqual(["criterion:1"]);
+    expect(frozenReview?.value.nonVerifiedItems).toEqual([{ itemId: "criterion:1", verdict: "blocked" }]);
+    const decisionContent = { kind: "continue_assignment" as const, reviewCaseId: query.reviewCaseId, missingItemIds: frozenReview.value.missingItemIds, targets: [], reason: "独立审核确认缺少验收证据，需要新执行补证" };
     const request = (await prepareDecisionFor(f, p, "continue_assignment", { content: decisionContent }, queued)).request;
 
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);

@@ -1,5 +1,6 @@
 import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
 import { readDomainEventPage } from "./ez-buddy/events.js";
+import { appendCollabBoardMessage, queryCollabBoardMessages, upsertRosterMember, queryRosterMembers } from "./ez-buddy/collab.js";
 import { assertTenantBinding, isValidTenantId, EZ_DEFAULT_TENANT_ID } from "./ez-buddy/tenant.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
@@ -1898,6 +1899,20 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "领域事件分页只允许同项目身份");
                 const eventActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
                 return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(eventActor, operation, tx => readDomainEventPage(tx, eventActor, request as unknown as import("@taric/schemas").EbDomainEventPageRequest)) as unknown as JsonObject }));
+            }
+            if (operation === "eb.collab.board.append" || operation === "eb.collab.board.query" || operation === "eb.roster.upsert" || operation === "eb.roster.query") {
+                if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "协同协作操作只允许同项目身份");
+                const collabActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
+                if (operation === "eb.collab.board.query") {
+                    return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(collabActor, operation, tx => queryCollabBoardMessages(tx, collabActor, request as unknown as import("@taric/schemas").EbCollabBoardQueryRequest)) as unknown as JsonObject }));
+                }
+                if (operation === "eb.roster.query") {
+                    return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(collabActor, operation, tx => queryRosterMembers(tx, collabActor, request as unknown as import("@taric/schemas").EbRosterQueryRequest)) as unknown as JsonObject }));
+                }
+                if (operation === "eb.collab.board.append") {
+                    return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(collabActor, operation, tx => appendCollabBoardMessage(tx, collabActor, request as unknown as import("@taric/schemas").EbCollabBoardAppendRequest)) as unknown as JsonObject }));
+                }
+                return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(collabActor, operation, tx => upsertRosterMember(tx, collabActor, request as unknown as import("@taric/schemas").EbRosterUpsertRequest)) as unknown as JsonObject }));
             }
             if (operation === "eb.engagement.create" || operation === "eb.engagement.query" || operation === "eb.engagement.activate" || operation === "eb.engagement.archive-query" || operation === "eb.engagement.list") {
                 if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || ["eb.engagement.create", "eb.engagement.activate"].includes(operation) && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");

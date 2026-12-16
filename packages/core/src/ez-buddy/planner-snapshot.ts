@@ -145,7 +145,41 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
       for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "action" }>["value"]>("SELECT action_id AS actionId,run_id AS runId,generation,status FROM action_intents WHERE run_id=?", run.run_id)) add("action", value.actionId, value);
   }
   for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "provider" }>["value"]>("SELECT p.provider_attempt_id AS providerAttemptId,p.job_id AS jobId,p.run_id AS runId,p.status,p.revision FROM eb_provider_requests p JOIN eb_jobs j ON j.job_id=p.job_id WHERE p.engagement_id=? AND p.status IN ('begun','unknown')", principal.engagementId)) add("provider", value.providerAttemptId, value);
-  for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "review" }>["value"]>("SELECT r.review_case_id AS reviewCaseId,r.assignment_id AS assignmentId,r.report_id AS reportId,r.report_revision AS reportRevision,r.assembly_id AS assemblyId,r.phase,r.snapshot_revision AS snapshotRevision,r.snapshot_hash AS snapshotHash FROM eb_review_cases r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.phase NOT IN ('completed','closed')", principal.engagementId)) add("review", value.reviewCaseId, value);
+  for (const row of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "review" }>["value"] & { snapshotBody: string | null }>("SELECT r.review_case_id AS reviewCaseId,r.assignment_id AS assignmentId,r.report_id AS reportId,r.report_revision AS reportRevision,r.assembly_id AS assemblyId,r.phase,r.snapshot_revision AS snapshotRevision,r.snapshot_hash AS snapshotHash,r.snapshot_body AS snapshotBody FROM eb_review_cases r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.phase NOT IN ('completed','closed')", principal.engagementId)) {
+    const { snapshotBody, ...baseReview } = row;
+    let extra: { missingItemIds?: string[]; nonVerifiedItems?: { itemId: string; verdict: string }[] } = {};
+    if (baseReview.phase === "awaiting_planner" && snapshotBody) {
+      const reviewers = await tx.sql.all<{ status: string; result_body: string | null }>("SELECT status,result_body FROM eb_reviewer_executions WHERE engagement_id=? AND review_case_id=?", principal.engagementId, baseReview.reviewCaseId);
+      if (reviewers.length > 0 && reviewers.every(exec => exec.status === "completed" && exec.result_body !== null)) {
+        const parsedSnapshot = JSON.parse(snapshotBody) as { missingChecklistItems?: string[]; reviewItems?: Array<{ itemId?: string }> };
+        const nonVerified = new Set<string>();
+        const covered = new Set<string>();
+        const nonVerifiedItems: { itemId: string; verdict: string }[] = [];
+        for (const exec of reviewers) {
+          const parsedResult = JSON.parse(exec.result_body!) as { items?: Array<{ itemId?: string; verdict?: string }> };
+          for (const item of parsedResult.items ?? []) {
+            if (typeof item.itemId !== "string") continue;
+            covered.add(item.itemId);
+            if (item.verdict !== "verified") {
+              nonVerified.add(item.itemId);
+              nonVerifiedItems.push({ itemId: item.itemId, verdict: String(item.verdict ?? "unknown") });
+            }
+          }
+        }
+        for (const itemId of parsedSnapshot.missingChecklistItems ?? []) {
+          if (typeof itemId === "string" && itemId) nonVerified.add(itemId);
+        }
+        const expectedItems = (parsedSnapshot.reviewItems ?? []).map(item => item.itemId).filter((itemId): itemId is string => typeof itemId === "string").sort();
+        if (JSON.stringify([...covered].sort()) === JSON.stringify(expectedItems) && nonVerified.size > 0) {
+          extra = {
+            missingItemIds: [...nonVerified].sort(),
+            nonVerifiedItems: nonVerifiedItems.sort((a, b) => a.itemId.localeCompare(b.itemId)),
+          };
+        }
+      }
+    }
+    add("review", baseReview.reviewCaseId, { ...baseReview, ...extra });
+  }
   items.push(...await plannerBudgetItems(tx, principal.engagementId, context, authorizationRef, jobs));
   const histories = await tx.sql.all<{ session_id: string; sequence: number; head_hash: string | null; job_id: string | null }>("SELECT h.session_id,h.sequence,h.head_hash,j.job_id FROM eb_history_heads h JOIN artifact_sessions s ON s.engagement_id=h.engagement_id AND s.session_id=h.session_id LEFT JOIN work_runs w ON w.run_id=s.work_run_id LEFT JOIN eb_jobs j ON j.work_item_id=w.work_item_id WHERE h.engagement_id=?", principal.engagementId);
   const relevantJobIds = new Set(jobs.map(job => job.job_id));

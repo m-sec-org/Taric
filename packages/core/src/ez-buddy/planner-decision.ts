@@ -72,7 +72,7 @@ export async function frozenPlannerInput(tx: EbTransaction, principal: EbPrincip
   const fullPrompt = canonicalJson(json({ version: "eb.planner.model-input/1", snapshot: { header, items } }));
   const seal = await tx.sql.get<{ status: string; prompt: string | null; prompt_digest: string; byte_length: number; snapshot_digest: string }>("SELECT status,prompt,prompt_digest,byte_length,snapshot_digest FROM eb_state_fold_seals WHERE engagement_id=? AND snapshot_id=?", principal.engagementId, input.snapshotId);
   if (seal && seal.status === "sealed" && seal.prompt !== null) {
-    if (seal.snapshot_digest !== input.snapshotDigest || digest(seal.prompt) !== seal.prompt_digest || Buffer.byteLength(seal.prompt, "utf8") > 49152 || seal.byte_length !== Buffer.byteLength(seal.prompt, "utf8")) reject("封板紧凑输入与冻结快照或摘要不符");
+    if (seal.snapshot_digest !== input.snapshotDigest || digest(seal.prompt) !== seal.prompt_digest || Buffer.byteLength(seal.prompt, "utf8") > 262144 || seal.byte_length !== Buffer.byteLength(seal.prompt, "utf8")) reject("封板紧凑输入与冻结快照或摘要不符");
     return { header, items, prompt: seal.prompt };
   }
   return { header, items, prompt: fullPrompt };
@@ -129,7 +129,7 @@ async function inputContext(tx: EbTransaction, principal: EbPrincipal, job: JobR
   if (!row) reject("规划输入 Context 不存在");
   const context = JSON.parse(row.body) as { sessionId: string; revision: number; digest: string; sourceWatermark: number; messages: JsonObject[] };
   const frozen = await frozenPlannerInput(tx, principal, input);
-  if (context.sessionId !== sessionId || context.revision !== revision || digest(context.messages) !== context.digest || context.messages.length !== 2 || frozen.prompt.length > 65536) reject("规划输入 Context 不完整或超限");
+  if (context.sessionId !== sessionId || context.revision !== revision || digest(context.messages) !== context.digest || context.messages.length !== 2 || frozen.prompt.length > 262144) reject("规划输入 Context 不完整或超限");
   const [system, user] = context.messages;
   exact(object(system), ["role", "content", "timestamp"]); exact(object(user), ["role", "content", "timestamp"]);
   if (system!.role !== "system" || system!.timestamp !== 0 || typeof system!.content !== "string" || digest(system!.content) !== input.promptDigest || user!.role !== "user" || !Number.isSafeInteger(user!.timestamp) || Number(user!.timestamp) < 0 || !equal(user!.content, [{ type: "text", text: frozen.prompt }])) reject("规划 Context 与批准 system 和原完整输入不符");
@@ -196,7 +196,7 @@ export async function recordPlannerProgress(tx: EbTransaction, principal: EbPrin
   if (await tx.sql.get("SELECT 1 FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id)) reject("已提交决定不能被观察覆盖");
   const nonFoldProviderForAttempt = () => tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND attempt_id=? AND (json_extract(body,'$.request.purpose') IS NULL OR json_extract(body,'$.request.purpose')<>'state_fold')", principal.engagementId, request.fence.attemptId);
   if (reason === "input_too_large") {
-    if ((await frozenPlannerInput(tx, principal, input)).prompt.length <= 65536 || await nonFoldProviderForAttempt()) reject("输入超限观察缺少真实证据");
+    if ((await frozenPlannerInput(tx, principal, input)).prompt.length <= 262144 || await nonFoldProviderForAttempt()) reject("输入超限观察缺少真实证据");
   } else if (reason === "mandatory_input_too_large") {
     const seal = await tx.sql.get<{ status: string }>("SELECT status FROM eb_state_fold_seals WHERE engagement_id=? AND snapshot_id=?", principal.engagementId, input.snapshotId);
     if (!seal || seal.status !== "mandatory_input_too_large" || await nonFoldProviderForAttempt()) reject("必留区超限观察缺少真实封板证据");

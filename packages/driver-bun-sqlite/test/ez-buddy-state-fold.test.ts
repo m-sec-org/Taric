@@ -181,7 +181,7 @@ test("紧凑封板≤48KiB且Taric规划提交接受eb.planner.model-input/3", a
     await f.dispatch("eb.lead.intake", p.host, { engagementId: p.engagementId, requestId: uuidv7(), executionGeneration: control.executionGeneration, leadId, kind: "anomaly", priority: 9, assetId: p.assets.assets[0].assetId, statement: "折叠保护线索", evidenceRefs: [{ ref: leadArtifact.content_ref, hash: `sha256:${createHash("sha256").update("折叠线索证据原文").digest("hex")}`, watermark: leadArtifact.version, visibility: "shared", assignmentId: null }], limitations: ["尚未复验"], recoveryEntry: "回读证据复验", originAssignmentId: null, originRunId: null, originObservationId: null, originCandidateId: null });
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
     expect(sealed.status).toBe("sealed");
-    expect(bytes(sealed.prompt)).toBeLessThanOrEqual(48 * 1024);
+    expect(bytes(sealed.prompt)).toBeLessThanOrEqual(192 * 1024);
     const compact = JSON.parse(sealed.prompt);
     expect(compact.version).toBe("eb.planner.model-input/3");
     expect(compact.omissions.declared).toBe(true);
@@ -210,7 +210,7 @@ test("紧凑视图规划决定全链路提交 accepted（frozenPlannerInput 接�
       beforeTick: async (f: any, p: any) => {
         const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
         await seedClosed(f, p, 60);
-        await seedBoard(f, p, coldAssets, 200);
+        await seedBoard(f, p, coldAssets, 320);
         await rounds(f, p, 5);
       },
     });
@@ -389,7 +389,7 @@ test("resume_delta整体裁剪显式声明：必留区逼近上限时trim路径�
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const target = p.assets.assets[0].assetId;
     await seedClosed(f, p, 1);
-    await seedBoard(f, p, [target], 40);
+    await seedBoard(f, p, [target], 250);
     await rounds(f, p, 5);
     await injectRecordChanges(f, p.engagementId, 40);
     const { queued, execution } = await claimPlanner(f, p);
@@ -399,7 +399,7 @@ test("resume_delta整体裁剪显式声明：必留区逼近上限时trim路径�
     await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
     expect(sealed.status).toBe("sealed");
-    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(48 * 1024);
+    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(192 * 1024);
     const compact = JSON.parse(sealed.prompt);
     expect(compact.resumeDelta.degraded).toBe(true);
     expect(compact.resumeDelta.truncated).toBe(true);
@@ -416,7 +416,11 @@ test("封板最终字节复核：必留区≤48KiB 但 final prompt 超限时不
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const target = p.assets.assets[0].assetId;
     await seedClosed(f, p, 1);
-    await seedBoard(f, p, [target], 41);
+    await seedBoard(f, p, [target], 251);
+    const boardRow = await f.driver.get("SELECT items FROM eb_boards WHERE engagement_id=? AND scope_id=?", p.engagementId, "折叠板");
+    const boardItems = JSON.parse(boardRow.items);
+    boardItems[boardItems.length - 1].text += "x".repeat(520);
+    await f.driver.run("UPDATE eb_boards SET items=? WHERE engagement_id=? AND scope_id=?", JSON.stringify(boardItems), p.engagementId, "折叠板");
     await rounds(f, p, 5);
     await injectRecordChanges(f, p.engagementId, 40);
     const { queued, execution } = await claimPlanner(f, p);
@@ -425,8 +429,8 @@ test("封板最终字节复核：必留区≤48KiB 但 final prompt 超限时不
     for (const group of plan.pendingGroups) groups.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
     await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
-    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(48 * 1024);
-    expect(sealed.byteLength).toBeGreaterThan(48 * 1024);
+    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(192 * 1024);
+    expect(sealed.byteLength).toBeGreaterThan(192 * 1024);
     expect(sealed.status).not.toBe("sealed");
     expect(sealed.prompt).toBeNull();
   });

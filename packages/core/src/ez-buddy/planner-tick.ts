@@ -90,16 +90,16 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     const providers = await tx.sql.all<{ status: string }>("SELECT status FROM eb_provider_requests WHERE job_id=?", job.job_id);
     // Provider 为 error 或已落盘宿主核验的 output_invalid 观察且全部终态结算（无 begun/unknown）时允许释放 pending_job_id 进入既有 1 次重试（P0-1）；
     // 仍未结算时经 earlyHold 推进 nextTickAt 防 0ms 热循环（P0-3）。
-    const outputInvalid = providers.some(provider => provider.status === "completed")
+    const retryableProgress = providers.some(provider => provider.status === "completed")
       ? await tx.sql.get<{ progress_id: string }>(
-        "SELECT progress_id FROM eb_planner_progress WHERE engagement_id=? AND job_id=? AND json_extract(receipt_body,'$.observation.reason')='output_invalid' LIMIT 1",
+        "SELECT progress_id FROM eb_planner_progress WHERE engagement_id=? AND job_id=? AND (json_extract(receipt_body,'$.observation.reason')='output_invalid' OR (json_extract(receipt_body,'$.observation.reason')='interrupted' AND json_extract(receipt_body,'$.observation.stage')='commit')) LIMIT 1",
         principal.engagementId,
         job.job_id,
       )
       : undefined;
     const settledFailure = providers.length > 0 && (
       providers.every(provider => provider.status === "error")
-      || Boolean(outputInvalid) && providers.every(provider => provider.status === "error" || provider.status === "completed")
+      || Boolean(retryableProgress) && providers.every(provider => provider.status === "error" || provider.status === "completed")
     );
     if (!run || !["failed", "cancelled", "lost"].includes(run.status) || stop?.status !== "applied" || providers.length !== 0 && !settledFailure) return earlyHold("unresolved_execution");
     const used = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id=?", principal.engagementId, job.job_id);

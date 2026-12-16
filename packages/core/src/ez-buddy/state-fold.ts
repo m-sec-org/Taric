@@ -18,10 +18,10 @@ export const EZ_STATE_FOLD_POLICY: EbStateFoldPolicy = {
   foldCooldownMs: 120000,
   maxSummaryBlocks: 8,
   maxSummaryTextBytes: 2048,
-  compactInputLimitBytes: 48 * 1024,
+  compactInputLimitBytes: 192 * 1024,
 };
 const COMPACT_LIMIT = EZ_STATE_FOLD_POLICY.compactInputLimitBytes;
-const FULL_LIMIT = 65536;
+const FULL_LIMIT = 256 * 1024;
 const TERMINAL_PHASES = ["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"];
 const json = (value: unknown) => value as JsonValue;
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");

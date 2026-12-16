@@ -18,7 +18,7 @@ const REPORTING_OPERATIONS = [
   "eb.residual.disposition",
   "eb.residual.query",
 ] as const;
-const reviewPolicyDigest = digest({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 131072, maxInputTokensPerShard: 12000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
+const reviewPolicyDigest = digest({ version: 1, maxItemsPerShard: 8, maxRedactedBytesPerShard: 262144, maxInputTokensPerShard: 48000, maxConcurrentShards: 2, promptTokens: 100, outputTokens: 100 });
 
 async function prepareSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0]) {
   const p = await preparePlannerWorkbench(f, 1, 1, { promptDigest: digest(PLANNER_SYSTEM) });
@@ -72,7 +72,7 @@ test("最终化、来源与残余操作注册为当前严格合同", () => {
   for (const operation of REPORTING_OPERATIONS) {
     expect(operationContract(operation)).toMatchObject({
       operation,
-      extension_contract_version: "ez-buddy-workbench/36",
+      extension_contract_version: "ez-buddy-workbench/37",
     });
   }
   expect(operationContract("eb.finalization.seal")).toMatchObject({ roles: ["host"], mutates_authority: true });

@@ -38,6 +38,8 @@ const domains = [
   { domain: "context", table: "eb_context_heads", id: "session_id", columns: ["session_id", "revision"] },
 ] as const;
 
+const MAX_RETAINED_RECOVERY_SNAPSHOTS = 8;
+
 export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow): Promise<RecoverySnapshot> {
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   const snapshot: RecoverySnapshot = { snapshot_id: uuidv7(), engagement_id: principal.engagementId, principal_id: principal.id, manager_epoch: control.manager_epoch, recovery_incarnation: control.recovery_incarnation, read_seq: readSeq, control_revision: control.revision, completed: 0 };
@@ -48,6 +50,18 @@ export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPri
     await tx.sql.run(`INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) SELECT ?,?,${domain.id},json_object(${fields.join(",")}) FROM ${domain.table} WHERE ${"where" in domain ? domain.where : "engagement_id=?"}`, snapshot.snapshot_id, domain.domain, principal.engagementId);
   }
   await tx.sql.run("INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) SELECT ?,'planner_schedule',engagement_id,json_object('engagementId',engagement_id,'ownerHost',owner_host,'managerEpoch',manager_epoch,'recoveryIncarnation',recovery_incarnation,'executionGeneration',execution_generation,'leaseUntil',lease_until,'nextTickAt',next_tick_at,'pendingJobId',pending_job_id,'lastTickId',last_tick_id) FROM eb_planner_schedule WHERE engagement_id=?", snapshot.snapshot_id, principal.engagementId);
+  // 滚动裁剪历史恢复快照（每项目每主体保留最近 8 份且永不删除已被 eb_manager_recoveries 引用的快照），防止长周期运行导致 SQLite 无限膨胀。
+  const stale = await tx.sql.all<{ snapshot_id: string }>(
+    `SELECT s.snapshot_id FROM eb_manager_recovery_snapshots s
+     WHERE s.engagement_id=? AND s.principal_id=? AND s.snapshot_id<>?
+       AND NOT EXISTS (SELECT 1 FROM eb_manager_recoveries r WHERE r.engagement_id=s.engagement_id AND r.snapshot_id=s.snapshot_id)
+     ORDER BY s.snapshot_seq DESC LIMIT 100 OFFSET ?`,
+    principal.engagementId, principal.id, snapshot.snapshot_id, MAX_RETAINED_RECOVERY_SNAPSHOTS - 1,
+  );
+  for (const row of stale) {
+    await tx.sql.run("DELETE FROM eb_manager_recovery_items WHERE snapshot_id=?", row.snapshot_id);
+    await tx.sql.run("DELETE FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", row.snapshot_id);
+  }
   return snapshot;
 }
 

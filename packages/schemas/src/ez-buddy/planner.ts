@@ -49,7 +49,18 @@ export type PlannerSnapshotRun = { runId: string; jobId: string | null; status: 
 export type PlannerSnapshotEffect = { effectId: string; runId: string; attemptId: string; kind: string; status: string; managerEpoch: number; receiptRef: string | null; claimExpiresAt: string | null };
 export type PlannerSnapshotAction = { actionId: string; runId: string; generation: number; status: string };
 export type PlannerSnapshotProvider = { providerAttemptId: string; jobId: string; runId: string; status: string; revision: number };
-export type PlannerSnapshotReview = { reviewCaseId: string; assignmentId: string; reportId: string; reportRevision: number; assemblyId: string; phase: string; snapshotRevision: number; snapshotHash: string | null };
+export type PlannerSnapshotReview = {
+  reviewCaseId: string;
+  assignmentId: string;
+  reportId: string;
+  reportRevision: number;
+  assemblyId: string;
+  phase: string;
+  snapshotRevision: number;
+  snapshotHash: string | null;
+  missingItemIds?: string[];
+  nonVerifiedItems?: { itemId: string; verdict: string }[];
+};
 export type PlannerSnapshotBudget = { accountId: string; parentId: string | null; state: "initialized" | "not_initialized"; limits: PlannerBudgetLimits; consumed: PlannerBudgetAmounts; reserved: PlannerBudgetAmounts; revision: number; overdrawn: boolean };
 export type PlannerSnapshotHistory = { sessionId: string; jobId: string | null; sequence: number; headHash: string | null };
 /** 冻结的非终态待消化线索（L0）：不可当结论，但可派生验证任务或受控处置。 */

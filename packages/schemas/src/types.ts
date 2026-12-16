@@ -1848,6 +1848,16 @@ export interface ContractTypeMap {
   accessObserveRequest: AccessObserveRequest;
   coverageGateRequest: CoverageGateRequest;
   patchRelationCandidate: PatchRelationCandidate;
+  ebCollabBoardMessage: import("./ez-buddy/collab.js").EbCollabBoardMessage;
+  ebCollabBoardAppendRequest: import("./ez-buddy/collab.js").EbCollabBoardAppendRequest;
+  ebCollabBoardAppendResult: import("./ez-buddy/collab.js").EbCollabBoardAppendResult;
+  ebCollabBoardQueryRequest: import("./ez-buddy/collab.js").EbCollabBoardQueryRequest;
+  ebCollabBoardQueryResult: import("./ez-buddy/collab.js").EbCollabBoardQueryResult;
+  ebRosterMember: import("./ez-buddy/collab.js").EbRosterMember;
+  ebRosterUpsertRequest: import("./ez-buddy/collab.js").EbRosterUpsertRequest;
+  ebRosterUpsertResult: import("./ez-buddy/collab.js").EbRosterUpsertResult;
+  ebRosterQueryRequest: import("./ez-buddy/collab.js").EbRosterQueryRequest;
+  ebRosterQueryResult: import("./ez-buddy/collab.js").EbRosterQueryResult;
 }
 
 

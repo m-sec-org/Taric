@@ -12,6 +12,7 @@ export * from "./ez-buddy/state-fold.js";
 export * from "./ez-buddy/candidate.js";
 export * from "./ez-buddy/lead.js";
 export * from "./ez-buddy/events.js";
+export * from "./ez-buddy/collab.js";
 export * from "./ez-buddy/board.js";
 export * from "./ez-buddy/reporting.js";
 export * from "./ez-buddy/review-observation.js";
@@ -35,6 +36,7 @@ export const contractNames = [
   "ebRuntimeIdentity", "ebPhysicalObservation", "ebPhysicalProof", "ebEffectRequest", "ebEffectClaimRequest", "ebEffectClaimResult", "ebEffectAckRequest", "ebEffectResult", "ebExecutionReconcileRequest", "ebExecutionReconcileResult", "ebCheckpointCommitRequest", "ebCheckpointLatestRequest", "ebRunReclaimRequest", "ebRunRelayRequest", "ebRunRelayQueryRequest", "ebCandidateConsumerRecoverRequest", "ebProcessingQueryRequest", "ebRecoveryEntry", "ebSpoolProof", "ebRecoveryIngestRequest", "ebRecoveryIngestResult", "ebRecoveryCommitRequest", "ebRecoveryCommitResult",
   "ebReviewAuditSummaryQueryRequest", "ebReviewAuditSummaryPrepareRequest", "ebFrozenAuditSource", "ebAuditSourceItem", "ebAuditSummary", "ebAuditSummaryQuery", "ebAuditSourcePageRequest",
   "ebLeadIntakeRequest", "ebLeadIntakeResult", "ebLeadItem", "ebLeadQueryRequest", "ebLeadQueryResult", "ebLeadDisposeRequest", "ebLeadDisposeResult", "ebReviewObservationEscalateRequest", "ebReviewObservationEscalateResult", "ebLeadRetentionRequest", "ebLeadProtectedEvidenceRef", "ebLeadRetentionResult", "ebDomainEvent", "ebDomainEventPageRequest", "ebDomainEventPageResult",
+  "ebCollabBoardMessage", "ebCollabBoardAppendRequest", "ebCollabBoardAppendResult", "ebCollabBoardQueryRequest", "ebCollabBoardQueryResult", "ebRosterMember", "ebRosterUpsertRequest", "ebRosterUpsertResult", "ebRosterQueryRequest", "ebRosterQueryResult",
   "ebObservationSource", "ebRecordObservation", "ebDisposeObservation", "ebEvidencePosition", "ebQueryObservations", "ebObservationReceipt", "ebObservationItem", "ebObservationPage",
   "ebAuditSourceReadRequest", "ebAuditSourcePageItem", "ebAuditSourcePage", "ebAuditSourceRead",
   "ebChecklistResult", "ebEvidenceDeclaration", "ebReportHistoryWatermark", "ebReportContent", "ebReportAcceptRequest", "ebReportAcceptResult", "ebReportQueryRequest", "ebReviewFreezeRequest", "ebReviewFreezeResult", "ebReviewQueryRequest", "ebReviewQueryResult", "ebReviewSnapshot", "ebReviewerShardResult", "ebReviewerExecutionBeginRequest", "ebReviewerExecutionResultRequest", "ebReviewerExecutionUnknownRequest", "ebReviewerExecutionCancelRequest", "ebReviewerExecutionQueryRequest", "ebAssignmentDecision", "ebPhysicalStopProof", "ebAssignmentDecisionApplyRequest", "ebAssignmentQueryRequest", "ebAssignmentQueryResult",
