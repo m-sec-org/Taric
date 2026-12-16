@@ -20,8 +20,9 @@ import { nonTerminalLeadProtection, leadChainStats } from "./leads.js";
 import { assertTenantBinding } from "./tenant.js";
 
 export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster"] as const;
-const MAX_SNAPSHOT_COLLAB_ITEMS = 24;
-const MAX_SNAPSHOT_COLLAB_BYTES = 12 * 1024;
+const MAX_SNAPSHOT_COLLAB_ITEMS = 16;
+const MAX_SNAPSHOT_COLLAB_BYTES = 6 * 1024;
+const MAX_SNAPSHOT_COLLAB_SUMMARY_CHARS = 240;
 const MAX_SNAPSHOT_ROSTER_ITEMS = 64;
 const HIGH_SIGNAL_COLLAB_KINDS = new Set(["review_verdict", "operator_guidance", "finding_candidate_notice", "audit_alert", "stall_triage", "approval_needed"]);
 const OPERATION = "eb.planner.snapshot";
@@ -219,7 +220,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
       derivedAssignmentIds: stats.derivedAssignmentIds, derivationAttempts: stats.derivationAttempts, reason: lead.body.reason,
     });
   }
-  // Swarm 有界协同留言板投影：优先保留 @planner 与高信号消息，受条目数（24）与字节（12KiB）双限，严格租户隔离。
+  // Swarm 有界协同留言板投影：优先保留 @planner 与高信号消息，受条目数（16）、字节（6KiB）与摘要长度（240字）三限，严格租户隔离。
   const tenantId = await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
   const rawCollabRows = await tx.sql.all<{
     message_id: string; sequence: number; kind: import("@taric/schemas").EbCollabMessageKind;
@@ -231,6 +232,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
     principal.engagementId,
     tenantId,
   );
+  const clipSummary = (text: string): string => text.length > MAX_SNAPSHOT_COLLAB_SUMMARY_CHARS ? `${text.slice(0, MAX_SNAPSHOT_COLLAB_SUMMARY_CHARS - 1)}…` : text;
   const collabEntries = rawCollabRows.map(row => ({
     messageId: row.message_id,
     sequence: Number(row.sequence),
@@ -241,7 +243,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
     assignmentId: row.assignment_id,
     trustTier: row.trust_tier,
     confidence: row.confidence,
-    summary: row.summary,
+    summary: clipSummary(row.summary),
     correlationId: row.correlation_id,
     hopCount: Number(row.hop_count),
     createdAt: row.created_at,

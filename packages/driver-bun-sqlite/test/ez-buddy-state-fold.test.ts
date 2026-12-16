@@ -181,7 +181,7 @@ test("紧凑封板≤48KiB且Taric规划提交接受eb.planner.model-input/3", a
     await f.dispatch("eb.lead.intake", p.host, { engagementId: p.engagementId, requestId: uuidv7(), executionGeneration: control.executionGeneration, leadId, kind: "anomaly", priority: 9, assetId: p.assets.assets[0].assetId, statement: "折叠保护线索", evidenceRefs: [{ ref: leadArtifact.content_ref, hash: `sha256:${createHash("sha256").update("折叠线索证据原文").digest("hex")}`, watermark: leadArtifact.version, visibility: "shared", assignmentId: null }], limitations: ["尚未复验"], recoveryEntry: "回读证据复验", originAssignmentId: null, originRunId: null, originObservationId: null, originCandidateId: null });
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
     expect(sealed.status).toBe("sealed");
-    expect(bytes(sealed.prompt)).toBeLessThanOrEqual(192 * 1024);
+    expect(bytes(sealed.prompt)).toBeLessThanOrEqual(48 * 1024);
     const compact = JSON.parse(sealed.prompt);
     expect(compact.version).toBe("eb.planner.model-input/3");
     expect(compact.omissions.declared).toBe(true);
@@ -210,7 +210,7 @@ test("紧凑视图规划决定全链路提交 accepted（frozenPlannerInput 接�
       beforeTick: async (f: any, p: any) => {
         const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
         await seedClosed(f, p, 60);
-        await seedBoard(f, p, coldAssets, 320);
+        await seedBoard(f, p, coldAssets, 200);
         await rounds(f, p, 5);
       },
     });
@@ -389,7 +389,11 @@ test("resume_delta整体裁剪显式声明：必留区逼近上限时trim路径�
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const target = p.assets.assets[0].assetId;
     await seedClosed(f, p, 1);
-    await seedBoard(f, p, [target], 250);
+    await seedBoard(f, p, [target], 40);
+    const boardRow = await f.driver.get("SELECT items FROM eb_boards WHERE engagement_id=? AND scope_id=?", p.engagementId, "折叠板");
+    const boardItems = JSON.parse(boardRow.items);
+    boardItems[boardItems.length - 1].text += "x".repeat(650);
+    await f.driver.run("UPDATE eb_boards SET items=? WHERE engagement_id=? AND scope_id=?", JSON.stringify(boardItems), p.engagementId, "折叠板");
     await rounds(f, p, 5);
     await injectRecordChanges(f, p.engagementId, 40);
     const { queued, execution } = await claimPlanner(f, p);
@@ -399,7 +403,7 @@ test("resume_delta整体裁剪显式声明：必留区逼近上限时trim路径�
     await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
     expect(sealed.status).toBe("sealed");
-    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(192 * 1024);
+    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(48 * 1024);
     const compact = JSON.parse(sealed.prompt);
     expect(compact.resumeDelta.degraded).toBe(true);
     expect(compact.resumeDelta.truncated).toBe(true);
@@ -416,11 +420,7 @@ test("封板最终字节复核：必留区≤48KiB 但 final prompt 超限时不
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const target = p.assets.assets[0].assetId;
     await seedClosed(f, p, 1);
-    await seedBoard(f, p, [target], 251);
-    const boardRow = await f.driver.get("SELECT items FROM eb_boards WHERE engagement_id=? AND scope_id=?", p.engagementId, "折叠板");
-    const boardItems = JSON.parse(boardRow.items);
-    boardItems[boardItems.length - 1].text += "x".repeat(520);
-    await f.driver.run("UPDATE eb_boards SET items=? WHERE engagement_id=? AND scope_id=?", JSON.stringify(boardItems), p.engagementId, "折叠板");
+    await seedBoard(f, p, [target], 41);
     await rounds(f, p, 5);
     await injectRecordChanges(f, p.engagementId, 40);
     const { queued, execution } = await claimPlanner(f, p);
@@ -429,9 +429,76 @@ test("封板最终字节复核：必留区≤48KiB 但 final prompt 超限时不
     for (const group of plan.pendingGroups) groups.push({ ...group, ...(await foldProvider(f, p, execution, group)) });
     await f.dispatch("eb.state.fold.commit", p.host, { version: "eb.state.fold.commit/1", engagementId: p.engagementId, requestId: uuidv7(), planningRound: plan.planningRound, mode: plan.mode, policyVersion: plan.policy.version, jobId: execution.jobId, fence: execution.fence, groups });
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
-    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(192 * 1024);
-    expect(sealed.byteLength).toBeGreaterThan(192 * 1024);
+    expect(sealed.mandatoryByteLength).toBeLessThanOrEqual(48 * 1024);
+    expect(sealed.byteLength).toBeGreaterThan(48 * 1024);
     expect(sealed.status).not.toBe("sealed");
     expect(sealed.prompt).toBeNull();
+  });
+});
+
+test("Swarm 中等规模快照（>48KiB）受控裁剪旧协同留言与已结案 Observer 看板并封板至 ≤48KiB", async () => {
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 16 });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    const { ids: closedAssignmentIds } = await seedClosed(f, p, 6);
+    const activeAssetId = p.assets.assets[0].assetId;
+    // 为已结案分派写入较长的 Observer 历史看板条目，确保总快照突破 48KiB 但不依赖冷资产折叠也能受控裁剪。
+    for (const [idx, closedId] of closedAssignmentIds.entries()) {
+      const obsItems = Array.from({ length: 12 }, (_, k) => ({
+        id: `closed-obs-${idx}-${k}`,
+        kind: "observation",
+        text: `已结案分派 ${idx} 观察 ${k}：` + "历史只读测绘记录摘要".repeat(16),
+        assetRefs: [activeAssetId],
+        condition: "已认证",
+        confidence: "unknown",
+        sourceRefs: [{ ref: `artifact:closed-${idx}-${k}`, hash: digest(`closed-${idx}-${k}`), watermark: 1, visibility: "shared", assignmentId: closedId }],
+        supersedes: [],
+        visibility: "shared",
+        assignmentId: closedId,
+      }));
+      await f.driver.run(
+        "INSERT INTO eb_boards(engagement_id,scope_id,assignment_id,execution_generation,revision,processed_watermark,items,freshness,gap_refs,tokenizer_digest) VALUES(?,?,?,1,1,?,?,'current','[]',?)",
+        p.engagementId, `observer:${closedId}`, closedId, obsItems.length, JSON.stringify(obsItems), digest({ revision: "board/1", meter: "utf8-bytes" }),
+      );
+    }
+    // 写入 18 条协同留言（含超长摘要与混合紧急度），验证快照裁剪 240 字与紧凑封板保留最新紧急消息。
+    let latestUrgentId = "";
+    for (let i = 0; i < 18; i++) {
+      const msgId = uuidv7();
+      const urgent = i >= 12;
+      if (i === 17) latestUrgentId = msgId;
+      await f.dispatch("eb.collab.board.append", p.host, {
+        engagementId: p.engagementId,
+        requestId: uuidv7(),
+        messageId: msgId,
+        kind: urgent ? "stall_triage" : "review_verdict",
+        authorMember: urgent ? "watchdog" : "reviewer",
+        mentions: urgent ? ["planner"] : [],
+        workGroupId: "wg-web",
+        assignmentId: null,
+        sourceRefs: [digest(`collab-${i}`)],
+        trustTier: "authority_system",
+        confidence: "system",
+        summary: `协同消息#${i}：` + "长摘要内容用于验证单条上限裁剪。".repeat(25),
+        correlationId: `corr-${i}`,
+        hopCount: 0,
+        payloadDigest: digest(`collab-payload-${i}`),
+        createdAt: new Date(Date.now() + i * 1000).toISOString(),
+      });
+    }
+    const { queued } = await claimPlanner(f, p);
+    const firstPage = await f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "read", snapshotId: queued.snapshotId, snapshotDigest: queued.snapshotDigest, limit: 200 });
+    const { items: fullItems } = await collectPlannerPages(f, p, firstPage);
+    const fullCollab = fullItems.filter((item: any) => item.domain === "collab_board");
+    expect(fullCollab.length).toBeLessThanOrEqual(16);
+    expect(fullCollab.every((item: any) => String(item.value.summary).length <= 240)).toBe(true);
+    const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: queued.snapshotId });
+    expect(sealed.status).toBe("sealed");
+    expect(bytes(sealed.prompt)).toBeLessThanOrEqual(48 * 1024);
+    const compact = JSON.parse(sealed.prompt);
+    expect(compact.version).toBe("eb.planner.model-input/3");
+    expect(compact.snapshot.items.some((item: any) => item.domain === "collab_board" && item.id === latestUrgentId)).toBe(true);
+    expect(compact.omissions.declared).toBe(true);
+    expect(compact.omissions.omittedRanges.some((r: any) => r.domain === "board_item")).toBe(true);
   });
 });

@@ -17,8 +17,8 @@ export const EZ_STATE_FOLD_POLICY: EbStateFoldPolicy = {
   minColdNodes: 12,
   foldCooldownMs: 120000,
   maxSummaryBlocks: 8,
-  maxSummaryTextBytes: 2048,
-  compactInputLimitBytes: 192 * 1024,
+  maxSummaryTextBytes: 1024,
+  compactInputLimitBytes: 48 * 1024,
 };
 const COMPACT_LIMIT = EZ_STATE_FOLD_POLICY.compactInputLimitBytes;
 const FULL_LIMIT = 256 * 1024;
@@ -347,7 +347,8 @@ export async function queryStateFold(tx: EbTransaction, principal: EbPrincipal, 
 }
 
 const DOMAIN_ORDER = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster"];
-const COMPACT_MANDATORY_COLLAB_KINDS = new Set(["review_verdict", "operator_guidance", "finding_candidate_notice", "audit_alert", "stall_triage", "approval_needed"]);
+const COMPACT_URGENT_COLLAB_KINDS = new Set(["operator_guidance", "audit_alert", "stall_triage", "approval_needed"]);
+const MAX_COMPACT_MANDATORY_COLLAB = 6;
 const UNTESTED = ["not_tested", "queued", "in_progress", "blocked", "blocked_by_control"];
 function sortItems(items: PlannerSnapshotItem[]): PlannerSnapshotItem[] {
   return [...items].sort((a, b) => DOMAIN_ORDER.indexOf(a.domain) - DOMAIN_ORDER.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -366,7 +367,10 @@ function omittedRanges(omitted: Array<{ domain: string; id: string; value?: Json
     list.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     ranges.push({ domain, count: list.length, firstId: list[0]!.id, lastId: list.at(-1)!.id, digest: digest(json(list)) });
   }
-  if (boardOmitted.length) ranges.push({ domain: "board_item", count: boardOmitted.length, firstId: String(boardOmitted[0]!.id), lastId: String(boardOmitted.at(-1)!.id), digest: digest(json(boardOmitted)) });
+  if (boardOmitted.length) {
+    const sortedBoard = [...boardOmitted].sort((a, b) => String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
+    ranges.push({ domain: "board_item", count: sortedBoard.length, firstId: String(sortedBoard[0]!.id), lastId: String(sortedBoard.at(-1)!.id), digest: digest(json(sortedBoard)) });
+  }
   if (omittedSummaries.length) ranges.push({ domain: "fold_summary", count: omittedSummaries.length, firstId: omittedSummaries[0]!.summaryId, lastId: omittedSummaries.at(-1)!.summaryId, digest: digest(json(omittedSummaries)) });
   return ranges;
 }
@@ -402,9 +406,18 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
     const assignment = body.assignment as JsonObject | undefined;
     if (assignment?.jobId) foldedJobs.add(String(assignment.jobId));
   }
+  const activeAssignments = new Set<string>(leadProtection.protectedAssignmentIds);
+  for (const item of items) {
+    const value = item.value as JsonObject;
+    if (item.domain === "assignment" && !TERMINAL_PHASES.includes(String(value.phase))) activeAssignments.add(String(value.assignmentId));
+    if (item.domain === "review") activeAssignments.add(String(value.assignmentId));
+  }
   const mandatory: PlannerSnapshotItem[] = [];
   const optional: PlannerSnapshotItem[] = [];
-  const boardOmitted: JsonObject[] = [];
+  const collabItems: PlannerSnapshotItem[] = [];
+  const boardOmittedBase: JsonObject[] = [];
+  type BoardEntry = { item: PlannerSnapshotItem; mandatoryBoardItems: JsonObject[]; trimmableBoardItems: JsonObject[] };
+  const boardEntries: BoardEntry[] = [];
   for (const item of items) {
     const value = item.value as JsonObject;
     if (item.domain === "asset") {
@@ -423,29 +436,69 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
     } else if (item.domain === "roster") {
       optional.push(item);
     } else if (item.domain === "collab_board") {
-      const mentions = Array.isArray(value.mentions) ? value.mentions as string[] : [];
-      if (mentions.includes("planner") || COMPACT_MANDATORY_COLLAB_KINDS.has(String(value.kind))) mandatory.push(item);
-      else optional.push(item);
+      collabItems.push(item);
     } else if (item.domain === "board") {
-      const keptBoardItems: JsonObject[] = [];
+      const mandatoryBoardItems: JsonObject[] = [];
+      const trimmableBoardItems: JsonObject[] = [];
+      const scopeAssignmentId = typeof value.assignmentId === "string" && value.assignmentId ? value.assignmentId : null;
       for (const boardItem of value.items as JsonObject[]) {
         const refs = (boardItem.assetRefs as string[]) ?? [];
-        const hitsColdOnly = refs.length > 0 && refs.every(ref => foldedAssets.has(ref)) && !boardItem.assignmentId;
-        if (hitsColdOnly) boardOmitted.push(boardItem);
-        else keptBoardItems.push(boardItem);
+        const itemAssignmentId = typeof boardItem.assignmentId === "string" && boardItem.assignmentId ? boardItem.assignmentId : scopeAssignmentId;
+        const hitsColdAsset = refs.length > 0 && refs.every(ref => foldedAssets.has(ref)) && !itemAssignmentId;
+        const hitsFoldedAssignment = Boolean(itemAssignmentId && foldedAssignments.has(itemAssignmentId));
+        if (hitsColdAsset || hitsFoldedAssignment) {
+          boardOmittedBase.push(boardItem);
+        } else if (itemAssignmentId && !activeAssignments.has(itemAssignmentId)) {
+          // 已结案分派的 Observer/历史看板条目在紧凑预算吃紧时按旧到新受控裁剪，并进入 board_item 显式省略声明。
+          trimmableBoardItems.push(boardItem);
+        } else {
+          mandatoryBoardItems.push(boardItem);
+        }
       }
-      mandatory.push({ ...item, value: { ...value, items: keptBoardItems } } as unknown as PlannerSnapshotItem);
+      boardEntries.push({ item, mandatoryBoardItems, trimmableBoardItems });
     } else {
       mandatory.push(item);
     }
   }
+  // 协同留言板按紧急度与新旧排序：仅最新 MAX_COMPACT_MANDATORY_COLLAB 条紧急消息固定入必留区，其余进入可选区按旧到新裁剪。
+  const collabSeq = (item: PlannerSnapshotItem) => Number((item.value as JsonObject).sequence ?? 0);
+  const isUrgentCollab = (item: PlannerSnapshotItem) => {
+    const value = item.value as JsonObject;
+    const mentions = Array.isArray(value.mentions) ? value.mentions as string[] : [];
+    return mentions.includes("planner") || COMPACT_URGENT_COLLAB_KINDS.has(String(value.kind));
+  };
+  const urgentCollab = collabItems.filter(isUrgentCollab).sort((a, b) => collabSeq(b) - collabSeq(a) || a.id.localeCompare(b.id));
+  const mandatoryCollab = urgentCollab.slice(0, MAX_COMPACT_MANDATORY_COLLAB);
+  const optionalCollab = [...urgentCollab.slice(MAX_COMPACT_MANDATORY_COLLAB), ...collabItems.filter(item => !isUrgentCollab(item))]
+    .sort((a, b) => collabSeq(b) - collabSeq(a) || a.id.localeCompare(b.id));
+  mandatory.push(...mandatoryCollab);
+  // 可选区保留优先级（尾部优先裁剪）：roster > test_item > collab_board(新->旧) > 非行动 coverage。
+  const optionalRank = (item: PlannerSnapshotItem): number => {
+    if (item.domain === "roster") return 0;
+    if (item.domain === "test_item") return 1;
+    if (item.domain === "collab_board") return 2;
+    return 3;
+  };
+  const prioritizedOptional = [...optional, ...optionalCollab].sort((a, b) => optionalRank(a) - optionalRank(b) || (a.domain === "collab_board" ? collabSeq(b) - collabSeq(a) : a.id.localeCompare(b.id)));
   const activeSummaries = summaries.filter(summary => summary.state === "active").sort((a, b) => b.created_at_round - a.created_at_round || (a.summary_id < b.summary_id ? -1 : 1));
   const summaryEntries = activeSummaries.map(row => {
     const view = summaryView(row, engagementId);
     return { summaryId: view.summaryId, groupKey: view.groupKey, state: view.state, digest: view.digest, summaryText: view.summaryText, recoveryEntries: view.recoveryEntries, limitations: view.limitations, expand: view.expand };
   });
-  const serialize = (keptOptional: PlannerSnapshotItem[], keptSummaries: typeof summaryEntries, resume: JsonObject): { prompt: string; omittedCount: number } => {
-    const keptItems = sortItems([...mandatory, ...keptOptional]);
+  const totalTrimmableBoardCount = boardEntries.reduce((sum, entry) => sum + entry.trimmableBoardItems.length, 0);
+  const serialize = (keptOptional: PlannerSnapshotItem[], keptSummaries: typeof summaryEntries, keptTrimmableBoardCount: number, resume: JsonObject): { prompt: string; omittedCount: number } => {
+    const boardItemsForPrompt: PlannerSnapshotItem[] = [];
+    const boardOmitted: JsonObject[] = [...boardOmittedBase];
+    let dropRemaining = Math.max(0, totalTrimmableBoardCount - keptTrimmableBoardCount);
+    for (const entry of boardEntries) {
+      const value = entry.item.value as JsonObject;
+      const dropHere = Math.min(dropRemaining, entry.trimmableBoardItems.length);
+      dropRemaining -= dropHere;
+      if (dropHere > 0) boardOmitted.push(...entry.trimmableBoardItems.slice(0, dropHere));
+      const keptHere = [...entry.mandatoryBoardItems, ...entry.trimmableBoardItems.slice(dropHere)];
+      boardItemsForPrompt.push({ ...entry.item, value: { ...value, items: keptHere } } as unknown as PlannerSnapshotItem);
+    }
+    const keptItems = sortItems([...mandatory, ...boardItemsForPrompt, ...keptOptional]);
     const keptKeys = new Set(keptItems.map(itemKey));
     const omittedItems = items.filter(item => !keptKeys.has(itemKey(item))).map(item => ({ domain: item.domain, id: item.id, value: json(item.value) }));
     const keptSummaryIds = new Set(keptSummaries.map(entry => entry.summaryId));
@@ -471,19 +524,21 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
     };
     return { prompt: canonicalJson(json(compact)), omittedCount };
   };
-  const mandatoryCore = serialize([], [], minimalResumeDelta(Number(resumeDelta.from_read_seq ?? 0), Number(resumeDelta.to_read_seq ?? header.authoritySeq)));
+  const mandatoryCore = serialize([], [], 0, minimalResumeDelta(Number(resumeDelta.from_read_seq ?? 0), Number(resumeDelta.to_read_seq ?? header.authoritySeq)));
   const mandatoryByteLength = bytes(mandatoryCore.prompt);
-  let keptOptional = [...optional];
+  let keptOptional = [...prioritizedOptional];
   let keptSummaries = [...summaryEntries];
+  let keptTrimmableBoardCount = totalTrimmableBoardCount;
   let resume = boundResumeDelta(resumeDelta);
-  let current = serialize(keptOptional, keptSummaries, resume);
+  let current = serialize(keptOptional, keptSummaries, keptTrimmableBoardCount, resume);
   let guard = 0;
   while (bytes(current.prompt) > COMPACT_LIMIT && guard++ < 100000) {
     if (keptOptional.length) keptOptional = keptOptional.slice(0, -1);
+    else if (keptTrimmableBoardCount > 0) keptTrimmableBoardCount -= 1;
     else if (keptSummaries.length) keptSummaries = keptSummaries.slice(0, -1);
     else if (resume.truncated !== true && Array.isArray(resume.added_ids) && (resume.added_ids as JsonValue[]).length > 0) resume = degradedResumeDelta(Number(resume.from_read_seq ?? 0), Number(resume.to_read_seq ?? header.authoritySeq), "resume_delta_budget_trimmed");
     else break;
-    current = serialize(keptOptional, keptSummaries, resume);
+    current = serialize(keptOptional, keptSummaries, keptTrimmableBoardCount, resume);
   }
   return { prompt: current.prompt, omittedCount: current.omittedCount, mandatoryByteLength };
 }
