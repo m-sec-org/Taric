@@ -57,7 +57,7 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   tx.sql = new Proxy(tx.sql, { get(target, property) { if (property === "now") return async () => now; const value = Reflect.get(target, property); return typeof value === "function" ? value.bind(target) : value; } });
   let state = await tx.sql.get<Schedule>("SELECT * FROM eb_planner_schedule WHERE engagement_id=?", principal.engagementId);
   const sameIdentity = state?.owner_host === principal.id && state.manager_epoch === control.manager_epoch && state.recovery_incarnation === control.recovery_incarnation && state.execution_generation === control.execution_generation;
-  const due = !state || !sameIdentity || now >= state.next_tick_at;
+  let due = !state || !sameIdentity || now >= state.next_tick_at;
   let evaluated = false;
   const tickId = uuidv7();
   const finish = async (outcome: JsonObject): Promise<JsonObject> => {
@@ -84,15 +84,15 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     if (!job || job.kind !== "planner" || !["queued", "running", "completed"].includes(job.status)) throw new DomainError("conflict", "Planner 语义索引缺少真实任务");
     return finish({ outcome: "existing", semanticDigest: semantic.semantic_digest, snapshotId: semantic.snapshot_id, snapshotDigest: semantic.snapshot_digest, jobId: job.job_id, workItemId: job.work_item_id, jobState: job.status });
   };
-  const failPending = async (job: JobRow, semantic: Semantic): Promise<JsonObject> => {
+  const failPending = async (job: JobRow, semantic: Semantic): Promise<JsonObject | null> => {
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
     const stop = await tx.sql.get<{ status: string }>("SELECT e.status FROM eb_runtime_effects e JOIN work_runs w ON e.run_id=w.run_id AND e.attempt_id=json_extract(w.body,'$.attempt_ref') WHERE e.engagement_id=? AND e.run_id=? AND e.kind='stop'", principal.engagementId, job.active_run_ref);
     const providers = await tx.sql.all<{ status: string }>("SELECT status FROM eb_provider_requests WHERE job_id=?", job.job_id);
     // Provider 为 error 或已落盘宿主核验的 output_invalid 观察且全部终态结算（无 begun/unknown）时允许释放 pending_job_id 进入既有 1 次重试（P0-1）；
     // 仍未结算时经 earlyHold 推进 nextTickAt 防 0ms 热循环（P0-3）。
     const retryableProgress = providers.some(provider => provider.status === "completed")
-      ? await tx.sql.get<{ progress_id: string }>(
-        "SELECT progress_id FROM eb_planner_progress WHERE engagement_id=? AND job_id=? AND (json_extract(receipt_body,'$.observation.reason')='output_invalid' OR (json_extract(receipt_body,'$.observation.reason')='interrupted' AND json_extract(receipt_body,'$.observation.stage')='commit')) LIMIT 1",
+      ? await tx.sql.get<{ progress_id: string; reason: string | null; stage: string | null }>(
+        "SELECT progress_id, json_extract(receipt_body,'$.observation.reason') AS reason, json_extract(receipt_body,'$.observation.stage') AS stage FROM eb_planner_progress WHERE engagement_id=? AND job_id=? AND (json_extract(receipt_body,'$.observation.reason')='output_invalid' OR (json_extract(receipt_body,'$.observation.reason')='interrupted' AND json_extract(receipt_body,'$.observation.stage')='commit')) LIMIT 1",
         principal.engagementId,
         job.job_id,
       )
@@ -102,6 +102,22 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
       || Boolean(retryableProgress) && providers.every(provider => provider.status === "error" || provider.status === "completed")
     );
     if (!run || !["failed", "cancelled", "lost"].includes(run.status) || stop?.status !== "applied" || providers.length !== 0 && !settledFailure) return earlyHold("unresolved_execution");
+    // 流式并发规划优化：若原规划因并发 Solver/Review 推进 controlRevision 导致 commit 阶段 CAS 失配（已实证非模型故障），
+    // 立即释放 pending_job_id 并允许立刻基于最新快照重规划（零 30 秒空等，不误消耗模型错误重试额度）。
+    const jobInput = JSON.parse(job.input_body) as { controlRevision?: number };
+    const isBenignCasDrift = retryableProgress?.reason === "interrupted"
+      && retryableProgress?.stage === "commit"
+      && typeof jobInput.controlRevision === "number"
+      && control.revision !== jobInput.controlRevision;
+    if (isBenignCasDrift) {
+      await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=? WHERE job_id=? AND status<>'completed'", now, job.job_id);
+      await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL,next_tick_at=?,lease_until=? WHERE engagement_id=? AND revision=?", now, now, principal.engagementId, state!.revision);
+      state!.pending_job_id = null;
+      state!.next_tick_at = now;
+      state!.lease_until = now;
+      // 继续在本次 tick 直接基于新控制修订重算快照与派发（若并发已满则由后续 capacity_full 拦截）。
+      return null;
+    }
     const used = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id=?", principal.engagementId, job.job_id);
     const due = new Date(Date.parse(now) + PLANNER_TICK_INTERVAL_MS).toISOString();
     await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=? WHERE job_id=? AND status<>'completed'", due, job.job_id);
@@ -149,17 +165,28 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     const job = jobs.find(job => job.job_id === state!.pending_job_id);
     const semantic = await tx.sql.get<Semantic>("SELECT * FROM eb_planner_semantics WHERE engagement_id=? AND job_id=?", principal.engagementId, state.pending_job_id);
     if (!job || !semantic) throw new DomainError("conflict", "Planner pending 任务或语义绑定损坏");
-    if (job.status === "failed") return failPending(job, semantic);
-    if (["queued", "running"].includes(job.status)) {
+    if (job.status === "failed") {
+      const handled = await failPending(job, semantic);
+      if (handled !== null) return handled;
+      due = true;
+    } else if (["queued", "running"].includes(job.status)) {
       if (job.status === "running") {
         const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
-        if (run && ["failed", "cancelled", "lost"].includes(run.status)) return failPending(job, semantic);
+        if (run && ["failed", "cancelled", "lost"].includes(run.status)) {
+          const handled = await failPending(job, semantic);
+          if (handled !== null) return handled;
+          due = true;
+        } else {
+          return existing(semantic);
+        }
+      } else {
+        return existing(semantic);
       }
-      return existing(semantic);
+    } else {
+      if (job.status !== "completed") throw new DomainError("conflict", "Planner pending 状态损坏");
+      await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL WHERE engagement_id=? AND revision=?", principal.engagementId, state.revision);
+      state.pending_job_id = null;
     }
-    if (job.status !== "completed") throw new DomainError("conflict", "Planner pending 状态损坏");
-    await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL WHERE engagement_id=? AND revision=?", principal.engagementId, state.revision);
-    state.pending_job_id = null;
   }
   if (!due) return hold("not_due");
   if (state && sameIdentity && now < state.lease_until) return hold("lease_busy");

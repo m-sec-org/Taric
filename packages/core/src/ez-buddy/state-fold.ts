@@ -346,7 +346,8 @@ export async function queryStateFold(tx: EbTransaction, principal: EbPrincipal, 
   return result as unknown as JsonObject;
 }
 
-const DOMAIN_ORDER = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead"];
+const DOMAIN_ORDER = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster"];
+const COMPACT_MANDATORY_COLLAB_KINDS = new Set(["review_verdict", "operator_guidance", "finding_candidate_notice", "audit_alert", "stall_triage", "approval_needed"]);
 const UNTESTED = ["not_tested", "queued", "in_progress", "blocked", "blocked_by_control"];
 function sortItems(items: PlannerSnapshotItem[]): PlannerSnapshotItem[] {
   return [...items].sort((a, b) => DOMAIN_ORDER.indexOf(a.domain) - DOMAIN_ORDER.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -419,6 +420,12 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
       else if (!foldedAssets.has(String(value.assetId))) optional.push(item);
     } else if (item.domain === "test_item") {
       optional.push(item);
+    } else if (item.domain === "roster") {
+      optional.push(item);
+    } else if (item.domain === "collab_board") {
+      const mentions = Array.isArray(value.mentions) ? value.mentions as string[] : [];
+      if (mentions.includes("planner") || COMPACT_MANDATORY_COLLAB_KINDS.has(String(value.kind))) mandatory.push(item);
+      else optional.push(item);
     } else if (item.domain === "board") {
       const keptBoardItems: JsonObject[] = [];
       for (const boardItem of value.items as JsonObject[]) {

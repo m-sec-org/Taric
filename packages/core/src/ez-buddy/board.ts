@@ -112,6 +112,41 @@ export async function openBoard(tx: EbTransaction, principal: EbPrincipal, input
 
 export async function readBoardSnapshot(tx: EbTransaction, principal: EbPrincipal, input: EbBoardScope): Promise<EbBoardSnapshot> {
   await validateScope(tx, principal, input);
+  if (input.scopeId === "engagement:shared" && input.assignmentId === null) {
+    // 跨分派共享看板只读聚合：仅聚合当前项目同一代际内 visibility === "shared" 的脱敏条目，严格隔离私有观察。
+    const rows = await tx.sql.all<BoardRow>(
+      "SELECT * FROM eb_boards WHERE engagement_id=? AND execution_generation=? ORDER BY scope_id",
+      input.engagementId,
+      input.executionGeneration,
+    );
+    const sharedItems: EbBoardItem[] = [];
+    const seenIds = new Set<string>();
+    let maxRevision = 0;
+    let maxWatermark = 0;
+    for (const row of rows) {
+      if (row.revision > maxRevision) maxRevision = row.revision;
+      if (row.processed_watermark > maxWatermark) maxWatermark = row.processed_watermark;
+      const items = JSON.parse(row.items) as EbBoardItem[];
+      for (const item of items) {
+        if (item.visibility === "shared" && !seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          sharedItems.push(item);
+        }
+      }
+    }
+    return {
+      engagementId: input.engagementId,
+      scopeId: input.scopeId,
+      assignmentId: null,
+      executionGeneration: input.executionGeneration,
+      revision: maxRevision,
+      processedWatermark: maxWatermark,
+      items: sharedItems.slice(0, 64),
+      freshness: "current",
+      gapRefs: [],
+      tokenizerDigest,
+    };
+  }
   const row = await readBoard(tx, input);
   if (!row) throw new DomainError("validation_error", "看板尚未开放");
   if (row.assignment_id !== input.assignmentId) throw new DomainError("source_acl_denied", "看板分工归属不一致");

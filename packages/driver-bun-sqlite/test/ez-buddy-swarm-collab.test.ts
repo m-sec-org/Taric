@@ -173,3 +173,93 @@ test("eb_manager_recovery_snapshots 滚动裁剪保持快照有界（防止 SQLi
     expect(Number(row?.cnt)).toBeLessThanOrEqual(8);
   });
 });
+
+test("eb.planner.snapshot 投影有界 collab_board 与 roster 域，高信号留言推进 semanticDigest 且花名册/例行简报不扰动", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const plannerAuth = await f.dispatch("eb.processing.authorize", p.actor, { ...p.authorizationInput, engagementId: p.engagementId, requestId: uuidv7() });
+    const snap0 = await f.dispatch("eb.planner.snapshot", p.host, {
+      engagementId: p.engagementId,
+      mode: "create",
+      requestId: uuidv7(),
+      processingAuthorizationRef: plannerAuth.processingAuthorizationRef,
+      policyDigest: p.authorizationInput.policyDigest,
+      limit: 200,
+    });
+    expect(snap0.header.totals.collab_board).toBe(0);
+    expect(snap0.header.totals.roster).toBe(0);
+
+    // 写入花名册与例行 assignment_brief（两者都不应改变 semanticDigest）
+    await f.dispatch("eb.roster.upsert", p.host, {
+      engagementId: p.engagementId, requestId: uuidv7(), name: "sqli-1", roleKind: "solver", state: "working",
+      workGroupId: "wg-sqli", assignmentId: null, currentNodeId: null, modelProfileRef: "fast_recon",
+    });
+    await f.dispatch("eb.collab.board.append", p.host, {
+      engagementId: p.engagementId, requestId: uuidv7(), messageId: uuidv7(), kind: "assignment_brief",
+      authorMember: "planner", mentions: [], workGroupId: "wg-sqli", assignmentId: null, sourceRefs: [sha("brief-1")],
+      trustTier: "authority_system", confidence: "system", summary: "常规派发简报", correlationId: "c-brief", hopCount: 0,
+      payloadDigest: sha("brief-payload"), createdAt: new Date().toISOString(),
+    });
+    const snap1 = await f.dispatch("eb.planner.snapshot", p.host, {
+      engagementId: p.engagementId,
+      mode: "create",
+      requestId: uuidv7(),
+      processingAuthorizationRef: plannerAuth.processingAuthorizationRef,
+      policyDigest: p.authorizationInput.policyDigest,
+      limit: 200,
+    });
+    expect(snap1.header.totals.collab_board).toBe(1);
+    expect(snap1.header.totals.roster).toBe(1);
+    expect(snap1.header.semanticDigest).toBe(snap0.header.semanticDigest);
+
+    // 写入高信号 finding_candidate_notice @planner（必须进入快照且推进 semanticDigest）
+    await f.dispatch("eb.collab.board.append", p.host, {
+      engagementId: p.engagementId, requestId: uuidv7(), messageId: uuidv7(), kind: "finding_candidate_notice",
+      authorMember: "sqli-1", mentions: ["planner"], workGroupId: "wg-sqli", assignmentId: null, sourceRefs: [sha("lead-1")],
+      trustTier: "model_summary", confidence: "observed", summary: "发现参数 id 报错注入迹象", correlationId: "c-lead-1", hopCount: 1,
+      payloadDigest: sha("lead-payload"), createdAt: new Date().toISOString(),
+    });
+    const snap2 = await f.dispatch("eb.planner.snapshot", p.host, {
+      engagementId: p.engagementId,
+      mode: "create",
+      requestId: uuidv7(),
+      processingAuthorizationRef: plannerAuth.processingAuthorizationRef,
+      policyDigest: p.authorizationInput.policyDigest,
+      limit: 200,
+    });
+    expect(snap2.header.totals.collab_board).toBe(2);
+    expect(snap2.header.semanticDigest).not.toBe(snap1.header.semanticDigest);
+    expect(snap2.items.some((item: { domain: string; value?: { kind?: string } }) => item.domain === "collab_board" && item.value?.kind === "finding_candidate_notice")).toBe(true);
+    expect(snap2.items.some((item: { domain: string; value?: { name?: string; workGroupId?: string } }) => item.domain === "roster" && item.value?.name === "sqli-1" && item.value?.workGroupId === "wg-sqli")).toBe(true);
+  });
+});
+
+test("eb.board.get scopeId=engagement:shared 仅跨分派聚合 shared 观察，严格隔离 assignment_private", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f);
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const sharedItem = {
+      id: "obs-shared-1", kind: "failure_boundary", text: "登录接口未带 CSRF 时返回 403",
+      assetRefs: [], assignmentId: null, visibility: "shared", condition: "anonymous",
+      confidence: "observed", sourceRefs: [], supersedes: [], updatedAt: new Date().toISOString(),
+    };
+    const privateItem = {
+      id: "obs-priv-1", kind: "observation", text: "私有分派内部笔记",
+      assetRefs: [], assignmentId: "asg-priv", visibility: "assignment_private", condition: null,
+      confidence: "observed", sourceRefs: [], supersedes: [], updatedAt: new Date().toISOString(),
+    };
+    await f.driver.run(
+      "INSERT INTO eb_boards(engagement_id,scope_id,assignment_id,execution_generation,revision,processed_watermark,items,freshness,gap_refs,tokenizer_digest) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      p.engagementId, "observer:asg-1", null, control.executionGeneration, 2, 5, JSON.stringify([sharedItem, privateItem]), "current", "[]", sha("tok"),
+    );
+    const agg = await f.dispatch("eb.board.get", p.host, {
+      engagementId: p.engagementId,
+      scopeId: "engagement:shared",
+      assignmentId: null,
+      executionGeneration: control.executionGeneration,
+    });
+    expect(agg.scopeId).toBe("engagement:shared");
+    expect(agg.items).toHaveLength(1);
+    expect(agg.items[0].id).toBe("obs-shared-1");
+  });
+});

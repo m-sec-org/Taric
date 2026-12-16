@@ -17,8 +17,13 @@ import { candidateManifestItem, type CandidateRow } from "./candidates.js";
 import type { EzBuddyConfiguration } from "./types.js";
 import { syncStateFoldNodes } from "./state-fold.js";
 import { nonTerminalLeadProtection, leadChainStats } from "./leads.js";
+import { assertTenantBinding } from "./tenant.js";
 
-export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead"] as const;
+export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster"] as const;
+const MAX_SNAPSHOT_COLLAB_ITEMS = 24;
+const MAX_SNAPSHOT_COLLAB_BYTES = 12 * 1024;
+const MAX_SNAPSHOT_ROSTER_ITEMS = 64;
+const HIGH_SIGNAL_COLLAB_KINDS = new Set(["review_verdict", "operator_guidance", "finding_candidate_notice", "audit_alert", "stall_triage", "approval_needed"]);
 const OPERATION = "eb.planner.snapshot";
 const ORDER = "domain-id/1";
 type HeaderBody = Omit<PlannerSnapshotHeader, "snapshotDigest" | "semanticDigest">;
@@ -214,6 +219,75 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
       derivedAssignmentIds: stats.derivedAssignmentIds, derivationAttempts: stats.derivationAttempts, reason: lead.body.reason,
     });
   }
+  // Swarm 有界协同留言板投影：优先保留 @planner 与高信号消息，受条目数（24）与字节（12KiB）双限，严格租户隔离。
+  const tenantId = await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
+  const rawCollabRows = await tx.sql.all<{
+    message_id: string; sequence: number; kind: import("@taric/schemas").EbCollabMessageKind;
+    author_member: string; mentions: string; work_group_id: string | null; assignment_id: string | null;
+    trust_tier: import("@taric/schemas").EbCollabTrustTier; confidence: import("@taric/schemas").EbCollabConfidence;
+    summary: string; correlation_id: string; hop_count: number; created_at: string;
+  }>(
+    "SELECT message_id,sequence,kind,author_member,mentions,work_group_id,assignment_id,trust_tier,confidence,summary,correlation_id,hop_count,created_at FROM eb_collab_messages WHERE engagement_id=? AND tenant_id=? ORDER BY sequence DESC LIMIT 200",
+    principal.engagementId,
+    tenantId,
+  );
+  const collabEntries = rawCollabRows.map(row => ({
+    messageId: row.message_id,
+    sequence: Number(row.sequence),
+    kind: row.kind,
+    authorMember: row.author_member,
+    mentions: JSON.parse(row.mentions) as string[],
+    workGroupId: row.work_group_id,
+    assignmentId: row.assignment_id,
+    trustTier: row.trust_tier,
+    confidence: row.confidence,
+    summary: row.summary,
+    correlationId: row.correlation_id,
+    hopCount: Number(row.hop_count),
+    createdAt: row.created_at,
+  }));
+  const collabPriority = (entry: typeof collabEntries[number]): number => {
+    if (entry.mentions.includes("planner") || entry.kind === "stall_triage" || entry.kind === "operator_guidance") return 2;
+    if (HIGH_SIGNAL_COLLAB_KINDS.has(entry.kind)) return 1;
+    return 0;
+  };
+  collabEntries.sort((a, b) => collabPriority(b) - collabPriority(a) || b.sequence - a.sequence || a.messageId.localeCompare(b.messageId));
+  const selectedCollab: typeof collabEntries = [];
+  let collabBytes = 0;
+  for (const entry of collabEntries) {
+    if (selectedCollab.length >= MAX_SNAPSHOT_COLLAB_ITEMS) break;
+    const cost = Buffer.byteLength(canonicalJson(entry as unknown as import("@taric/schemas").JsonValue), "utf8");
+    if (collabBytes + cost > MAX_SNAPSHOT_COLLAB_BYTES) continue;
+    selectedCollab.push(entry);
+    collabBytes += cost;
+  }
+  selectedCollab.sort((a, b) => a.sequence - b.sequence || a.messageId.localeCompare(b.messageId));
+  for (const entry of selectedCollab) add("collab_board", entry.messageId, entry);
+  // Swarm 命名花名册成员投影：全部活跃成员 + 最近 16 个已退休成员，至多 64 条。
+  const rawRosterRows = await tx.sql.all<{
+    name: string; role_kind: import("@taric/schemas").EbRosterRoleKind; state: import("@taric/schemas").EbRosterMemberState;
+    work_group_id: string | null; assignment_id: string | null; current_node_id: string | null;
+    model_profile_ref: string | null; revision: number; updated_at: string;
+  }>(
+    "SELECT name,role_kind,state,work_group_id,assignment_id,current_node_id,model_profile_ref,revision,updated_at FROM eb_roster_members WHERE engagement_id=? AND tenant_id=? ORDER BY updated_at DESC,name ASC",
+    principal.engagementId,
+    tenantId,
+  );
+  const activeRoster = rawRosterRows.filter(row => row.state !== "retired");
+  const retiredRoster = rawRosterRows.filter(row => row.state === "retired").slice(0, 16);
+  const selectedRoster = [...activeRoster, ...retiredRoster].slice(0, MAX_SNAPSHOT_ROSTER_ITEMS).sort((a, b) => a.name.localeCompare(b.name));
+  for (const row of selectedRoster) {
+    add("roster", row.name, {
+      name: row.name,
+      roleKind: row.role_kind,
+      state: row.state,
+      workGroupId: row.work_group_id,
+      assignmentId: row.assignment_id,
+      currentNodeId: row.current_node_id,
+      modelProfileRef: row.model_profile_ref,
+      revision: Number(row.revision),
+    });
+  }
   items.sort((a, b) => PLANNER_SNAPSHOT_DOMAINS.indexOf(a.domain) - PLANNER_SNAPSHOT_DOMAINS.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { items, proof: observed.proof };
 }
@@ -241,6 +315,9 @@ export function plannerSnapshotDigests(header: HeaderBody, items: PlannerSnapsho
       if (!unresolvedStop && !abandonedLaunch && !expiredClaim && item.value.status !== "unknown") continue;
     }
     if (item.domain === "provider" && plannerJobs.has(item.value.jobId) && item.value.status !== "unknown") continue;
+    // 花名册状态与例行派发/切换简报属可观测投影，不单独扰动规划语义摘要；高信号协同留言纳入语义摘要以触发及时重规划。
+    if (item.domain === "roster") continue;
+    if (item.domain === "collab_board" && !HIGH_SIGNAL_COLLAB_KINDS.has(item.value.kind)) continue;
     if (item.domain === "budget") {
       if (plannerJobs.has(item.id.slice("job:".length)) && item.id.startsWith("job:") && !item.value.overdrawn) continue;
       semanticItems.push({ domain: item.domain, id: item.id, value: { accountId: item.value.accountId, parentId: item.value.parentId, limits: item.value.limits, overdrawn: item.value.overdrawn } });

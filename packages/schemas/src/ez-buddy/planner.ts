@@ -65,9 +65,36 @@ export type PlannerSnapshotBudget = { accountId: string; parentId: string | null
 export type PlannerSnapshotHistory = { sessionId: string; jobId: string | null; sequence: number; headHash: string | null };
 /** 冻结的非终态待消化线索（L0）：不可当结论，但可派生验证任务或受控处置。 */
 export type PlannerSnapshotLead = { leadId: string; revision: number; kind: import("./lead.js").EbLeadKind; status: "undigested" | "assigned" | "deferred"; priority: number; trustLevel: "L0"; assetId: string; statement: string; limitations: string[]; recoveryEntry: string; evidenceRefs: import("./candidate.js").EbSourceRef[]; originAssignmentId: string | null; originObservationId: string | null; originCandidateId: string | null; candidateId: string; derivedAssignmentId: string | null; derivedAssignmentIds: string[]; derivationAttempts: number; reason: string | null };
-export type PlannerSnapshotItem = { domain: "scope"; id: string; value: PlannerSnapshotScope } | { domain: "plan"; id: string; value: PlannerSnapshotPlan } | { domain: "asset"; id: string; value: PlannerSnapshotAsset } | { domain: "test_item"; id: string; value: PlannerSnapshotTestItem } | { domain: "coverage"; id: string; value: PlannerSnapshotCoverage } | { domain: "assignment"; id: string; value: PlannerSnapshotAssignment } | { domain: "job"; id: string; value: PlannerSnapshotJob } | { domain: "run"; id: string; value: PlannerSnapshotRun } | { domain: "effect"; id: string; value: PlannerSnapshotEffect } | { domain: "action"; id: string; value: PlannerSnapshotAction } | { domain: "provider"; id: string; value: PlannerSnapshotProvider } | { domain: "review"; id: string; value: PlannerSnapshotReview } | { domain: "budget"; id: string; value: PlannerSnapshotBudget } | { domain: "history"; id: string; value: PlannerSnapshotHistory } | { domain: "board"; id: string; value: EbBoardSnapshot } | { domain: "candidate"; id: string; value: EbCandidateManifestItem } | { domain: "lead"; id: string; value: PlannerSnapshotLead };
+/** 冻结的 Swarm 协同留言板有界条目（优先 @planner 与高信号协同事实，已脱敏）。 */
+export type PlannerSnapshotCollabMessage = {
+  messageId: string;
+  sequence: number;
+  kind: import("./collab.js").EbCollabMessageKind;
+  authorMember: string;
+  mentions: string[];
+  workGroupId: string | null;
+  assignmentId: string | null;
+  trustTier: import("./collab.js").EbCollabTrustTier;
+  confidence: import("./collab.js").EbCollabConfidence;
+  summary: string;
+  correlationId: string;
+  hopCount: number;
+  createdAt: string;
+};
+/** 冻结的 Swarm 命名花名册成员状态摘要。 */
+export type PlannerSnapshotRosterMember = {
+  name: string;
+  roleKind: import("./collab.js").EbRosterRoleKind;
+  state: import("./collab.js").EbRosterMemberState;
+  workGroupId: string | null;
+  assignmentId: string | null;
+  currentNodeId: string | null;
+  modelProfileRef: string | null;
+  revision: number;
+};
+export type PlannerSnapshotItem = { domain: "scope"; id: string; value: PlannerSnapshotScope } | { domain: "plan"; id: string; value: PlannerSnapshotPlan } | { domain: "asset"; id: string; value: PlannerSnapshotAsset } | { domain: "test_item"; id: string; value: PlannerSnapshotTestItem } | { domain: "coverage"; id: string; value: PlannerSnapshotCoverage } | { domain: "assignment"; id: string; value: PlannerSnapshotAssignment } | { domain: "job"; id: string; value: PlannerSnapshotJob } | { domain: "run"; id: string; value: PlannerSnapshotRun } | { domain: "effect"; id: string; value: PlannerSnapshotEffect } | { domain: "action"; id: string; value: PlannerSnapshotAction } | { domain: "provider"; id: string; value: PlannerSnapshotProvider } | { domain: "review"; id: string; value: PlannerSnapshotReview } | { domain: "budget"; id: string; value: PlannerSnapshotBudget } | { domain: "history"; id: string; value: PlannerSnapshotHistory } | { domain: "board"; id: string; value: EbBoardSnapshot } | { domain: "candidate"; id: string; value: EbCandidateManifestItem } | { domain: "lead"; id: string; value: PlannerSnapshotLead } | { domain: "collab_board"; id: string; value: PlannerSnapshotCollabMessage } | { domain: "roster"; id: string; value: PlannerSnapshotRosterMember };
 export type PlannerCoverageProof = { manifestRef: string; manifestDigest: string; readSeq: number; snapshotDigest: string; expectedCount: number; domainCount: number; returnedCount: number; expectedComplete: boolean; manifestBindingVerified: boolean; missingComplete: boolean; missingCount: number; unexpectedCount: number; complete: boolean; truncated: boolean };
-export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number; board: number; candidate: number; lead: number }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: []; snapshotDigest: string; semanticDigest: string };
+export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number; board: number; candidate: number; lead: number; collab_board?: number; roster?: number }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: []; snapshotDigest: string; semanticDigest: string };
 export type EbPlannerSnapshotResult = { header: PlannerSnapshotHeader; items: (PlannerSnapshotItem)[]; offset: number; complete: boolean; nextCursor?: string };
 export type PlannerDecision = { version: 1; requestId: string; engagementId: string; expectedRevision: number; snapshotDigest: string; scopeRevision: string; planRevision: string; policyDigest: string } & PlannerDecisionContent;
 export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; limit: number };
