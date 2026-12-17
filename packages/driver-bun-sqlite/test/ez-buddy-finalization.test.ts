@@ -258,6 +258,15 @@ test("封板要求没有排队运行Job、活动执行或待重试，终态失�
     await f.driver.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?)", p.engagementId, request.execution.jobId, new Date().toISOString(), new Date(Date.now() + 60000).toISOString());
     await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict" });
     await f.driver.run("DELETE FROM eb_planner_retries WHERE engagement_id=? AND root_job_id=?", p.engagementId, request.execution.jobId);
+    // 早于已提交 seal_ready 规划任务的历史语义重试记录（已被更新语义取代）不得永久阻断封板。
+    const earlierJobId = uuidv7();
+    await f.driver.run(
+      "INSERT INTO eb_jobs(rowid,job_id,engagement_id,work_item_id,kind,input_digest,input_body,active_run_ref,next_attempt_at,result_ref,budget_body,status,tenant_id) SELECT rowid-1, ?, engagement_id, ?, 'planner', input_digest, input_body, NULL, NULL, NULL, budget_body, 'failed', tenant_id FROM eb_jobs WHERE job_id=?",
+      earlierJobId, uuidv7(), request.execution.jobId,
+    );
+    await f.driver.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?)", p.engagementId, earlierJobId, new Date().toISOString(), new Date(Date.now() + 60000).toISOString());
+    const preflightSuperseded = await f.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration });
+    expect((preflightSuperseded.blockers as string[]).some(b => b.startsWith("planner_retry:"))).toBe(false);
     // 业务重试吸收后的终态失败/取消任务在域状态收敛时不得阻断封板。
     for (const status of ["failed", "cancelled"]) {
       await f.driver.run("UPDATE eb_jobs SET status=? WHERE job_id=?", status, request.execution.jobId);

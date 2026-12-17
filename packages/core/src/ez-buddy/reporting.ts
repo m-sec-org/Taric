@@ -99,8 +99,8 @@ async function latestFinalization(tx: EbTransaction, engagementId: string): Prom
 
 async function plannerIntent(tx: EbTransaction, engagementId: string, decisionRef: string) {
   if (!decisionRef) throw new DomainError("finalization_intent_required", "封板必须引用当前 Planner 意图");
-  const row = await tx.sql.get<{ decision_body: string; receipt_body: string }>(
-    "SELECT decision_body,receipt_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1",
+  const row = await tx.sql.get<{ job_id: string; decision_body: string; receipt_body: string }>(
+    "SELECT job_id,decision_body,receipt_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1",
     engagementId,
   );
   if (!row) throw new DomainError("finalization_intent_required", "项目尚无 Planner 决定");
@@ -109,7 +109,22 @@ async function plannerIntent(tx: EbTransaction, engagementId: string, decisionRe
   if (decision.kind !== "seal_ready" || receipt.kind !== "seal_ready" || receipt.effect?.kind !== "seal_intent" || receipt.decisionId !== decisionRef) {
     throw new DomainError("finalization_intent_required", "封板引用的不是当前 seal_ready Planner 意图");
   }
-  return { scopeRevision: String(decision.scopeRevision), taskManifestRevision: String(decision.planRevision) };
+  return { jobId: row.job_id, scopeRevision: String(decision.scopeRevision), taskManifestRevision: String(decision.planRevision) };
+}
+
+/** 查询真正未决的 Planner 重试：已被更新的已提交 seal_ready 规划任务取代的历史语义重试不再阻断封板。 */
+async function unresolvedPlannerRetries(tx: EbTransaction, engagementId: string, sealJobId: string | null): Promise<Array<{ root_job_id: string }>> {
+  if (!sealJobId) {
+    return tx.sql.all<{ root_job_id: string }>(
+      "SELECT root_job_id FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id IS NULL ORDER BY root_job_id",
+      engagementId,
+    );
+  }
+  return tx.sql.all<{ root_job_id: string }>(
+    "SELECT r.root_job_id FROM eb_planner_retries r WHERE r.engagement_id=? AND r.successor_job_id IS NULL AND NOT EXISTS (SELECT 1 FROM eb_jobs js JOIN eb_jobs jr ON jr.engagement_id=r.engagement_id AND jr.job_id=r.root_job_id WHERE js.engagement_id=r.engagement_id AND js.job_id=? AND js.rowid > jr.rowid) ORDER BY r.root_job_id",
+    engagementId,
+    sealJobId,
+  );
 }
 
 async function residualSubjects(tx: EbTransaction, engagementId: string): Promise<Subject[]> {
@@ -396,7 +411,7 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   await validatePhysicalAndSpool(tx, input.engagementId, control, now);
   const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','running') OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
   if (pendingJob) throw new DomainError("conflict", `任务未完成或仍绑定活动执行：${pendingJob.job_id}`);
-  const pendingRetry = await tx.sql.get<{ root_job_id: string }>("SELECT root_job_id FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id IS NULL LIMIT 1", input.engagementId);
+  const [pendingRetry] = await unresolvedPlannerRetries(tx, input.engagementId, intent.jobId);
   if (pendingRetry) throw new DomainError("conflict", `存在待重试规划任务：${pendingRetry.root_job_id}`);
   const snapshot = await createSourceSnapshot(tx, principal, { executionGeneration: input.executionGeneration, scopeRevision: input.scopeRevision, taskManifestRevision: input.taskManifestRevision });
   const manifest = await storeManifest(tx, snapshot);
@@ -906,7 +921,7 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   try { await validatePhysicalAndSpool(tx, input.engagementId, state, now); } catch (error) { if (error instanceof DomainError) blockers.push(`${error.code}:${error.message}`); else throw error; }
   const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','running') OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);
   blockers.push(...pendingJobs.map(job => `job_incomplete:${job.job_id}`));
-  const pendingRetries = await tx.sql.all<{ root_job_id: string }>("SELECT root_job_id FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id IS NULL ORDER BY root_job_id", input.engagementId);
+  const pendingRetries = await unresolvedPlannerRetries(tx, input.engagementId, validIntent ? intent!.job_id : null);
   blockers.push(...pendingRetries.map(job => `planner_retry:${job.root_job_id}`));
   return { engagementId: input.engagementId, revision: state.revision, executionGeneration: state.execution_generation, scopeRevision: pointer?.scope_revision ?? null, taskManifestRevision: pointer?.plan_revision ?? null, plannerJobId: validIntent ? intent!.job_id : null, plannerDecisionRef: validIntent ? receipt!.decisionId! : null, candidateIntakeWatermark: barrier.intakeWatermark, dispositionWatermark: barrier.dispositionWatermark, residualManifestDigest: await residualManifestDigest(tx, input.engagementId, now), residuals, blockers: [...new Set(blockers)].sort() };
 }
