@@ -152,7 +152,7 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
       && typeof jobInput.controlRevision === "number"
       && control.revision !== jobInput.controlRevision;
     if (isBenignCasDrift) {
-      await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=? WHERE job_id=? AND status<>'completed'", now, job.job_id);
+      await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL,next_attempt_at=? WHERE job_id=? AND status<>'completed'", now, job.job_id);
       await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL,next_tick_at=?,lease_until=? WHERE engagement_id=? AND revision=?", now, now, principal.engagementId, state!.revision);
       state!.pending_job_id = null;
       state!.next_tick_at = now;
@@ -162,7 +162,7 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     }
     const used = await tx.sql.get<Retry>("SELECT root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at FROM eb_planner_retries WHERE engagement_id=? AND successor_job_id=?", principal.engagementId, job.job_id);
     const due = new Date(Date.parse(now) + PLANNER_TICK_INTERVAL_MS).toISOString();
-    await tx.sql.run("UPDATE eb_jobs SET status='failed',next_attempt_at=? WHERE job_id=? AND status<>'completed'", due, job.job_id);
+    await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL,next_attempt_at=? WHERE job_id=? AND status<>'completed'", due, job.job_id);
     if (used) {
       await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL,next_tick_at=? WHERE engagement_id=? AND revision=?", due, principal.engagementId, state!.revision);
       state!.pending_job_id = null;

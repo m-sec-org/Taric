@@ -258,7 +258,9 @@ test("已清理 lost 的匹配完整旧 Fence 在恢复 ready 后登记明确失
     await f.dispatch("eb.authority.ready", p.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context, { supervisorIncarnation: "已清理监管器" }) });
     const current = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     expect(await f.dispatch("eb.planner.tick", p.host, { ...request, requestId: uuidv7(), managerEpoch: current.managerEpoch, recoveryIncarnation: current.recoveryIncarnation, executionGeneration: current.executionGeneration })).toMatchObject({ outcome: "hold", reason: "not_due" });
-    expect(await f.driver.get("SELECT status FROM eb_jobs WHERE job_id=?", first.jobId)).toEqual({ status: "failed" });
+    expect(await f.driver.get("SELECT status,active_run_ref FROM eb_jobs WHERE job_id=?", first.jobId)).toEqual({ status: "failed", active_run_ref: null });
+    const preflight = await f.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: current.revision, executionGeneration: current.executionGeneration });
+    expect((preflight.blockers as string[]).includes(`job_incomplete:${first.jobId}`)).toBe(false);
     expect(await f.driver.get("SELECT root_job_id,successor_job_id,retry_ordinal FROM eb_planner_retries WHERE root_job_id=?", first.jobId)).toEqual({ root_job_id: first.jobId, successor_job_id: null, retry_ordinal: 1 });
   });
 });
@@ -297,7 +299,7 @@ test("完整清理且零Provider的明确失败只产生一个到期后继", asy
     expect(await f.driver.get("SELECT status FROM eb_jobs WHERE job_id=?", first.jobId)).toEqual({ status: "failed" });
     const failure = await tickWithControl();
     expect(failure).toMatchObject({ outcome: "hold", reason: "not_due" });
-    expect(await f.driver.get("SELECT status,next_attempt_at FROM eb_jobs WHERE job_id=?", first.jobId)).toMatchObject({ status: "failed" });
+    expect(await f.driver.get("SELECT status,active_run_ref,next_attempt_at FROM eb_jobs WHERE job_id=?", first.jobId)).toMatchObject({ status: "failed", active_run_ref: null });
     expect((await f.driver.get("SELECT pending_job_id FROM eb_planner_schedule WHERE engagement_id=?", p.engagementId)).pending_job_id).toBeNull();
     expect(await f.driver.get("SELECT root_job_id,successor_job_id,retry_ordinal FROM eb_planner_retries WHERE root_job_id=?", first.jobId)).toEqual({ root_job_id: first.jobId, successor_job_id: null, retry_ordinal: 1 });
     f.setClock(new Date(Date.parse(failure.nextTickAt) - 1).toISOString());
