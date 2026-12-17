@@ -113,6 +113,12 @@ test("missing证据的权威continuation保留旧账目并创建可领取后继"
     expect(receipt).toMatchObject({ kind: "continue_assignment", effect: { kind: "assignment_continuation", predecessorAssignmentId: assignment.assignmentId, missingItemIds: ["criterion:1"] } });
     const successor = receipt.effect;
     expect((await f.dispatch("eb.assignment.query", p.host, { engagementId: p.engagementId, assignmentId: assignment.assignmentId })).phase).toBe("handed_off");
+    // 已移交（handed_off）前身分派的历史审核案例不得继续作为 awaiting_planner 出现在后续 Planner 快照 review 域，避免 Planner 重复续派无法 seal_ready。
+    const afterHandoffSnap = await f.dispatch("eb.planner.snapshot", p.host, {
+      engagementId: p.engagementId, mode: "create", requestId: uuidv7(),
+      processingAuthorizationRef: authorization.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 200,
+    });
+    expect(afterHandoffSnap.items.find((item: { domain: string; id: string }) => item.domain === "review" && item.id === query.reviewCaseId)).toBeUndefined();
     expect((await f.dispatch("eb.job.query", p.host, { engagementId: p.engagementId, jobId: assignment.jobId })).status).toBe("completed");
     expect((await f.dispatch("eb.job.query", p.host, { engagementId: p.engagementId, jobId: successor.jobId })).status).toBe("queued");
     const successorExecution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: successor.jobId });
