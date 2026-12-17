@@ -247,7 +247,9 @@ export async function unknownReviewerExecution(tx: EbTransaction, principal: EbP
   if (row.status === "unknown") return rememberRequest(tx, principal, "eb.review.execution.unknown", request as unknown as JsonObject, { created: false, ...output(row) });
   if (row.status !== "begun") throw new DomainError("conflict", "Reviewer 执行已终结，不能标记 unknown");
   if (row.revision !== request.expectedRevision) throw new DomainError("stale_version", "Reviewer 执行 revision 已过期");
-  await tx.sql.run("UPDATE eb_reviewer_executions SET status='unknown',revision=revision+1,updated_at=? WHERE engagement_id=? AND execution_id=? AND revision=?", await tx.sql.now(), principal.engagementId, request.executionId, row.revision);
+  const now = await tx.sql.now();
+  await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL WHERE job_id=? AND status='running'", row.job_id);
+  await tx.sql.run("UPDATE eb_reviewer_executions SET status='unknown',revision=revision+1,updated_at=? WHERE engagement_id=? AND execution_id=? AND revision=?", now, principal.engagementId, request.executionId, row.revision);
   const updated = await read(tx, principal, request.executionId);
   await quarantine(tx, updated, "manual_review");
   return rememberRequest(tx, principal, "eb.review.execution.unknown", request as unknown as JsonObject, { created: true, ...output(updated) });

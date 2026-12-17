@@ -175,6 +175,7 @@ test("Reviewer意图结果未知查询跨进程持久且非法结果拒绝", asy
       result: { ...r.result, items: [] },
     })).rejects.toMatchObject({ code: "validation_error" });
     await f.dispatch("eb.review.execution.unknown", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.input.executionId, expectedRevision: 0, reason: "provider终态未知" });
+    expect(await f.driver.get("SELECT status, active_run_ref FROM eb_jobs WHERE job_id=?", r.execution.jobId)).toEqual({ status: "failed", active_run_ref: null });
     await expect(f.dispatch("eb.review.execution.begin", f.host, { ...begin, requestId: uuidv7() })).rejects.toMatchObject({ code: "operation_unknown" });
     await f.closeAndReopen();
     expect(await f.dispatch("eb.review.execution.query", f.host, { engagementId: f.engagementId, executionId: r.input.executionId })).toMatchObject({ status: "unknown" });

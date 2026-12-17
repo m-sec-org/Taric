@@ -200,9 +200,22 @@ for (const consumerKind of ["planner", "evidence_admission"] as const) {
         processingAuthorizationRef: authorization.processingAuthorizationRef, budget: workbench.budget,
       });
       const execution = await fixture.dispatch("eb.job.claim", workbench.host, { engagementId: workbench.engagementId, jobId: job.jobId });
+      // 宿主进程内候选消费作业无物理 Worker，即使 launch_gate='open' 也不得写入 launch effect，避免提交后永久触发 unresolved_execution。
+      const launchEffects = await fixture.driver.all("SELECT * FROM eb_runtime_effects WHERE run_id=? AND kind='launch'", execution.fence.runId);
+      expect(launchEffects).toEqual([]);
       const request = { engagementId: workbench.engagementId, candidateId: input.candidateId, expectedRevision: 1, execution, inputDigest: digest(input) };
       await expect(fixture.dispatch("eb.candidate.claim", workbench.host, request)).resolves.toMatchObject({ consumerState: "running", revision: 2 });
       await expect(fixture.dispatch("eb.candidate.resolve", workbench.host, { ...request, expectedRevision: 2, requestId: uuidv7(), decision: "reject", proposalId: "正式来源决定", policyDigest: digest({ policy: "独立处置摘要" }), evidenceSnapshotHash: digest({}), expectedBaseVersion: 1, targetId: "未使用", inputHash: digest(input), reviewRefs: [], reason: "已人工排除" })).resolves.toMatchObject({ revision: 3, consumerState: "completed", trustState: "rejected" });
+      await fixture.dispatch("eb.job.commit", workbench.host, { engagementId: workbench.engagementId, requestId: uuidv7(), execution, result: { completed: true } });
+      const plannerAuth = await workbench.call("eb.processing.authorize", workbench.authorizationInput);
+      const tick = await fixture.dispatch("eb.planner.tick", workbench.host, {
+        version: "eb.planner.tick/1",
+        engagementId: workbench.engagementId, requestId: uuidv7(),
+        managerEpoch: control.managerEpoch, recoveryIncarnation: control.recoveryIncarnation, executionGeneration: control.executionGeneration,
+        processingAuthorizationRef: plannerAuth.processingAuthorizationRef, policyDigest: workbench.authorizationInput.policyDigest,
+      });
+      expect(tick.reason).not.toBe("unresolved_execution");
+      expect(tick.outcome).toBe("queued");
     });
   });
 }
