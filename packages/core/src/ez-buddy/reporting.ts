@@ -652,8 +652,8 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
   let originalReviewer: string | null = null;
   const auditRepresented = Array.isArray(ir.audit.representedReportRefs) ? ir.audit.representedReportRefs.filter(value => typeof value === "string") : [];
   for (const reportRef of auditRepresented) {
-    const row = await tx.sql.get<{ report_revision: number; submission_kind: string; payload_hash: string; assignment_id: string; task_manifest: string; review_case_id: string | null; snapshot_hash: string | null; snapshot_revision: number | null; snapshot_body: string | null; run_id: string; attempt_id: string; session_id: string }>(
-      "SELECT r.report_revision,r.submission_kind,r.payload_hash,r.assignment_id,r.run_id,r.attempt_id,r.session_id,a.task_manifest,c.review_case_id,c.snapshot_hash,c.snapshot_revision,c.snapshot_body FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id LEFT JOIN eb_review_cases c ON c.report_id=r.report_id AND c.report_revision=r.report_revision WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?",
+    const row = await tx.sql.get<{ report_revision: number; submission_kind: string; payload_hash: string; assignment_id: string; phase: string; task_manifest: string; review_case_id: string | null; snapshot_hash: string | null; snapshot_revision: number | null; snapshot_body: string | null; run_id: string; attempt_id: string; session_id: string }>(
+      "SELECT r.report_revision,r.submission_kind,r.payload_hash,r.assignment_id,r.run_id,r.attempt_id,r.session_id,a.phase,a.task_manifest,c.review_case_id,c.snapshot_hash,c.snapshot_revision,c.snapshot_body FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id LEFT JOIN eb_review_cases c ON c.report_id=r.report_id AND c.report_revision=r.report_revision WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?",
       engagementId, reportRef,
     );
     const reportSource = manifest.entries.find(entry => entry.kind === "report" && entry.sourceId === reportRef && entry.inclusion === "included");
@@ -688,30 +688,37 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
     originalReviewer ??= completed[0]?.reviewer_principal ?? reviewers[0]?.reviewer_principal ?? null;
     if (completed.length === 0 || completed.some(item => item.reviewer_principal !== originalReviewer)) issue("finding_review_identity_inconsistent", "represented报告Reviewer身份不一致", [row.review_case_id ?? reportRef]);
     const allCriteriaVerified = expectedItems.length > 0 && expectedItems.every(itemId => verdictByItem.get(itemId) === "verified") && verdictByItem.size === expectedItems.length;
+    const allCriteriaTerminalBlocked = row.phase === "verified_blocked"
+      && expectedItems.length > 0
+      && verdictByItem.size === expectedItems.length
+      && expectedItems.every(itemId => verdictByItem.get(itemId) === "verified" || verdictByItem.get(itemId) === "blocked")
+      && expectedItems.some(itemId => verdictByItem.get(itemId) === "blocked");
 
     const admittedEvidence = new Set<string>();
-    for (const criterion of snapshot?.criteria ?? []) {
-      const checklist = snapshot?.checklistResults?.find(item => item.itemId === criterion.itemId);
-      if (!checklist || checklist.evidenceRefs.length === 0) {
-        issue("represented_evidence_incomplete", "represented报告验收项缺少准入证据映射", [`${reportRef}:${criterion.itemId}`]);
-        continue;
-      }
-      for (const ref of checklist.evidenceRefs) {
-        const evidence = snapshot?.evidence?.find(item => item.ref === ref);
-        const catalog = evidence ? await tx.sql.get<{ version: number; body: string }>("SELECT version,body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", engagementId, ref) : undefined;
-        const body = catalog ? JSON.parse(catalog.body) as { content_status?: string; integrity_status?: string; content_hash?: string; work_run_id?: string; attempt_id?: string } : undefined;
-        const evidenceSource = manifest.entries.find(entry => entry.kind === "evidence" && entry.sourceId === ref && entry.inclusion === "included");
-        const privateRunOk = !body?.work_run_id || body.work_run_id === row.run_id && body.attempt_id === row.attempt_id;
-        const admitted = Boolean(evidence && evidence.declaredHash !== null && evidence.hash === evidence.declaredHash && body?.content_status === "available" && body?.integrity_status === "verified" && body.content_hash === evidence.hash && privateRunOk && evidenceSource && evidenceSource.contentDigest === evidence.hash && evidenceSource.revision === String(catalog?.version));
-        if (!admitted) issue("represented_evidence_not_admitted", "represented报告证据未完整准入", [`${reportRef}:${ref}`]);
-        else admittedEvidence.add(ref);
+    if (!allCriteriaTerminalBlocked) {
+      for (const criterion of snapshot?.criteria ?? []) {
+        const checklist = snapshot?.checklistResults?.find(item => item.itemId === criterion.itemId);
+        if (!checklist || checklist.evidenceRefs.length === 0) {
+          issue("represented_evidence_incomplete", "represented报告验收项缺少准入证据映射", [`${reportRef}:${criterion.itemId}`]);
+          continue;
+        }
+        for (const ref of checklist.evidenceRefs) {
+          const evidence = snapshot?.evidence?.find(item => item.ref === ref);
+          const catalog = evidence ? await tx.sql.get<{ version: number; body: string }>("SELECT version,body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", engagementId, ref) : undefined;
+          const body = catalog ? JSON.parse(catalog.body) as { content_status?: string; integrity_status?: string; content_hash?: string; work_run_id?: string; attempt_id?: string } : undefined;
+          const evidenceSource = manifest.entries.find(entry => entry.kind === "evidence" && entry.sourceId === ref && entry.inclusion === "included");
+          const privateRunOk = !body?.work_run_id || body.work_run_id === row.run_id && body.attempt_id === row.attempt_id;
+          const admitted = Boolean(evidence && evidence.declaredHash !== null && evidence.hash === evidence.declaredHash && body?.content_status === "available" && body?.integrity_status === "verified" && body.content_hash === evidence.hash && privateRunOk && evidenceSource && evidenceSource.contentDigest === evidence.hash && evidenceSource.revision === String(catalog?.version));
+          if (!admitted) issue("represented_evidence_not_admitted", "represented报告证据未完整准入", [`${reportRef}:${ref}`]);
+          else admittedEvidence.add(ref);
+        }
       }
     }
     const fullyVerified = allCriteriaVerified && expectedItems.length > 0 && (snapshot?.criteria ?? []).every(criterion => {
       const checklist = snapshot?.checklistResults?.find(item => item.itemId === criterion.itemId);
       return Boolean(checklist?.evidenceRefs.length) && checklist!.evidenceRefs.every(ref => admittedEvidence.has(ref));
     });
-    if (!fullyVerified) issue("represented_report_not_fully_verified", "represented报告必须全部criteria verified且证据完整准入", [reportRef]);
+    if (!fullyVerified && !allCriteriaTerminalBlocked) issue("represented_report_not_fully_verified", "represented报告必须全部criteria verified且证据完整准入", [reportRef]);
     represented.set(reportRef, { fullyVerified, reviewRefs: completed.map(item => `${row.review_case_id}@${item.result_digest}`), admittedEvidence });
   }
 

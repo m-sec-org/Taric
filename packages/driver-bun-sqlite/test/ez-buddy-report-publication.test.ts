@@ -425,3 +425,72 @@ test("QA行政授权拒绝未登记的审核身份", async () => {
     await expect(authorize(base, "qa", "未登记QA主体")).rejects.toMatchObject({ code: "qa_not_independent" });
   });
 }, 90_000);
+
+test("verified_blocked 分工的阻断报告允许零Finding通过QA，但禁止产出正式Finding", async () => {
+  await withEbAuthority(async f => {
+    const ready = await prepareSuccessfulReview(f);
+    const { p, local, report, evidence, accepted, query, frozen, snapshot, input, execution } = ready;
+    const blockedResult = { ...ready.result, items: [{ itemId: "criterion:1", verdict: "blocked" as const }] };
+    await local.dispatch("eb.review.execution.begin", local.host, { engagementId: p.engagementId, requestId: uuidv7(), executionId: input.executionId, execution });
+    await local.dispatch("eb.review.execution.result", local.host, { engagementId: p.engagementId, requestId: uuidv7(), executionId: input.executionId, expectedRevision: 0, result: blockedResult });
+    const reviewerStop = await claimEbStop(local, { execution });
+    await ackEbEffect(local, reviewerStop.target, reviewerStop.claim);
+    const manager = await currentEbManager(local);
+    const solverTarget = { ...manager, effectId: String(accepted.stopEffectId), runId: report.execution.fence.runId, kind: "stop" as const, fence: report.execution.fence };
+    const solverClaim = await local.dispatch("eb.effect.claim", local.host, { ...solverTarget, requestId: uuidv7() });
+    const proof = await physicalProof(local);
+    await local.dispatch("eb.effect.ack", local.host, signEbPhysical("eb.effect.ack", { ...solverTarget, requestId: uuidv7(), claimRef: solverClaim.claimRef, physicalIdentity: { state: "unbound" }, status: "applied" as const, proof }));
+    const assignment = await local.dispatch("eb.assignment.query", local.host, { engagementId: p.engagementId, assignmentId: snapshot.assignmentId });
+    const decision = { version: 1, decisionId: uuidv7(), revision: 1, kind: "stop" as const, assignmentId: snapshot.assignmentId, reviewCaseId: query.reviewCaseId, snapshotHash: frozen.snapshotHash, reason: "受限于策略脱敏确认阻断" };
+    await local.dispatch("eb.assignment.decision.apply", local.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedAssignmentRevision: assignment.revision, decision, physicalStop: { assignmentId: snapshot.assignmentId, decisionId: decision.decisionId, runId: snapshot.solverFence.runId, attemptId: snapshot.solverFence.attemptId, generation: snapshot.solverFence.generation, managerEpoch: snapshot.solverFence.managerEpoch, ...proof.observation } });
+    const updatedAssignment = await local.dispatch("eb.assignment.query", local.host, { engagementId: p.engagementId, assignmentId: snapshot.assignmentId });
+    expect(updatedAssignment.phase).toBe("verified_blocked");
+    const planner = await prepareDecisionFor(f, p, "seal_ready");
+    const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
+    const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
+    await ackEbEffect(local, plannerStop.target, plannerStop.claim);
+    let control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const preflight = await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration });
+    expect(preflight.residuals).toHaveLength(1);
+    const residual = preflight.residuals[0]!;
+    await local.dispatch("eb.residual.disposition", p.actor, {
+      engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: control.revision,
+      kind: residual.kind, subjectId: residual.subjectId, subjectRevision: residual.subjectRevision,
+      reason: "确认策略阻断并保留限制说明", evidenceRefs: [evidence.content_ref],
+      limitations: ["策略脱敏导致无法校验响应头"], approvedPolicyDigest: digest({ policy: "blocked-qa-test" }), expiresAt: null,
+    });
+    control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const preflightAfter = await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration });
+    expect(preflightAfter.blockers).toEqual([]);
+    const sealed = await local.dispatch("eb.finalization.seal", p.host, {
+      requestId: "封板请求:阻断报告", expectedRevision: control.revision, engagementId: p.engagementId,
+      executionGeneration: control.executionGeneration, scopeRevision: planner.request.decision.scopeRevision,
+      taskManifestRevision: planner.request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0,
+      residualManifestDigest: preflightAfter.residualManifestDigest, plannerDecisionRef: plannerReceipt.decisionId,
+    });
+    const manifest = await local.dispatch("eb.source.query", p.host, { engagementId: p.engagementId, executionGeneration: sealed.executionGeneration });
+    const coverage = await local.dispatch("eb.coverage.query", p.host, { engagementId: p.engagementId, scopeRevision: planner.request.decision.scopeRevision, planRevision: planner.request.decision.planRevision }) as { bindings: Array<{ cellId: string; assetId: string; testItemId: string; status: string }> };
+    const base = { ...ready, result: blockedResult, planner, sealed, manifest, coverage } as unknown as Awaited<ReturnType<typeof sealSuccessfulReview>>;
+    const reportRef = `${snapshot.reportId}@${accepted.reportRevision}`;
+
+    // 1) 阻断报告若强行引用为正式 Finding，QA 必须拒绝
+    const forgedFindingIr = buildIr(base, 1, evidence.content_ref, reportRef);
+    const forgedQa = await qaFixture(base, forgedFindingIr);
+    expect(forgedQa.status).toBe("qa_failed");
+    expect(forgedQa.issues).toContainEqual(expect.objectContaining({ code: "finding_report_not_fully_verified", sourceRefs: [reportRef] }));
+
+    // 2) 零 Finding + 保留阻断覆盖与限制说明的新修订必须通过 QA
+    const validBlockedIr = { ...buildIr(base, 2, evidence.content_ref, reportRef), findings: [], summary: { ...forgedFindingIr.summary, findings: 0 }, remediation: [] };
+    const writerAuth = await authorize(base, "writer");
+    const qaAuth = await authorize(base, "qa", "QA独立审核员");
+    const markdown = renderAuthorityMarkdown(validBlockedIr as never);
+    const writerReq = { requestId: uuidv7(), expectedRevision: sealed.revision + 2, engagementId: p.engagementId, ir: validBlockedIr, markdownBase64: Buffer.from(markdown).toString("base64"), markdownDigest: sha256(markdown), renderDigest: digest(validBlockedIr as never), createdAt: new Date().toISOString() };
+    const writerExec = await job(local, "writer", String(writerAuth.processingAuthorizationRef), writerReq as unknown as JsonObject);
+    await local.dispatch("eb.report.writer.commit", p.host, { ...writerReq, execution: writerExec });
+    const artifact = await local.dispatch("eb.report.revision.query", p.host, { engagementId: p.engagementId, finalReportRevision: 2 });
+    const qaReq = { requestId: uuidv7(), expectedRevision: sealed.revision + 3, engagementId: p.engagementId, finalReportRevision: 2, executionGeneration: sealed.executionGeneration, sourceManifestDigest: sealed.sourceManifestDigest, artifactRef: artifact.artifactRef, artifactDigest: artifact.artifactDigest, qaPrincipalId: "QA独立审核员", reviewerApprovalId: String(qaAuth.processingAuthorizationRef) };
+    const qaExec = await job(local, "qa", String(qaAuth.processingAuthorizationRef), qaReq as unknown as JsonObject);
+    const validQa = await local.dispatch("eb.report.qa.commit", p.host, { ...qaReq, execution: qaExec });
+    expect(validQa).toMatchObject({ status: "qa_passed", issues: [] });
+  });
+}, 90_000);
