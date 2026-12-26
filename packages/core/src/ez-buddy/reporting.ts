@@ -518,10 +518,11 @@ export async function recordResidualDisposition(tx: EbTransaction, principal: Eb
     const body = artifact ? JSON.parse(artifact.body) as { content_status?: unknown; integrity_status?: unknown } : undefined;
     if (!body || body.content_status !== "available" || body.integrity_status !== "verified") throw new DomainError("residual_incomplete", "残余处置证据原文不可复核");
   }
-  await tx.sql.run(
+  const changed = await tx.sql.run(
     "UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=?",
     input.engagementId, input.expectedRevision,
   );
+  if (changed.changes !== 1) throw new DomainError("stale_version", "残余处置控制面并发冲突");
   await tx.sql.run(
     "INSERT INTO eb_residual_dispositions(disposition_id,engagement_id,subject_id,subject_revision,operator_id,request_id,body) VALUES(?,?,?,?,?,?,?)",
     uuidv7(), input.engagementId, input.subjectId, input.subjectRevision, principal.id, input.requestId, JSON.stringify(input),
@@ -645,8 +646,18 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
   const assets = new Set(coverage.bindings.map(cell => cell.assetId)), testItems = new Set(coverage.bindings.map(cell => cell.testItemId));
   const blockers = coverage.bindings.filter(cell => cell.status === "blocked").length;
   if (ir.summary.assets !== assets.size || ir.summary.testItems !== testItems.size || ir.summary.findings !== ir.findings.length || ir.summary.blockers !== blockers) issue("summary_mismatch", "报告摘要必须由权威覆盖事实派生", ["summary"]);
-  const limitations = [...coverage.bindings.filter(cell => cell.status !== "tested" && cell.status !== "not_applicable").map(cell => `coverage:${cell.cellId}:${cell.status}`), ...manifest.entries.filter(entry => entry.inclusion === "excluded" || entry.inclusion === "unresolved").map(entry => `source:${entry.sourceId}:${entry.inclusion}`)].sort();
+  const isConsolidatedLeadEntry = (entry: EbSourceEntry) => entry.kind === "candidate" && entry.inclusion === "excluded" && entry.sourceId.startsWith("lead:");
+  const limitations = [...coverage.bindings.filter(cell => cell.status !== "tested" && cell.status !== "not_applicable").map(cell => `coverage:${cell.cellId}:${cell.status}`), ...manifest.entries.filter(entry => (entry.inclusion === "excluded" || entry.inclusion === "unresolved") && !isConsolidatedLeadEntry(entry)).map(entry => `source:${entry.sourceId}:${entry.inclusion}`)].sort();
   if (JSON.stringify(ir.limitations) !== JSON.stringify(limitations)) issue("limitation_mismatch", "限制说明必须由权威覆盖与来源状态派生", ["limitations"]);
+  const expectedConsolidatedLeads = [...new Set(manifest.entries.filter(isConsolidatedLeadEntry).map(entry => entry.sourceId))].sort();
+  const actualConsolidatedLeads = ir.audit.consolidatedLeadRefs;
+  if (actualConsolidatedLeads !== undefined) {
+    if (!Array.isArray(actualConsolidatedLeads) || JSON.stringify(actualConsolidatedLeads) !== JSON.stringify(expectedConsolidatedLeads)) {
+      issue("consolidated_leads_mismatch", "已归并线索引用必须由冻结来源清单派生", ["audit.consolidatedLeadRefs"]);
+    }
+  } else if (expectedConsolidatedLeads.length > 0) {
+    issue("consolidated_leads_mismatch", "已归并线索引用必须从限制说明分离并记录于 audit.consolidatedLeadRefs", ["audit.consolidatedLeadRefs"]);
+  }
 
   const represented = new Map<string, { fullyVerified: boolean; reviewRefs: string[]; admittedEvidence: Set<string> }>();
   let originalReviewer: string | null = null;
@@ -729,10 +740,32 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
     if (finding.status !== "verified") issue("finding_not_verified", "正式Finding必须为verified", [finding.findingId]);
     if (finding.confidence === "unknown") issue("finding_confidence_unknown", "Finding置信度不能为unknown", [finding.findingId]);
     if (finding.assetRefs.length === 0) issue("finding_asset_missing", "Finding缺少资产绑定", [finding.findingId]);
-    const findingCells = finding.coverageCellRefs.map(ref => coverage.bindings.find(cell => cell.cellId === ref));
-    if (findingCells.length === 0 || findingCells.some(cell => !cell) || new Set(finding.coverageCellRefs).size !== finding.coverageCellRefs.length) issue("finding_coverage_mismatch", "Finding覆盖必须为权威覆盖内非空唯一集合", [finding.findingId]);
-    const expectedAssets = [...new Set(findingCells.flatMap(cell => cell ? [cell.assetId] : []))].sort();
-    if (new Set(finding.assetRefs).size !== finding.assetRefs.length || JSON.stringify([...finding.assetRefs].sort()) !== JSON.stringify(expectedAssets)) issue("finding_asset_mismatch", "Finding资产必须精确对应其权威覆盖", [finding.findingId]);
+    const reportManifests = new Map<string, { species?: unknown; assetScope?: unknown; coverageCellRefs?: unknown } | null>();
+    for (const reportRef of finding.reportRefs) {
+      const row = await tx.sql.get<{ assignment_id: string; task_manifest: string }>("SELECT a.assignment_id,a.task_manifest FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?", engagementId, reportRef);
+      reportManifests.set(reportRef, row ? JSON.parse(row.task_manifest) as { species?: unknown; assetScope?: unknown; coverageCellRefs?: unknown } : null);
+    }
+    const isAdaptiveFinding = finding.coverageCellRefs.length === 0
+      && finding.reportRefs.length > 0
+      && finding.reportRefs.every(reportRef => reportManifests.get(reportRef)?.species === "adaptive");
+    if (isAdaptiveFinding) {
+      const scopes = finding.reportRefs.map(reportRef => {
+        const raw = reportManifests.get(reportRef)?.assetScope;
+        return Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string" && value.length > 0) : [];
+      });
+      if (
+        finding.assetRefs.length === 0
+        || new Set(finding.assetRefs).size !== finding.assetRefs.length
+        || scopes.some(scope => scope.length === 0 || !finding.assetRefs.every(asset => scope.includes(asset)))
+      ) {
+        issue("finding_asset_mismatch", "adaptive Finding资产必须唯一且属于绑定adaptive分派的冻结assetScope", [finding.findingId]);
+      }
+    } else {
+      const findingCells = finding.coverageCellRefs.map(ref => coverage.bindings.find(cell => cell.cellId === ref));
+      if (findingCells.length === 0 || findingCells.some(cell => !cell) || new Set(finding.coverageCellRefs).size !== finding.coverageCellRefs.length) issue("finding_coverage_mismatch", "Finding覆盖必须为权威覆盖内非空唯一集合", [finding.findingId]);
+      const expectedAssets = [...new Set(findingCells.flatMap(cell => cell ? [cell.assetId] : []))].sort();
+      if (new Set(finding.assetRefs).size !== finding.assetRefs.length || JSON.stringify([...finding.assetRefs].sort()) !== JSON.stringify(expectedAssets)) issue("finding_asset_mismatch", "Finding资产必须精确对应其权威覆盖", [finding.findingId]);
+    }
     if (!finding.title || !finding.impact || !finding.reproduction || !finding.remediation) issue("finding_field_missing", "Finding事实字段缺失", [finding.findingId]);
     const evidenceSet = new Set(finding.evidenceRefs);
     if (evidenceSet.size !== finding.evidenceRefs.length) issue("finding_evidence_duplicate", "Finding证据引用重复", [finding.findingId]);
@@ -745,9 +778,11 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
       if (facts && !facts.fullyVerified) issue("finding_report_not_fully_verified", "Finding报告未全部verified", [reportRef]);
       if (facts && JSON.stringify([...reviewSet].sort()) !== JSON.stringify(facts.reviewRefs.sort())) issue("finding_review_mismatch", "reviewVerdictRefs必须是review_case_id加结果摘要", [finding.findingId]);
       if (facts && (finding.evidenceRefs.length === 0 || !finding.evidenceRefs.every(ref => facts.admittedEvidence.has(ref)))) issue("finding_evidence_not_admitted", "Finding证据未通过represented报告verified checklist准入", [finding.findingId]);
-      const row = await tx.sql.get<{ assignment_id: string; task_manifest: string }>("SELECT a.assignment_id,a.task_manifest FROM eb_reports r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.report_id||'@'||r.report_revision=?", engagementId, reportRef);
-      const cells = row && Array.isArray(JSON.parse(row.task_manifest).coverageCellRefs) ? JSON.parse(row.task_manifest).coverageCellRefs as string[] : [];
-      if (!finding.coverageCellRefs.every(cell => cells.includes(cell)) || new Set(finding.coverageCellRefs).size !== finding.coverageCellRefs.length) issue("finding_coverage_mismatch", "Finding覆盖不属于报告分派", [finding.findingId]);
+      if (!isAdaptiveFinding) {
+        const manifestObj = reportManifests.get(reportRef);
+        const cells = manifestObj && Array.isArray(manifestObj.coverageCellRefs) ? manifestObj.coverageCellRefs as string[] : [];
+        if (!finding.coverageCellRefs.every(cell => cells.includes(cell)) || new Set(finding.coverageCellRefs).size !== finding.coverageCellRefs.length) issue("finding_coverage_mismatch", "Finding覆盖不属于报告分派", [finding.findingId]);
+      }
     }
   }
   for (const remediation of ir.remediation) {
