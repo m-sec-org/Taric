@@ -295,3 +295,173 @@ test("dispatch_adaptive 拒绝越界 assetScope、超额预算与并发超限", 
     credentialRefs: [],
   })).toThrow(ContractValidationError);
 });
+
+test("dispatch_adaptive 强制校验冻结快照资产版本、coverageProof 与前置/证据/上下文归属", async () => {
+  // 1) 资产版本变化 -> stale_version
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 2 });
+    const assetId = p.assets.assets[0]!.assetId;
+    const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive", {
+      content: makeAdaptiveContent([assetId]),
+    }, queued);
+    const assetRecord = await f.store.get(assetId);
+    await f.store.compareAndSet(assetId, Number(assetRecord!.version), { tags: ["drifted"] }, "L2");
+    await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({
+      code: "stale_version",
+      message: expect.stringContaining("版本已变化"),
+    });
+  });
+
+  // 2) coverageProof.manifestRef 不一致 -> conflict
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 2 });
+    const assetId = p.assets.assets[0]!.assetId;
+    const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive", {
+      content: makeAdaptiveContent([assetId]),
+    }, queued);
+    const originalManifest = await f.store.get(p.projected.manifestRef);
+    const { id: _oldId, trust_level: _t, display_id: _did, version: _v, created_at: _c, updated_at: _u, display_seq: _d, committed_seq: _s, ...manifestBody } = originalManifest as Record<string, unknown>;
+    const replacementManifest = await f.store.createRecord(manifestBody as unknown as NonNullable<typeof originalManifest>, "L2");
+    await f.driver.run(
+      "UPDATE eb_coverage_projections SET manifest_ref=? WHERE engagement_id=?",
+      replacementManifest.id,
+      p.engagementId,
+    );
+    await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("覆盖清单与冻结快照不符"),
+    });
+  });
+
+  // 3) 不存在或跨项目 predecessorAssignmentIds -> authorization_error
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 2 });
+    const assetId = p.assets.assets[0]!.assetId;
+    const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive", {
+      content: makeAdaptiveContent([assetId], { predecessorAssignmentIds: [uuidv7()] }),
+    }, queued);
+    await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({
+      code: "authorization_error",
+    });
+  });
+
+  // 4) 不存在或跨项目 priorEvidenceRefs -> authorization_error
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 2 });
+    const assetId = p.assets.assets[0]!.assetId;
+    const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive", {
+      content: makeAdaptiveContent([assetId], { priorEvidenceRefs: [`artifact:foreign:${uuidv7()}`] }),
+    }, queued);
+    await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({
+      code: "authorization_error",
+    });
+  });
+
+  // 5) 不存在或非 operator_context 的 contextIds -> authorization_error
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 2 });
+    const assetId = p.assets.assets[0]!.assetId;
+    const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive", {
+      content: makeAdaptiveContent([assetId], { contextIds: [assetId] }),
+    }, queued);
+    await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({
+      code: "authorization_error",
+    });
+  });
+});
+
+test("state-fold 对多资产 adaptive 分派保护全部 assetScope、回填 terminalByAsset 并保留 species/assetScope", async () => {
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 2, assetCount: 2 });
+    const sortedAssets = p.assets.assets.map(a => a.assetId).sort();
+    const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive", {
+      content: makeAdaptiveContent(sortedAssets),
+    }, queued);
+    const receipt = await f.dispatch("eb.planner.commit", p.host, request);
+    const assignmentId = receipt.effect.assignmentId as string;
+
+    // 确认前一规划执行已物理停止，并把已有资产节点标记为旧轮次以验证保护逻辑确实重新激活全部 assetScope 资产
+    const priorLaunch = await f.driver.get<{ fence_body: string; manager_epoch: number; identity_body: string; identity_hash: string }>(
+      "SELECT fence_body,manager_epoch,identity_body,identity_hash FROM eb_runtime_effects WHERE engagement_id=? AND run_id=? AND kind='launch'",
+      p.engagementId,
+      request.execution.fence.runId,
+    );
+    await f.driver.run(
+      "INSERT INTO eb_runtime_effects(effect_id,engagement_id,assignment_id,run_id,attempt_id,fence_body,kind,status,manager_epoch,request_revision,identity_body,identity_hash,idempotency_key,receipt_ref,applied_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      uuidv7(),
+      p.engagementId,
+      null,
+      request.execution.fence.runId,
+      request.execution.fence.attemptId,
+      priorLaunch!.fence_body,
+      "stop",
+      "applied",
+      priorLaunch!.manager_epoch,
+      receipt.currentControlRevision,
+      priorLaunch!.identity_body,
+      priorLaunch!.identity_hash,
+      `stop:${request.execution.fence.attemptId}`,
+      `receipt:${uuidv7()}`,
+      new Date().toISOString(),
+    );
+    await f.driver.run("UPDATE eb_state_fold_nodes SET last_active_round=0 WHERE engagement_id=? AND node_kind='asset'", p.engagementId);
+
+    // 触发新快照同步 state-fold 节点（此时 adaptive 分派仍在 queued，应同时保护 assetScope 全部资产）
+    f.setClock(new Date(Date.parse(queued.nextTickAt) + 1000).toISOString());
+    const auth2 = await p.call("eb.processing.authorize", p.authorizationInput);
+    const ctrl2 = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const tick2 = await f.dispatch("eb.planner.tick", p.host, {
+      version: "eb.planner.tick/1",
+      engagementId: p.engagementId,
+      requestId: uuidv7(),
+      managerEpoch: ctrl2.managerEpoch,
+      recoveryIncarnation: ctrl2.recoveryIncarnation,
+      executionGeneration: ctrl2.executionGeneration,
+      processingAuthorizationRef: auth2.processingAuthorizationRef,
+      policyDigest: p.authorizationInput.policyDigest,
+    });
+    expect(tick2.outcome).toBe("queued");
+    const activeState = await f.driver.get<{ planning_round: number }>("SELECT planning_round FROM eb_state_fold_state WHERE engagement_id=?", p.engagementId);
+    for (const assetId of sortedAssets) {
+      const node = await f.driver.get<{ last_active_round: number }>(
+        "SELECT last_active_round FROM eb_state_fold_nodes WHERE engagement_id=? AND node_id=?",
+        p.engagementId,
+        `asset:${assetId}`,
+      );
+      expect(node?.last_active_round).toBe(activeState!.planning_round);
+    }
+
+    // 模拟多资产 adaptive 分派结案后再次创建快照（通过 eb.planner.snapshot mode=create）
+    await f.driver.run("UPDATE eb_assignments SET phase='verified_complete' WHERE assignment_id=?", assignmentId);
+    await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", receipt.effect.jobId);
+    await f.dispatch("eb.planner.snapshot", p.host, {
+      engagementId: p.engagementId,
+      mode: "create",
+      requestId: uuidv7(),
+      processingAuthorizationRef: auth2.processingAuthorizationRef,
+      policyDigest: p.authorizationInput.policyDigest,
+      limit: 20,
+    });
+    for (const assetId of sortedAssets) {
+      const assetNode = await f.driver.get<{ body: string }>(
+        "SELECT body FROM eb_state_fold_nodes WHERE engagement_id=? AND node_id=?",
+        p.engagementId,
+        `asset:${assetId}`,
+      );
+      const parsed = JSON.parse(assetNode!.body) as { terminalAssignmentIds: string[] };
+      expect(parsed.terminalAssignmentIds).toContain(assignmentId);
+    }
+    const assignmentNode = await f.driver.get<{ body: string }>(
+      "SELECT body FROM eb_state_fold_nodes WHERE engagement_id=? AND node_id=?",
+      p.engagementId,
+      `assignment:${assignmentId}`,
+    );
+    const parsedAssignment = JSON.parse(assignmentNode!.body) as {
+      assignment: { species?: string; assetScope?: string[]; coverageCellRefs: string[] };
+    };
+    expect(parsedAssignment.assignment.species).toBe("adaptive");
+    expect(parsedAssignment.assignment.assetScope).toEqual(sortedAssets);
+    expect(parsedAssignment.assignment.coverageCellRefs).toEqual([]);
+  });
+});
+

@@ -57,6 +57,17 @@ function summaryView(row: SummaryRow, engagementId: string): EbStateFoldSummaryV
   };
 }
 
+function resolveAssignmentAssetIds(
+  cells: readonly string[],
+  rawAssetScope: unknown,
+  cellToAsset: ReadonlyMap<string, string>,
+): string[] {
+  const fromCells = [...new Set(cells.map(cell => cellToAsset.get(cell)).filter((id): id is string => Boolean(id)))].sort();
+  if (fromCells.length > 0) return fromCells;
+  if (!Array.isArray(rawAssetScope)) return [];
+  return [...new Set(rawAssetScope.filter((id): id is string => typeof id === "string" && id.trim().length > 0))].sort();
+}
+
 /**
  * 在每个新冻结 Planner 快照创建时推进 planningRound 并同步状态图节点。
  * 轮次只由“新冻结快照”这一已提交事实推进；幂等重放、重试与折叠失败都不推进轮次。
@@ -96,24 +107,22 @@ export async function syncStateFoldNodes(tx: EbTransaction, engagementId: string
   const leadProtection = await undigestedLeadProtection(tx, engagementId);
   const protectedAssets = new Set<string>(leadProtection.protectedAssetIds);
   const protectedAssignments = new Set<string>(leadProtection.protectedAssignmentIds);
-  const assignmentAsset = new Map<string, string | null>();
+  const assignmentAssets = new Map<string, string[]>();
   for (const item of items) if (item.domain === "assignment") {
     const value = item.value as JsonObject;
     const cells = Array.isArray(value.coverageCellRefs) ? value.coverageCellRefs as string[] : [];
-    const scopeFallback = Array.isArray(value.assetScope) && typeof value.assetScope[0] === "string" ? value.assetScope[0] : null;
-    const assetId = cells.map(cell => cellToAsset.get(cell)).find((id): id is string => Boolean(id)) ?? scopeFallback;
-    assignmentAsset.set(String(value.assignmentId), assetId);
+    const assetIds = resolveAssignmentAssetIds(cells, value.assetScope, cellToAsset);
+    assignmentAssets.set(String(value.assignmentId), assetIds);
     if (!TERMINAL_PHASES.includes(String(value.phase))) {
       protectedAssignments.add(String(value.assignmentId));
-      if (assetId) protectedAssets.add(assetId);
+      for (const assetId of assetIds) protectedAssets.add(assetId);
     }
   }
   for (const item of items) if (item.domain === "review") {
     const value = item.value as JsonObject;
     const assignmentId = String(value.assignmentId);
     protectedAssignments.add(assignmentId);
-    const assetId = assignmentAsset.get(assignmentId);
-    if (assetId) protectedAssets.add(assetId);
+    for (const assetId of assignmentAssets.get(assignmentId) ?? []) protectedAssets.add(assetId);
   }
   // 已结案 Assignment 直接来自权威表（冻结快照 items 已排除它们），构成可折叠历史节点。
   const terminalAssignments = await sql.all<{ assignment_id: string; job_id: string; scope_revision: string; phase: string; revision: number; deadline_at: string; task_manifest: string }>(
@@ -128,18 +137,24 @@ export async function syncStateFoldNodes(tx: EbTransaction, engagementId: string
     candidates.push({ nodeId: `asset:${assetId}`, nodeKind: "asset", assetId, body, protected: protectedAssets.has(assetId) });
   }
   for (const assignment of terminalAssignments) {
-    const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs?: string[]; assetScope?: string[] };
+    const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs?: string[]; species?: string; assetScope?: string[] };
     const cells = Array.isArray(manifest.coverageCellRefs) ? manifest.coverageCellRefs : [];
-    const scopeFallback = Array.isArray(manifest.assetScope) && typeof manifest.assetScope[0] === "string" ? manifest.assetScope[0] : null;
-    const assetId = cells.map(cell => cellToAsset.get(cell)).find((id): id is string => Boolean(id)) ?? scopeFallback;
-    if (assetId) {
+    const assetIds = resolveAssignmentAssetIds(cells, manifest.assetScope, cellToAsset);
+    const primaryAssetId = assetIds[0] ?? null;
+    for (const assetId of assetIds) {
       const list = terminalByAsset.get(assetId) ?? [];
       list.push(assignment.assignment_id);
       terminalByAsset.set(assetId, list);
     }
     const review = await sql.get<{ review_case_id: string; phase: string }>("SELECT review_case_id,phase FROM eb_review_cases WHERE engagement_id=? AND assignment_id=?", engagementId, assignment.assignment_id);
-    const body = { assignment: { assignmentId: assignment.assignment_id, jobId: assignment.job_id, scopeRevision: assignment.scope_revision, phase: assignment.phase, revision: assignment.revision, deadlineAt: assignment.deadline_at, coverageCellRefs: cells }, review: review ? { reviewCaseId: review.review_case_id, phase: review.phase } : null, boardItems: boardByAssignment.get(assignment.assignment_id) ?? [] };
-    candidates.push({ nodeId: `assignment:${assignment.assignment_id}`, nodeKind: "assignment", assetId, body, protected: protectedAssignments.has(assignment.assignment_id) });
+    const adaptiveFields: JsonObject = manifest.species === "adaptive"
+      ? {
+          species: "adaptive",
+          ...(Array.isArray(manifest.assetScope) ? { assetScope: assetIds } : {}),
+        }
+      : {};
+    const body = { assignment: { assignmentId: assignment.assignment_id, jobId: assignment.job_id, scopeRevision: assignment.scope_revision, phase: assignment.phase, revision: assignment.revision, deadlineAt: assignment.deadline_at, coverageCellRefs: cells, ...adaptiveFields }, review: review ? { reviewCaseId: review.review_case_id, phase: review.phase } : null, boardItems: boardByAssignment.get(assignment.assignment_id) ?? [] };
+    candidates.push({ nodeId: `assignment:${assignment.assignment_id}`, nodeKind: "assignment", assetId: primaryAssetId, body, protected: protectedAssignments.has(assignment.assignment_id) });
   }
   // 资产节点 body 含 terminalAssignmentIds，需在终结分派收集完成后重算。
   for (const candidate of candidates) if (candidate.nodeKind === "asset") {

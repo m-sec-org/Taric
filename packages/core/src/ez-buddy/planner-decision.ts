@@ -378,16 +378,61 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     const assets = await queryAssets(tx, principal.engagementId);
     const coverage = await queryCoverage(tx, principal.engagementId, input.scopeRevision, input.planRevision);
     const projection = await queryScopeProjection(tx, principal.engagementId, input.scopeRevision);
+    if (frozen.header.coverageProof.manifestRef !== coverage.manifestRef) {
+      reject("adaptive 派发覆盖清单与冻结快照不符");
+    }
     const sortedAssetScope = [...new Set(content.assetScope)].sort();
     for (const assetId of sortedAssetScope) {
       const asset = assets.find(a => a.assetId === assetId);
       if (!asset || !context.scope.assetIds.includes(assetId)) {
         throw new DomainError("authorization_error", `adaptive 派发资产不在当前 scopeRevision 授权范围内：${assetId}`);
       }
+      const oldAsset = frozen.items.find(item => item.domain === "asset" && item.id === assetId);
+      const assetRecord = await transactionStore(tx).get(assetId);
+      if (oldAsset?.domain !== "asset" || !assetRecord || oldAsset.value.version !== assetRecord.version) {
+        throw new DomainError("stale_version", `adaptive 派发资产不在冻结快照中或版本已变化：${assetId}`);
+      }
       const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
       const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
       if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) {
         throw new DomainError("authorization_error", `adaptive 派发资产不满足当前范围目标及协议：${assetId}`);
+      }
+    }
+    for (const predId of content.predecessorAssignmentIds) {
+      const pred = await tx.sql.get<{ engagement_id: string }>(
+        "SELECT engagement_id FROM eb_assignments WHERE assignment_id=?",
+        predId,
+      );
+      if (!pred || pred.engagement_id !== principal.engagementId) {
+        throw new DomainError("authorization_error", `adaptive 派发前置分派不存在或不属于当前项目：${predId}`);
+      }
+    }
+    for (const ref of content.priorEvidenceRefs) {
+      const inCatalog = await tx.sql.get<{ engagement_id: string }>(
+        "SELECT engagement_id FROM artifact_catalog WHERE content_ref=? AND engagement_id=?",
+        ref,
+        principal.engagementId,
+      );
+      const inRecords = inCatalog
+        ? undefined
+        : await tx.sql.get<{ engagement_id: string }>(
+            "SELECT engagement_id FROM records WHERE id=? AND engagement_id=? AND kind='evidence'",
+            ref,
+            principal.engagementId,
+          );
+      if (!inCatalog && !inRecords) {
+        throw new DomainError("authorization_error", `adaptive 派发历史证据引用不存在或不属于当前项目：${ref}`);
+      }
+    }
+    for (const contextId of content.contextIds) {
+      // Taric 权威库未建 eb_operator_contexts 表；仅接受同项目 records(kind='operator_context') 记录，其余一律 fail-closed 拒绝。
+      const ctxRecord = await tx.sql.get<{ engagement_id: string }>(
+        "SELECT engagement_id FROM records WHERE id=? AND engagement_id=? AND kind='operator_context'",
+        contextId,
+        principal.engagementId,
+      );
+      if (!ctxRecord) {
+        throw new DomainError("authorization_error", `adaptive 派发上下文引用不存在或不属于当前项目：${contextId}`);
       }
     }
     const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
