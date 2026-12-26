@@ -370,3 +370,70 @@ test("launch_gate=open 且恢复项超过单页 limit 时，连续多页完整�
     expect(Number(totalItemsCnt?.cnt)).toBe(Number(initialItemsCnt?.cnt));
   });
 });
+
+test("窄查询复用未耗尽（completed=0）完整快照时不得将其误标为 completed=1", async () => {
+  await withEbAuthority(async f => {
+    const first = await enqueueEbJob(f, "review", { reportId: "窄查询一" });
+    await enqueueEbJob(f, "review", { reportId: "窄查询二" });
+    const exec = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: first.jobId });
+    const sessionId = `worker-${exec.fence.attemptId}`;
+    await f.dispatch("artifact.session.bind", f.host, {
+      engagement_id: f.engagementId,
+      session_id: sessionId,
+      root: `${f.contentRoot}/executions/${exec.fence.attemptId}`,
+      mode: "run-bound",
+      work_run_id: exec.fence.runId,
+      attempt_id: exec.fence.attemptId,
+      generation: exec.fence.generation,
+      owner_host: f.host.id,
+    });
+
+    // 先以 limit=1 创建未耗尽的完整快照（completed=0）
+    const partial = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 1 });
+    expect(partial.hasMore).toBe(true);
+    const beforeNarrow = await f.driver.get<{ completed: number }>(
+      "SELECT completed FROM eb_manager_recovery_snapshots WHERE snapshot_id=?",
+      partial.snapshotId,
+    );
+    expect(beforeNarrow?.completed).toBe(0);
+
+    // 窄查询复用同一未耗尽快照，虽然自身返回 hasMore=false，但绝不能将完整快照误标为 completed=1
+    const narrow = await f.dispatch("eb.manager.recovery.query", f.host, {
+      engagementId: f.engagementId,
+      runId: exec.fence.runId,
+      attemptId: exec.fence.attemptId,
+      sessionId,
+      limit: 100,
+    });
+    expect(narrow.snapshotId).toBe(partial.snapshotId);
+    expect(narrow.hasMore).toBe(false);
+    const afterNarrow = await f.driver.get<{ completed: number }>(
+      "SELECT completed FROM eb_manager_recovery_snapshots WHERE snapshot_id=?",
+      partial.snapshotId,
+    );
+    expect(afterNarrow?.completed).toBe(0);
+
+    const control = await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId });
+    await expect(f.dispatch("eb.manager.recovery.commit", f.host, {
+      engagementId: f.engagementId,
+      requestId: uuidv7(),
+      expectedRevision: control.revision,
+      managerEpoch: control.managerEpoch,
+      recoveryIncarnation: control.recoveryIncarnation,
+      snapshotId: partial.snapshotId,
+      disposition: "quarantine",
+    })).rejects.toMatchObject({ code: "conflict" });
+
+    // 真正通过游标耗尽完整快照后，completed 才推进为 1
+    let page = partial;
+    while (page.cursor) {
+      page = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100, cursor: page.cursor });
+    }
+    expect(page.completeness).toBe("complete");
+    const afterExhaust = await f.driver.get<{ completed: number }>(
+      "SELECT completed FROM eb_manager_recovery_snapshots WHERE snapshot_id=?",
+      partial.snapshotId,
+    );
+    expect(afterExhaust?.completed).toBe(1);
+  });
+});

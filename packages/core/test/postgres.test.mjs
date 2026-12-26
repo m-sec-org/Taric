@@ -117,7 +117,7 @@ test("PostgreSQL 禁用迁移且缺少授权选择布局时在执行前拒绝", 
     await assert.rejects(store.migrate(), (error) => {
       assert.equal(error.code, "unsupported_schema_version");
       assert.equal(error.details.failed_marker, "authority.layout");
-      assert.deepEqual(error.details.missing, ["<redacted>", "<redacted>", "<redacted>"]);
+      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "<redacted>", "<redacted>", "<redacted>"]);
       return true;
     });
     assert.equal(statements.at(-1), "ROLLBACK");
@@ -134,6 +134,7 @@ for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectio
       if (sql.includes("information_schema.columns")) return { rows: [
         { table_name: "metadata", column_name: "value", data_type: "text" },
         { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
+        { table_name: "eb_manager_recovery_snapshots", column_name: "fingerprint", data_type: "text" },
         ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
       ] };
       if (sql.includes("pg_catalog.pg_constraint")) return { rows: overrides === null ? [] : [selectionPrimaryKey(schema, overrides)] };
@@ -164,3 +165,31 @@ for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectio
     } finally { await store.close(); }
   });
 }
+
+test("PostgreSQL 禁用迁移且缺少恢复快照 fingerprint 列时在执行前拒绝", async () => {
+  const statements = [];
+  const schema = "isolated_recovery_fp";
+  const store = new PostgresAuthorityStore({ async query(sql) {
+    statements.push(sql);
+    if (sql.includes("information_schema.columns")) return { rows: [
+      { table_name: "metadata", column_name: "value", data_type: "text" },
+      { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
+      ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
+    ] };
+    if (sql.includes("pg_catalog.pg_constraint")) return { rows: [selectionPrimaryKey(schema)] };
+    if (sql.includes("key='schema_version'")) return { rows: [{ value: SCHEMA_VERSION }] };
+    if (sql.includes("key='storage_format'")) return { rows: [{ value: AUTHORITY_SQL_SCHEMA_VERSION }] };
+    if (sql.includes("key='authority_id'")) return { rows: [{ value: uuidv7() }] };
+    return { rows: [] };
+  } }, { schema, migrate: false });
+  try {
+    await assert.rejects(store.migrate(), (error) => {
+      assert.equal(error.code, "unsupported_schema_version");
+      assert.equal(error.details.failed_marker, "authority.layout");
+      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint"]);
+      return true;
+    });
+    assert.equal(statements.at(-1), "ROLLBACK");
+    assert.equal(statements.some(sql => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(sql)), false);
+  } finally { await store.close(); }
+});

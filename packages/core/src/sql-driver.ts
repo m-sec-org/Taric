@@ -266,9 +266,11 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         const prior = await client.query<{ table_name: string; column_name: string; data_type: string }>("SELECT table_name,column_name,data_type FROM information_schema.columns WHERE table_schema=$1", [this.schema]);
         const metadata = prior.rows.some((row) => row.table_name === "metadata" && row.column_name === "value" && row.data_type === "text");
         const proposals = prior.rows.some((row) => row.table_name === "proposals" && row.column_name === "expected_version");
+        const recoveryFingerprint = prior.rows.some((row) => row.table_name === "eb_manager_recovery_snapshots" && row.column_name === "fingerprint" && row.data_type === "text");
         const missing = [
           ...(metadata ? [] : ["metadata.value"]),
           ...(proposals ? [] : ["proposals.expected_version"]),
+          ...(recoveryFingerprint ? [] : ["eb_manager_recovery_snapshots.fingerprint"]),
           ...await missingPlannerAuthorizationSelectionLayout(client, this.schema, prior.rows),
         ];
         if (missing.length) throw new ContractValidationError("unsupported_schema_version", "PostgreSQL authority storage format is incompatible", compatibilityDiagnosticDetails({ backend: "postgresql", expected: { storage_format: AUTHORITY_SQL_SCHEMA_VERSION, proposal_identity: "v1" }, failed_marker: "authority.layout", missing }));
