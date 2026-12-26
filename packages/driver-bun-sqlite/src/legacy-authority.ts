@@ -315,6 +315,9 @@ function migrateCopy(db: Database): LegacyAuthorityInspection {
   db.exec(AUTHORITY_SQL_TABLES);
   const recoveryColumns = db.prepare("PRAGMA table_info(eb_manager_recovery_snapshots)").all() as Array<{ name: string }>;
   if (!recoveryColumns.some((column) => column.name === "fingerprint")) db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN fingerprint TEXT");
+  const contextRevisionColumns = db.prepare("PRAGMA table_info(eb_context_revisions)").all() as Array<{ name: string }>;
+  if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
+  if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
   rebuildHistory(db);
   db.exec(AUTHORITY_SQL_INDEXES);
   db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS artifact_history_fts USING fts5(content_ref UNINDEXED, normalized_text, tokenize='unicode61')");

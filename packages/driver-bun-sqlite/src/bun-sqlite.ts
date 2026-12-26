@@ -78,6 +78,9 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
         if (!columns.some((column) => column.name === "media_type")) this.db.exec("ALTER TABLE artifact_catalog ADD COLUMN media_type TEXT");
         const recoveryColumns = this.db.prepare("PRAGMA table_info(eb_manager_recovery_snapshots)").all() as Array<{ name: string }>;
         if (!recoveryColumns.some((column) => column.name === "fingerprint")) this.db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN fingerprint TEXT");
+        const contextRevisionColumns = this.db.prepare("PRAGMA table_info(eb_context_revisions)").all() as Array<{ name: string }>;
+        if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) this.db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
+        if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) this.db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
         this.db.exec(AUTHORITY_SQL_INDEXES);
         for (const statement of sqliteTenantLayoutStatements(table => (this.db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name))) this.db.exec(statement);
         assertSqliteTenantBindingsComplete(table => Boolean(this.db.query(`SELECT 1 FROM ${table} WHERE tenant_id='' LIMIT 1`).get()));

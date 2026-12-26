@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { digest, uuidv7 } from "../../core/dist/index.js";
+import { decodeContextRevisionRow, digest, uuidv7 } from "../../core/dist/index.js";
 import { createEbAssignment, enqueueEbJob, readyEbAuthority, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 
 const EXACT_INSTALL_KEYS = ["digest", "messages", "revision", "sessionId", "sourceWatermark"];
@@ -59,14 +59,16 @@ test("context.install 三路径回执精确 5 键、eb_authority_requests 精简
       sourceWatermark: appended.watermark,
     });
 
-    // 校验 eb_context_revisions.body 仍完整保存 messages（非 delta 格式）
-    const revRow = await f.driver.get<{ body: string }>(
-      "SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=1",
+    // 校验 eb_context_revisions 已无损压缩存储且仍完整保存 messages（非 delta 格式）
+    const revRow = await f.driver.get<{ body: string; body_compressed: Uint8Array | null; storage_encoding: string }>(
+      "SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=1",
       f.engagementId,
       sessionId,
     );
     expect(revRow).toBeDefined();
-    const revBody = JSON.parse(revRow!.body) as { messages?: unknown[] };
+    expect(revRow!.storage_encoding).toBe("gzip");
+    expect(revRow!.body).toBe("");
+    const revBody = await decodeContextRevisionRow(revRow!) as { messages?: unknown[] };
     expect(revBody.messages).toEqual(messages);
 
     // 路径 2：同 requestId 幂等重放
@@ -435,5 +437,40 @@ test("窄查询复用未耗尽（completed=0）完整快照时不得将其误标
       partial.snapshotId,
     );
     expect(afterExhaust?.completed).toBe(1);
+  });
+});
+
+test("冷路径窄恢复查询新建完整快照时不得将其误标为 completed=1", async () => {
+  await withEbAuthority(async f => {
+    const first = await enqueueEbJob(f, "review", { reportId: "冷窄查询一" });
+    await enqueueEbJob(f, "review", { reportId: "冷窄查询二" });
+    const exec = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: first.jobId });
+    const sessionId = `worker-${exec.fence.attemptId}`;
+    await f.dispatch("artifact.session.bind", f.host, {
+      engagement_id: f.engagementId,
+      session_id: sessionId,
+      root: `${f.contentRoot}/executions/${exec.fence.attemptId}`,
+      mode: "run-bound",
+      work_run_id: exec.fence.runId,
+      attempt_id: exec.fence.attemptId,
+      generation: exec.fence.generation,
+      owner_host: f.host.id,
+    });
+    await f.driver.run("DELETE FROM eb_manager_recovery_items");
+    await f.driver.run("DELETE FROM eb_manager_recovery_snapshots");
+
+    const narrow = await f.dispatch("eb.manager.recovery.query", f.host, {
+      engagementId: f.engagementId,
+      runId: exec.fence.runId,
+      attemptId: exec.fence.attemptId,
+      sessionId,
+      limit: 100,
+    });
+    expect(narrow.hasMore).toBe(false);
+    const row = await f.driver.get<{ completed: number }>(
+      "SELECT completed FROM eb_manager_recovery_snapshots WHERE snapshot_id=?",
+      narrow.snapshotId,
+    );
+    expect(row?.completed).toBe(0);
   });
 });

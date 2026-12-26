@@ -40,6 +40,7 @@ import type {
 } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { digest, assertJsonValue, canonicalJson } from "./digest.js";
+import { decodeContextRevisionRow, encodeContextRevisionBody, type ContextRevisionStorageRow } from "./context-codec.js";
 import type { EbTransaction } from "./transaction.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
 
@@ -223,9 +224,9 @@ async function readContext(tx: EbTransaction, principal: EbPrincipal, sessionId:
   await ensureHistorySession(tx, principal, sessionId);
   const head = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_context_heads WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
   if (!head) { const empty: JsonValue[] = []; return { sessionId, revision: 0, digest: digest(empty), sourceWatermark: 0, messages: empty }; }
-  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, sessionId, head.revision);
+  const row = await tx.sql.get<ContextRevisionStorageRow>("SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, sessionId, head.revision);
   if (!row) throw new DomainError("conflict", "上下文指针缺少对应修订原文");
-  const body = parseJson<{ sessionId: string; revision: number; sourceWatermark: number; digest: string; messages: JsonValue[]; summaryManifestId?: string; originalEventIds?: string[] }>(row.body, "上下文修订原文");
+  const body = await decodeContextRevisionRow(row) as { sessionId: string; revision: number; sourceWatermark: number; digest: string; messages: JsonValue[]; summaryManifestId?: string; originalEventIds?: string[] };
   if (body.sessionId !== sessionId || body.revision !== head.revision || !Array.isArray(body.messages) || !/^sha256:[a-f0-9]{64}$/.test(body.digest)) throw new DomainError("conflict", "上下文修订原文损坏");
   assertJsonValue(body.messages);
   if (body.digest !== digest(body.messages)) throw new DomainError("conflict", "上下文修订摘要不一致");
@@ -247,9 +248,9 @@ async function hydrateContextInstallResult(tx: EbTransaction, engagementId: stri
     if (digest(messages) !== receiptDigest) throw new DomainError("conflict", "上下文回执摘要不一致");
     return { sessionId, revision: rev, digest: receiptDigest, sourceWatermark: wm, messages };
   }
-  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", engagementId, sessionId, rev);
+  const row = await tx.sql.get<ContextRevisionStorageRow>("SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", engagementId, sessionId, rev);
   if (!row) throw new DomainError("conflict", "上下文回执缺少对应修订原文");
-  const body = parseJson<{ sessionId?: unknown; revision?: unknown; sourceWatermark?: unknown; digest?: unknown; messages?: unknown }>(row.body, "上下文修订原文");
+  const body = await decodeContextRevisionRow(row) as { sessionId?: unknown; revision?: unknown; sourceWatermark?: unknown; digest?: unknown; messages?: unknown };
   if (body.sessionId !== sessionId || body.revision !== rev || body.sourceWatermark !== wm || body.digest !== receiptDigest || !Array.isArray(body.messages)) {
     throw new DomainError("conflict", "上下文修订原文损坏");
   }
@@ -274,9 +275,9 @@ export async function installContext(tx: EbTransaction, principal: EbPrincipal, 
   const currentRevision = current?.revision ?? 0;
   const valueDigest = digest(request.messages);
   if (currentRevision !== request.expectedRevision) {
-    const latest = currentRevision > 0 ? await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", request.engagementId, request.sessionId, currentRevision) : undefined;
+    const latest = currentRevision > 0 ? await tx.sql.get<ContextRevisionStorageRow>("SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", request.engagementId, request.sessionId, currentRevision) : undefined;
     if (latest) {
-      const body = parseJson<{ sessionId?: unknown; revision?: unknown; sourceWatermark?: unknown; digest?: unknown; messages?: unknown }>(latest.body, "上下文修订原文");
+      const body = await decodeContextRevisionRow(latest) as { sessionId?: unknown; revision?: unknown; sourceWatermark?: unknown; digest?: unknown; messages?: unknown };
       if (body.sourceWatermark === request.sourceWatermark && body.digest === valueDigest) {
         if (body.sessionId !== request.sessionId || body.revision !== currentRevision || !Array.isArray(body.messages)) throw new DomainError("conflict", "上下文修订原文损坏");
         assertJsonValue(body.messages);
@@ -292,7 +293,8 @@ export async function installContext(tx: EbTransaction, principal: EbPrincipal, 
   const revision = currentRevision + 1;
   const compactReceipt = { sessionId: request.sessionId, revision, digest: valueDigest, sourceWatermark: request.sourceWatermark };
   const output = { ...compactReceipt, messages: request.messages } satisfies EbContextInstallResult;
-  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body) VALUES(?,?,?,?)", request.engagementId, request.sessionId, revision, JSON.stringify(contextBody(request.sessionId, revision, request.sourceWatermark, request.messages, valueDigest)));
+  const encoded = await encodeContextRevisionBody(contextBody(request.sessionId, revision, request.sourceWatermark, request.messages, valueDigest));
+  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body,body_compressed,storage_encoding) VALUES(?,?,?,?,?,?)", request.engagementId, request.sessionId, revision, encoded.body, Buffer.from(encoded.bodyCompressed.buffer, encoded.bodyCompressed.byteOffset, encoded.bodyCompressed.byteLength), encoded.storageEncoding);
   if (!current) await tx.sql.run("INSERT INTO eb_context_heads(engagement_id,session_id,revision) VALUES(?,?,?)", request.engagementId, request.sessionId, revision);
   else { const changed = await tx.sql.run("UPDATE eb_context_heads SET revision=? WHERE engagement_id=? AND session_id=? AND revision=?", revision, request.engagementId, request.sessionId, currentRevision); if (changed.changes !== 1) throw new DomainError("stale_version", "ContextRevision 并发提交失败"); }
   await rememberRequest(tx, principal, "eb.context.install", request as unknown as JsonObject, compactReceipt as unknown as JsonObject);
@@ -447,7 +449,8 @@ export async function commitContext(tx: EbTransaction, principal: EbPrincipal, r
   if (currentRevision !== request.baseRevision) throw new DomainError("stale_version", "ContextRevision 并发提交失败");
   const revision = currentRevision + 1;
   const output = { sessionId: request.sessionId, revision, digest: digestValue, sourceWatermark: Number(sourceWatermark), messages, summaryManifestId: request.summaryManifestId, originalEventIds } satisfies EbContextCommitResult;
-  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body) VALUES(?,?,?,?)", request.engagementId, request.sessionId, revision, JSON.stringify(contextBody(request.sessionId, revision, Number(sourceWatermark), messages, digestValue, { summaryManifestId: request.summaryManifestId, originalEventIds })));
+  const encoded = await encodeContextRevisionBody(contextBody(request.sessionId, revision, Number(sourceWatermark), messages, digestValue, { summaryManifestId: request.summaryManifestId, originalEventIds }));
+  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body,body_compressed,storage_encoding) VALUES(?,?,?,?,?,?)", request.engagementId, request.sessionId, revision, encoded.body, Buffer.from(encoded.bodyCompressed.buffer, encoded.bodyCompressed.byteOffset, encoded.bodyCompressed.byteLength), encoded.storageEncoding);
   if (!current) await tx.sql.run("INSERT INTO eb_context_heads(engagement_id,session_id,revision) VALUES(?,?,?)", request.engagementId, request.sessionId, revision);
   else { const changed = await tx.sql.run("UPDATE eb_context_heads SET revision=? WHERE engagement_id=? AND session_id=? AND revision=?", revision, request.engagementId, request.sessionId, currentRevision); if (changed.changes !== 1) throw new DomainError("stale_version", "ContextRevision 并发提交失败"); }
   await tx.sql.run("UPDATE eb_history_compactions SET state='committed',context_revision=?,body=? WHERE engagement_id=? AND session_id=? AND operation_id=? AND state='summary_generated'", revision, canonicalJson(output), request.engagementId, request.sessionId, request.operationId);

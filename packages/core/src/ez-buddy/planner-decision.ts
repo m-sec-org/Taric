@@ -3,6 +3,7 @@ import { validateContract, ContractValidationError as DomainError } from "../val
 import { uuidv7 } from "../identity.js";
 import { scopeTargetContains } from "../scope-revision.js";
 import { canonicalJson, digest, providerRequestDigest } from "./digest.js";
+import { decodeContextRevisionRow, type ContextRevisionStorageRow } from "./context-codec.js";
 import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
 import type { EbControlRow } from "./types.js";
@@ -151,9 +152,9 @@ async function inputContext(tx: EbTransaction, principal: EbPrincipal, job: JobR
   const session = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
   const run = job.active_run_ref ? await tx.sql.get<{ generation: number; body: string }>("SELECT generation,body FROM work_runs WHERE run_id=?", job.active_run_ref) : undefined;
   if (!session || session.mode !== "run-bound" || session.owner_host !== principal.id || session.work_run_id !== job.active_run_ref || !run || session.attempt_id !== JSON.parse(run.body).attempt_ref || session.generation !== run.generation) reject("规划模型会话未绑定原执行");
-  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, sessionId, revision);
+  const row = await tx.sql.get<ContextRevisionStorageRow>("SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, sessionId, revision);
   if (!row) reject("规划输入 Context 不存在");
-  const context = JSON.parse(row.body) as { sessionId: string; revision: number; digest: string; sourceWatermark: number; messages: JsonObject[] };
+  const context = await decodeContextRevisionRow(row) as { sessionId: string; revision: number; digest: string; sourceWatermark: number; messages: JsonObject[] };
   const frozen = await frozenPlannerInput(tx, principal, input);
   if (context.sessionId !== sessionId || context.revision !== revision || digest(context.messages) !== context.digest || context.messages.length !== 2 || frozen.prompt.length > 262144) reject("规划输入 Context 不完整或超限");
   const [system, user] = context.messages;
@@ -188,14 +189,14 @@ async function modelEvidence(tx: EbTransaction, principal: EbPrincipal, job: Job
   const context = await inputContext(tx, principal, job, input, evidence.sessionId, evidence.inputContextRevision);
   const settled = await settledAssistant(tx, principal, job, evidence.sessionId, evidence.assistantSequence, evidence.providerAttemptId);
   const head = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_context_heads WHERE engagement_id=? AND session_id=?", principal.engagementId, evidence.sessionId);
-  const outputRow = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, evidence.sessionId, evidence.outputContextRevision);
-  const output = outputRow ? JSON.parse(outputRow.body) : undefined;
+  const outputRow = await tx.sql.get<ContextRevisionStorageRow>("SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, evidence.sessionId, evidence.outputContextRevision);
+  const output = outputRow ? await decodeContextRevisionRow(outputRow) as { sourceWatermark?: unknown; messages?: JsonValue[]; digest?: unknown } : undefined;
   const binding = await tx.sql.get<{ approval_body: string; authorization_ref: string; plan_revision: string }>("SELECT * FROM eb_provider_job_bindings WHERE job_id=?", job.job_id);
   const approval = binding ? JSON.parse(binding.approval_body) : undefined;
   const fence = object(settled.snapshot.fence);
   if (!equal(fence, expectedFence)) reject("规划Provider与原活跃执行栅栏不符");
   const userEvent = evidence.assistantSequence > 1 ? JSON.parse(settled.segments[evidence.assistantSequence - 2]!.body) : undefined;
-  if (!output || head?.revision !== evidence.outputContextRevision || evidence.outputContextRevision !== evidence.inputContextRevision + 1 || output.sourceWatermark !== evidence.assistantSequence || context.sourceWatermark !== evidence.assistantSequence - 1 || !equal(output.messages, [...context.messages, settled.message]) || digest(output.messages) !== output.digest || !userEvent || userEvent.type !== "message_end" || !equal(userEvent.message, context.messages[1]) || !approval || settled.provider.model_digest !== input.modelRef || settled.provider.request_digest !== providerRequestDigest(input.modelRef, context.messages, approval.maxOutputTokens) || binding!.authorization_ref !== input.processingAuthorizationRef || binding!.plan_revision !== input.planRevision || settled.snapshot.authorizationRef !== input.processingAuthorizationRef || fence.runId !== job.active_run_ref || fence.attemptId !== settled.provider.attempt_id || fence.generation !== settled.provider.generation || fence.owner !== principal.id) reject("规划 Context、Provider 请求及执行证据没有连续绑定");
+  if (!output || head?.revision !== evidence.outputContextRevision || evidence.outputContextRevision !== evidence.inputContextRevision + 1 || output.sourceWatermark !== evidence.assistantSequence || context.sourceWatermark !== evidence.assistantSequence - 1 || !Array.isArray(output.messages) || !equal(output.messages, [...context.messages, settled.message]) || digest(output.messages) !== output.digest || !userEvent || userEvent.type !== "message_end" || !equal(userEvent.message, context.messages[1]) || !approval || settled.provider.model_digest !== input.modelRef || settled.provider.request_digest !== providerRequestDigest(input.modelRef, context.messages, approval.maxOutputTokens) || binding!.authorization_ref !== input.processingAuthorizationRef || binding!.plan_revision !== input.planRevision || settled.snapshot.authorizationRef !== input.processingAuthorizationRef || fence.runId !== job.active_run_ref || fence.attemptId !== settled.provider.attempt_id || fence.generation !== settled.provider.generation || fence.owner !== principal.id) reject("规划 Context、Provider 请求及执行证据没有连续绑定");
   return plannerContentFromAssistant(settled.message);
 }
 

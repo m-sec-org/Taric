@@ -17,7 +17,7 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
   const limit = input.limit ?? 50;
   const narrow = [input.runId, input.attemptId, input.sessionId];
   if (narrow.some(value => value !== undefined) && (input.cursor || narrow.some(value => value === undefined))) throw new DomainError("invalid_cursor", "窄恢复查询必须同时提供当前 Run、Attempt 和 Session 且不能携带游标");
-  let snapshot: RecoverySnapshot, domain = "", after = "", reused = false;
+  let snapshot: RecoverySnapshot, domain = "", after = "";
   const narrowParameters: unknown[] = [];
   const narrowClause = input.runId !== undefined && input.attemptId !== undefined && input.sessionId !== undefined
     ? (() => {
@@ -53,7 +53,6 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
       if (control.launch_gate === "open" || reusable.completed === 0 || candidateRows.length <= limit) {
         snapshot = reusable;
         rows = candidateRows;
-        reused = true;
       } else {
         snapshot = await createRecoverySnapshot(tx, principal, control, state);
         rows = await loadRows(snapshot.snapshot_id);
@@ -64,7 +63,7 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
     }
   }
   const selected = rows.slice(0, limit), hasMore = rows.length > limit, last = selected.at(-1);
-  if (!hasMore && (!reused || !narrowClause) && snapshot.completed !== 1) await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET completed=1 WHERE snapshot_id=?", snapshot.snapshot_id);
+  if (!hasMore && !narrowClause && snapshot.completed !== 1) await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET completed=1 WHERE snapshot_id=?", snapshot.snapshot_id);
   const cursor = hasMore && last ? encodeCursor({ operation: "eb.manager.recovery.query", engagementId: principal.engagementId, principalId: principal.id, principalRole: principal.role, snapshotId: snapshot.snapshot_id, readSeq: snapshot.read_seq, domain: last.domain, after: last.item_id }, config) : null;
   return { source: "authority", engagementId: principal.engagementId, snapshotId: snapshot.snapshot_id, readSeq: snapshot.read_seq, managerEpoch: snapshot.manager_epoch, stateConsistency: "snapshot", items: selected.map(row => ({ domain: row.domain, record: JSON.parse(row.body) as JsonObject })), hasMore, cursor, completeness: hasMore ? "partial" : "complete" };
 }

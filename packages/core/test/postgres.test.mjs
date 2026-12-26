@@ -72,6 +72,8 @@ test("shared SQL migrations declare every runtime persistence domain", () => {
   }
   assert.doesNotMatch(sql, /AUTOINCREMENT|jsonb/);
   assert.match(sql, /eb_manager_recovery_snapshots \(snapshot_seq BIGSERIAL PRIMARY KEY, snapshot_id TEXT NOT NULL UNIQUE/);
+  assert.match(sql, /eb_context_revisions \([^)]*body_compressed BYTEA NULL, storage_encoding TEXT NOT NULL DEFAULT 'identity'/);
+  assert.doesNotMatch(sql, /\bBLOB\b/i);
   assert.match(sql, /display_id.*UNIQUE|UNIQUE INDEX.*records_display_id_unique/);
   assert.match(sql, /search_vector tsvector GENERATED ALWAYS/);
   assert.match(sql, /artifact_history_index_fts ON artifact_history_index USING GIN/);
@@ -117,7 +119,7 @@ test("PostgreSQL 禁用迁移且缺少授权选择布局时在执行前拒绝", 
     await assert.rejects(store.migrate(), (error) => {
       assert.equal(error.code, "unsupported_schema_version");
       assert.equal(error.details.failed_marker, "authority.layout");
-      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "<redacted>", "<redacted>", "<redacted>"]);
+      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding", "<redacted>", "<redacted>", "<redacted>"]);
       return true;
     });
     assert.equal(statements.at(-1), "ROLLBACK");
@@ -135,6 +137,8 @@ for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectio
         { table_name: "metadata", column_name: "value", data_type: "text" },
         { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
         { table_name: "eb_manager_recovery_snapshots", column_name: "fingerprint", data_type: "text" },
+        { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
+        { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
         ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
       ] };
       if (sql.includes("pg_catalog.pg_constraint")) return { rows: overrides === null ? [] : [selectionPrimaryKey(schema, overrides)] };
@@ -174,6 +178,8 @@ test("PostgreSQL 禁用迁移且缺少恢复快照 fingerprint 列时在执行�
     if (sql.includes("information_schema.columns")) return { rows: [
       { table_name: "metadata", column_name: "value", data_type: "text" },
       { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
+      { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
+      { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
       ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
     ] };
     if (sql.includes("pg_catalog.pg_constraint")) return { rows: [selectionPrimaryKey(schema)] };
@@ -187,6 +193,35 @@ test("PostgreSQL 禁用迁移且缺少恢复快照 fingerprint 列时在执行�
       assert.equal(error.code, "unsupported_schema_version");
       assert.equal(error.details.failed_marker, "authority.layout");
       assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint"]);
+      return true;
+    });
+    assert.equal(statements.at(-1), "ROLLBACK");
+    assert.equal(statements.some(sql => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(sql)), false);
+  } finally { await store.close(); }
+});
+
+test("PostgreSQL 禁用迁移且缺少 eb_context_revisions 压缩列时在执行前拒绝", async () => {
+  const statements = [];
+  const schema = "isolated_ctx_codec";
+  const store = new PostgresAuthorityStore({ async query(sql) {
+    statements.push(sql);
+    if (sql.includes("information_schema.columns")) return { rows: [
+      { table_name: "metadata", column_name: "value", data_type: "text" },
+      { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
+      { table_name: "eb_manager_recovery_snapshots", column_name: "fingerprint", data_type: "text" },
+      ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
+    ] };
+    if (sql.includes("pg_catalog.pg_constraint")) return { rows: [selectionPrimaryKey(schema)] };
+    if (sql.includes("key='schema_version'")) return { rows: [{ value: SCHEMA_VERSION }] };
+    if (sql.includes("key='storage_format'")) return { rows: [{ value: AUTHORITY_SQL_SCHEMA_VERSION }] };
+    if (sql.includes("key='authority_id'")) return { rows: [{ value: uuidv7() }] };
+    return { rows: [] };
+  } }, { schema, migrate: false });
+  try {
+    await assert.rejects(store.migrate(), (error) => {
+      assert.equal(error.code, "unsupported_schema_version");
+      assert.equal(error.details.failed_marker, "authority.layout");
+      assert.deepEqual(error.details.missing, ["eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding"]);
       return true;
     });
     assert.equal(statements.at(-1), "ROLLBACK");

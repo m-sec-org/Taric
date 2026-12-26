@@ -108,6 +108,9 @@ export class SqliteAuthorityDriver implements AuthoritySqlDriver {
           if (!columns.some((column) => column.name === "media_type")) db.exec("ALTER TABLE artifact_catalog ADD COLUMN media_type TEXT");
           const recoveryColumns = db.prepare("PRAGMA table_info(eb_manager_recovery_snapshots)").all() as Array<{ name: string }>;
           if (!recoveryColumns.some((column) => column.name === "fingerprint")) db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN fingerprint TEXT");
+          const contextRevisionColumns = db.prepare("PRAGMA table_info(eb_context_revisions)").all() as Array<{ name: string }>;
+          if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
+          if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
           db.exec(AUTHORITY_SQL_INDEXES);
           for (const statement of sqliteTenantLayoutStatements(table => (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name))) db.exec(statement);
           assertSqliteTenantBindingsComplete(table => Boolean(db.prepare(`SELECT 1 FROM ${table} WHERE tenant_id='' LIMIT 1`).get()));
@@ -254,8 +257,10 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         }
         await client.query(`CREATE SCHEMA IF NOT EXISTS ${this.quotedSchema}`);
         await client.query(`SET LOCAL search_path TO ${this.quotedSchema},pg_catalog`);
-        await client.query(AUTHORITY_SQL_TABLES.replace("commit_seq INTEGER PRIMARY KEY AUTOINCREMENT", "commit_seq BIGINT PRIMARY KEY").replace("id INTEGER PRIMARY KEY AUTOINCREMENT", "id BIGSERIAL PRIMARY KEY").replace("snapshot_seq INTEGER PRIMARY KEY AUTOINCREMENT", "snapshot_seq BIGSERIAL PRIMARY KEY"));
+        await client.query(AUTHORITY_SQL_TABLES.replace("commit_seq INTEGER PRIMARY KEY AUTOINCREMENT", "commit_seq BIGINT PRIMARY KEY").replace("id INTEGER PRIMARY KEY AUTOINCREMENT", "id BIGSERIAL PRIMARY KEY").replace("snapshot_seq INTEGER PRIMARY KEY AUTOINCREMENT", "snapshot_seq BIGSERIAL PRIMARY KEY").replace("body_compressed BLOB NULL", "body_compressed BYTEA NULL"));
         await client.query("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN IF NOT EXISTS fingerprint TEXT");
+        await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS body_compressed BYTEA NULL");
+        await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS storage_encoding TEXT NOT NULL DEFAULT 'identity'");
         await client.query("ALTER TABLE artifact_history_index ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', normalized_text)) STORED");
         await client.query("CREATE INDEX IF NOT EXISTS artifact_history_index_fts ON artifact_history_index USING GIN(search_vector)");
         await client.query(AUTHORITY_SQL_INDEXES);
@@ -267,10 +272,14 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         const metadata = prior.rows.some((row) => row.table_name === "metadata" && row.column_name === "value" && row.data_type === "text");
         const proposals = prior.rows.some((row) => row.table_name === "proposals" && row.column_name === "expected_version");
         const recoveryFingerprint = prior.rows.some((row) => row.table_name === "eb_manager_recovery_snapshots" && row.column_name === "fingerprint" && row.data_type === "text");
+        const contextBodyCompressed = prior.rows.some((row) => row.table_name === "eb_context_revisions" && row.column_name === "body_compressed" && row.data_type === "bytea");
+        const contextStorageEncoding = prior.rows.some((row) => row.table_name === "eb_context_revisions" && row.column_name === "storage_encoding" && row.data_type === "text");
         const missing = [
           ...(metadata ? [] : ["metadata.value"]),
           ...(proposals ? [] : ["proposals.expected_version"]),
           ...(recoveryFingerprint ? [] : ["eb_manager_recovery_snapshots.fingerprint"]),
+          ...(contextBodyCompressed ? [] : ["eb_context_revisions.body_compressed"]),
+          ...(contextStorageEncoding ? [] : ["eb_context_revisions.storage_encoding"]),
           ...await missingPlannerAuthorizationSelectionLayout(client, this.schema, prior.rows),
         ];
         if (missing.length) throw new ContractValidationError("unsupported_schema_version", "PostgreSQL authority storage format is incompatible", compatibilityDiagnosticDetails({ backend: "postgresql", expected: { storage_format: AUTHORITY_SQL_SCHEMA_VERSION, proposal_identity: "v1" }, failed_marker: "authority.layout", missing }));

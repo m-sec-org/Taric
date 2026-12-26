@@ -51,3 +51,4 @@ export { coverageStatus } from "./ez-buddy/engagement-coverage.js";
 export { renderAuthorityMarkdown } from "./ez-buddy/reporting.js";
 export { plannerSnapshotDigests, validateAdvisoryBrief, ADVISORY_BRIEF_MAX_BYTES, PLANNER_SNAPSHOT_DOMAINS } from "./ez-buddy/planner-snapshot.js";
 export { EZ_STATE_FOLD_POLICY, planStateFold, commitStateFold, expandStateFold, resurrectStateFold, queryStateFold, sealStateFold, syncStateFoldNodes } from "./ez-buddy/state-fold.js";
+export { encodeContextRevisionBody, decodeContextRevisionRow, type ContextRevisionEncoding, type ContextRevisionStorageRow, type EncodedContextRevisionBody } from "./ez-buddy/context-codec.js";
