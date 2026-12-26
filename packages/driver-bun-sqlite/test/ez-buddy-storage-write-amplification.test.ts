@@ -306,3 +306,67 @@ test("非 control.revision 域变更使恢复快照指纹失效并重建快照�
     expect(snap4Again.snapshotId).toBe(snap4.snapshotId);
   });
 });
+
+test("launch_gate=open 且恢复项超过单页 limit 时，连续多页完整轮询复用同一 snapshot_id（零新建/零重复写入）", async () => {
+  await withEbAuthority(async f => {
+    await readyEbAuthority(f);
+    for (let i = 0; i < 6; i += 1) {
+      await f.dispatch("artifact.session.bind", f.host, {
+        engagement_id: f.engagementId,
+        session_id: `多页稳态会话-${i}`,
+        root: `${f.contentRoot}/多页稳态会话-${i}`,
+        mode: "host-session",
+      });
+    }
+    const control = await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId });
+    expect(control.launchGate).toBe("open");
+
+    await f.driver.run("DELETE FROM eb_manager_recovery_items");
+    await f.driver.run("DELETE FROM eb_manager_recovery_snapshots");
+
+    const runFullPoll = async () => {
+      const first = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 2 });
+      expect(first.hasMore).toBe(true);
+      expect(first.completeness).toBe("partial");
+      const items = [...first.items];
+      let page = first;
+      while (page.cursor) {
+        page = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 2, cursor: page.cursor });
+        expect(page.snapshotId).toBe(first.snapshotId);
+        items.push(...page.items);
+      }
+      expect(page.completeness).toBe("complete");
+      expect(items.length).toBeGreaterThanOrEqual(6);
+      return { snapshotId: first.snapshotId, itemCount: items.length };
+    };
+
+    const initial = await runFullPoll();
+    const rowAfterInitial = await f.driver.get<{ completed: number }>(
+      "SELECT completed FROM eb_manager_recovery_snapshots WHERE snapshot_id=?",
+      initial.snapshotId,
+    );
+    expect(rowAfterInitial?.completed).toBe(1);
+    const initialItemsCnt = await f.driver.get<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM eb_manager_recovery_items WHERE snapshot_id=?",
+      initial.snapshotId,
+    );
+
+    // 连续 3 次无变更完整多页轮询（每次超过单页 limit）均复用同一 snapshot_id
+    for (let poll = 0; poll < 3; poll += 1) {
+      const result = await runFullPoll();
+      expect(result.snapshotId).toBe(initial.snapshotId);
+      expect(result.itemCount).toBe(initial.itemCount);
+    }
+
+    const snapCount = await f.driver.get<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM eb_manager_recovery_snapshots WHERE engagement_id=? AND principal_id=?",
+      f.engagementId,
+      f.host.id,
+    );
+    expect(Number(snapCount?.cnt)).toBe(1);
+    const totalItemsCnt = await f.driver.get<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM eb_manager_recovery_items",
+    );
+    expect(Number(totalItemsCnt?.cnt)).toBe(Number(initialItemsCnt?.cnt));
+  });
+});

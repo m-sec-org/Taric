@@ -48,8 +48,9 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
     const reusable = await findReusableRecoverySnapshot(tx, principal, control, state);
     if (reusable) {
       const candidateRows = await loadRows(reusable.snapshot_id);
-      // 保持 completed 单调（0 -> 1）：若旧快照已耗尽且本次无游标查询仍为部分页，则新建未耗尽快照而非回退旧快照状态。
-      if (reusable.completed === 0 || candidateRows.length <= limit) {
+      // launch_gate='closed'（盘点开门前）保持 completed 单调（0 -> 1）：若旧快照已耗尽且本次无游标查询仍为部分页，则新建未耗尽快照而非回退旧快照状态。
+      // launch_gate='open' 稳态下允许复用已耗尽的同指纹快照进行多页轮询，避免 >100 项时每轮重复物化；completeness/cursor 仍由 hasMore 计算。
+      if (control.launch_gate === "open" || reusable.completed === 0 || candidateRows.length <= limit) {
         snapshot = reusable;
         rows = candidateRows;
       } else {
