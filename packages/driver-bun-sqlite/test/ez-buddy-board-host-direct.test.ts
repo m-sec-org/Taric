@@ -6,7 +6,7 @@ import { preparePlannerWorkbench } from "./helpers/planner.js";
 
 const artifactHash = (value: string | Buffer) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
 
-test("launch_gate 开启时领取 board 作业不写入 eb_runtime_effects，完成后不阻断 planner.tick 与归档", async () => {
+test("宿主机直通 board 作业 claim 不写 launch effect，完成后不阻断 planner.tick", async () => {
   await withEbAuthority(async (fixture) => {
     const workbench = await preparePlannerWorkbench(fixture);
     const control = await fixture.dispatch("eb.authority.query", workbench.host, { engagementId: workbench.engagementId });
