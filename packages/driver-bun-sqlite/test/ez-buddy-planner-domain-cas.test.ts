@@ -139,6 +139,7 @@ test("Planner 运行窗口内 Solver 执行 final eb.report.accept 后，hold �
       message: expect.stringContaining("unresolved_execution_blocking"),
     });
     expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 1 });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_planner_decisions")).toEqual({ count: 0 });
   });
 });
 
@@ -199,7 +200,10 @@ test("hold 允许非控制面推高 control.revision，但严格拒绝 semantic_
   });
 });
 
-for (const change of ["scope", "plan"] as const) {
+for (const [change, expectedCode, expectedMessage] of [
+  ["scope", "stale_version", "工作台当前计划不存在"],
+  ["plan", "authorization_error", "Planner 策略与当前范围、计划或批准模型不一致"],
+] as const) {
   for (const kind of ["dispatch", "hold"] as const) {
     test(`Planner 运行窗口内 ${change} 修订变更后，提交 ${kind} 被拒绝`, async () => {
       await withEbAuthority(async (f: any) => {
@@ -207,7 +211,10 @@ for (const change of ["scope", "plan"] as const) {
         if (change === "scope") await advanceScopeRevision(f, p);
         else await advancePlanRevision(f, p);
 
-        await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toBeDefined();
+        await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({
+          code: expectedCode,
+          message: expect.stringContaining(expectedMessage),
+        });
         expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 0 });
         expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_planner_decisions")).toEqual({ count: 0 });
       });
@@ -215,22 +222,52 @@ for (const change of ["scope", "plan"] as const) {
   }
 }
 
-for (const [label, sql, expectedCode] of [
-  ["asset.version", "UPDATE records SET version=version+1 WHERE kind='resource'", "conflict"],
-  ["testItem.version", "UPDATE eb_test_items SET version=version+1", "stale_version"],
-  ["coverage cell version", "UPDATE records SET version=version+1 WHERE kind='coverage'", "conflict"],
+async function bumpRecordVersion(f: any, p: any, recordId: string, trustLevel: "L1" | "L2", operation: string) {
+  const record = await f.store.get(recordId);
+  await f.store.commit(
+    { ...record },
+    trustLevel,
+    undefined,
+    { operation, principal: p.actor.id, engagement_id: p.engagementId },
+    true,
+    Number(record.version),
+  );
+}
+
+for (const [label, mutate, expectedCode, expectedMessage] of [
+  [
+    "asset.version",
+    async (f: any, p: any) => bumpRecordVersion(f, p, p.assets.assets[0].assetId, "L2", "test.bump_asset_version"),
+    "stale_version",
+    "冻结计划的原生资产版本已变化",
+  ],
+  [
+    "testItem.version",
+    async (f: any) => f.driver.exec("UPDATE eb_test_items SET version=version+1"),
+    "stale_version",
+    "冻结计划的测试项版本已变化",
+  ],
+  [
+    "coverage cell version",
+    async (f: any, p: any) => bumpRecordVersion(f, p, p.projected.bindings[0].cellId, "L1", "test.bump_coverage_version"),
+    "conflict",
+    "规划目标不属于当前可初次派发的单元或版本已变化",
+  ],
 ] as const) {
   test(`dispatch 目标 ${label} 过期时必须拒绝（承重不变量 #7/#13 未降级）`, async () => {
     await withEbAuthority(async (f: any) => {
       const { p, request } = await prepareDecision(f, "dispatch");
-      await f.driver.exec(sql);
-      await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({ code: expectedCode });
+      await mutate(f, p);
+      await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({
+        code: expectedCode,
+        message: expect.stringContaining(expectedMessage),
+      });
       expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 0 });
     });
   });
 }
 
-for (const kind of ["pause_project", "seal_ready"] as const) {
+for (const kind of ["dispatch", "pause_project", "seal_ready"] as const) {
   test(`${kind} 仍要求严格 control.revision 一致`, async () => {
     await withEbAuthority(async (f: any) => {
       const { p, request } = await prepareDecision(f, kind);
@@ -240,6 +277,9 @@ for (const kind of ["pause_project", "seal_ready"] as const) {
         message: expect.stringContaining("control_revision_conflict"),
       });
       expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_planner_decisions")).toEqual({ count: 0 });
+      if (kind === "dispatch") {
+        expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 0 });
+      }
       if (kind === "pause_project") {
         expect((await p.query()).status).toBe("running");
       }
