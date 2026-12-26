@@ -9,7 +9,7 @@ import type { EbControlRow } from "./types.js";
 import type { JobRow } from "./processing-authorization.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { countOccupiedSolverJobs } from "./planner-capacity.js";
-import { plannerAuthorizationContext, plannerBudgetItems, plannerSnapshotDigests } from "./planner-snapshot.js";
+import { plannerAuthorizationContext, plannerBudgetItems, plannerSnapshotDigests, validateAdvisoryBrief } from "./planner-snapshot.js";
 import { unresolvedExecution } from "./planner-tick.js";
 import { createAssignment, commitJobResult, validateExecution, readCurrentJob } from "./jobs.js";
 import { queryAssets, queryTestItems, queryScopeProjection } from "./engagement-scope.js";
@@ -74,6 +74,7 @@ export async function frozenPlannerInput(tx: EbTransaction, principal: EbPrincip
   const header = JSON.parse(row.header) as PlannerSnapshotHeader;
   const items = (await tx.sql.all<{ body: string }>("SELECT body FROM eb_planner_snapshot_items WHERE snapshot_id=? ORDER BY ordinal", input.snapshotId)).map(r => JSON.parse(r.body) as PlannerSnapshotItem);
   validateContract("plannerSnapshotHeader", header);
+  if (header.advisoryBrief !== undefined) validateAdvisoryBrief(header.advisoryBrief);
   for (const item of items) validateContract("plannerSnapshotItem", item);
   const { snapshotDigest, semanticDigest, ...body } = header;
   if (!equal(plannerSnapshotDigests(body, items), { snapshotDigest, semanticDigest }) || items.length !== header.totalItems || snapshotDigest !== input.snapshotDigest || semanticDigest !== input.semanticDigest || header.controlRevision !== input.controlRevision || header.productRevision !== input.productRevision || header.scopeRevision !== input.scopeRevision || header.planRevision !== input.planRevision || header.processingAuthorizationRef !== input.processingAuthorizationRef || header.policyDigest !== input.policyDigest || header.managerEpoch !== input.managerEpoch || header.executionGeneration !== input.executionGeneration) reject("原规划输入与完整冻结快照不符");

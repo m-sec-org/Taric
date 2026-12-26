@@ -1593,6 +1593,7 @@ export interface ContractTypeMap {
   ebLeadBrief: import("./ez-buddy/lead.js").EbLeadBrief;
   plannerSnapshotItem: import("./ez-buddy/planner.js").PlannerSnapshotItem;
   plannerCoverageProof: import("./ez-buddy/planner.js").PlannerCoverageProof;
+  plannerAdvisoryBrief: import("./ez-buddy/planner.js").AdvisoryBriefPayload;
   plannerSnapshotHeader: import("./ez-buddy/planner.js").PlannerSnapshotHeader;
   ebPlannerSnapshotRequest: import("./ez-buddy/planner.js").EbPlannerSnapshotRequest;
   ebPlannerSnapshotResult: import("./ez-buddy/planner.js").EbPlannerSnapshotResult;

@@ -1,4 +1,4 @@
-import type { EbPrincipal, EbProcessingAuthorizeRequest, EbPlannerSnapshotRequest, EbPlannerSnapshotResult, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCoverageProof, PlannerSnapshotBudget, JsonObject } from "@taric/schemas";
+import type { AdvisoryBriefPayload, EbPrincipal, EbProcessingAuthorizeRequest, EbPlannerSnapshotRequest, EbPlannerSnapshotResult, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCoverageProof, PlannerSnapshotBudget, JsonObject } from "@taric/schemas";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { evaluateCoverageGate } from "../coverage.js";
@@ -20,6 +20,7 @@ import { nonTerminalLeadProtection, leadChainStats } from "./leads.js";
 import { assertTenantBinding } from "./tenant.js";
 
 export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster"] as const;
+export const ADVISORY_BRIEF_MAX_BYTES = 3072;
 const MAX_SNAPSHOT_COLLAB_ITEMS = 16;
 const MAX_SNAPSHOT_COLLAB_BYTES = 6 * 1024;
 const MAX_SNAPSHOT_COLLAB_SUMMARY_CHARS = 240;
@@ -307,8 +308,21 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
   return { items, proof: observed.proof };
 }
 
-/** 完整证据含所有观察值；调度摘要排除水位噪声和自身预算消耗。 */
+/** 校验有界态势建议简报：UTF-8 字节不超过 min(3072, maxBytes)，且 digest 严格等于 digest(content)（sha256(canonicalJson(content))）。 */
+export function validateAdvisoryBrief(brief: AdvisoryBriefPayload): void {
+  validateContract("plannerAdvisoryBrief", brief);
+  const effectiveMax = Math.min(ADVISORY_BRIEF_MAX_BYTES, brief.maxBytes);
+  if (Buffer.byteLength(brief.content, "utf8") > effectiveMax) {
+    throw new DomainError("validation_error", `advisoryBrief 正文超过 UTF-8 字节上限（${effectiveMax}）`);
+  }
+  if (digest(brief.content) !== brief.digest) {
+    throw new DomainError("validation_error", "advisoryBrief 摘要与正文不符");
+  }
+}
+
+/** 完整证据含所有观察值；调度摘要排除水位噪声、自身预算消耗与只读 advisoryBrief（防自唤醒）。 */
 export function plannerSnapshotDigests(header: HeaderBody, items: PlannerSnapshotItem[]) {
+  const { advisoryBrief: _advisoryBrief, ...semanticHeader } = header;
   const plannerJobs = new Set(items.filter(item => item.domain === "job" && item.value.kind === "planner").map(item => item.id));
   const runs = items.filter((item): item is Extract<PlannerSnapshotItem, { domain: "run" }> => item.domain === "run");
   const plannerRuns = new Set(runs.filter(item => item.value.jobId !== null && plannerJobs.has(item.value.jobId)).map(item => item.id));
@@ -338,7 +352,7 @@ export function plannerSnapshotDigests(header: HeaderBody, items: PlannerSnapsho
       semanticItems.push({ domain: item.domain, id: item.id, value: { accountId: item.value.accountId, parentId: item.value.parentId, limits: item.value.limits, overdrawn: item.value.overdrawn } });
     } else semanticItems.push(item);
   }
-  return { snapshotDigest: digest({ header, items }), semanticDigest: digest({ engagementId: header.engagementId, scopeRevision: header.scopeRevision, planRevision: header.planRevision, processingAuthorizationRef: header.processingAuthorizationRef, policyDigest: header.policyDigest, items: semanticItems as import("@taric/schemas").JsonValue }) };
+  return { snapshotDigest: digest({ header, items }), semanticDigest: digest({ engagementId: semanticHeader.engagementId, scopeRevision: semanticHeader.scopeRevision, planRevision: semanticHeader.planRevision, processingAuthorizationRef: semanticHeader.processingAuthorizationRef, policyDigest: semanticHeader.policyDigest, items: semanticItems as import("@taric/schemas").JsonValue }) };
 }
 
 async function page(tx: EbTransaction, principal: EbPrincipal, header: PlannerSnapshotHeader, offset: number, limit: number, config: EzBuddyConfiguration): Promise<EbPlannerSnapshotResult> {
@@ -369,6 +383,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
     if (cursor.snapshotId !== header.snapshotId || cursor.snapshotDigest !== header.snapshotDigest || cursor.managerEpoch !== header.managerEpoch || cursor.executionGeneration !== header.executionGeneration || cursor.readSeq !== header.authoritySeq || cursor.order !== ORDER || !Number.isSafeInteger(cursor.offset) || Number(cursor.offset) <= 0 || !Number.isSafeInteger(cursor.limit) || Number(cursor.limit) < 1 || Number(cursor.limit) > 200 || cursor.domain !== next?.domain) throw new DomainError("invalid_cursor", "Planner 游标不属于固定快照、域或分页位置");
     return await page(tx, principal, header, Number(cursor.offset), Number(cursor.limit), config) as unknown as JsonObject;
   }
+  if (request.advisoryBrief !== undefined) validateAdvisoryBrief(request.advisoryBrief);
   const prior = await priorRequest(tx, principal, OPERATION, request);
   if (prior) { tx.auditSuppressed = true; return prior; }
   const context = await plannerAuthorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
@@ -376,7 +391,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
   await syncStateFoldNodes(tx, principal.engagementId, items);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];
-  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [] };
+  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}) };
   const header = { ...body, ...plannerSnapshotDigests(body, items) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));
   for (const [ordinal, item] of items.entries()) await tx.sql.run("INSERT INTO eb_planner_snapshot_items(snapshot_id,ordinal,domain,item_id,body) VALUES(?,?,?,?,?)", header.snapshotId, ordinal, item.domain, item.id, canonicalJson(item));

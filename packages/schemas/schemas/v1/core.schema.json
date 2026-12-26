@@ -7197,6 +7197,30 @@
         "truncated"
       ]
     },
+    "plannerAdvisoryBrief": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3072
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 3072
+        }
+      },
+      "required": [
+        "digest",
+        "maxBytes",
+        "content"
+      ]
+    },
     "plannerSnapshotHeader": {
       "type": "object",
       "additionalProperties": false,
@@ -7395,6 +7419,9 @@
         "unsupported": {
           "const": []
         },
+        "advisoryBrief": {
+          "$ref": "#/$defs/plannerAdvisoryBrief"
+        },
         "snapshotDigest": {
           "type": "string",
           "pattern": "^sha256:[0-9a-f]{64}$"
@@ -7459,6 +7486,9 @@
           "minimum": 1,
           "maximum": 200
         },
+        "advisoryBrief": {
+          "$ref": "#/$defs/plannerAdvisoryBrief"
+        },
         "snapshotId": {
           "type": "string",
           "minLength": 1
@@ -7519,6 +7549,7 @@
             "processingAuthorizationRef": false,
             "policyDigest": false,
             "limit": false,
+            "advisoryBrief": false,
             "snapshotId": {
               "type": "string",
               "minLength": 1
@@ -7547,6 +7578,7 @@
             "processingAuthorizationRef": false,
             "policyDigest": false,
             "cursor": false,
+            "advisoryBrief": false,
             "snapshotId": {
               "type": "string",
               "minLength": 1
@@ -8137,6 +8169,9 @@
         },
         "policyDigest": {
           "$ref": "#/$defs/sha256"
+        },
+        "advisoryBrief": {
+          "$ref": "#/$defs/plannerAdvisoryBrief"
         }
       },
       "required": [

@@ -6,7 +6,7 @@ import { transactionStore } from "./transaction.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
 import { historicalExecution } from "./effects.js";
 import { readCurrentJob } from "./jobs.js";
-import { plannerSnapshotDigests } from "./planner-snapshot.js";
+import { plannerSnapshotDigests, validateAdvisoryBrief } from "./planner-snapshot.js";
 import { buildContextPack } from "../context.js";
 import { nonTerminalLeadProtection } from "./leads.js";
 
@@ -574,6 +574,7 @@ export async function sealStateFold(tx: EbTransaction, principal: EbPrincipal, r
   const header = JSON.parse(row.header) as PlannerSnapshotHeader;
   const items = (await sql.all<{ body: string }>("SELECT body FROM eb_planner_snapshot_items WHERE snapshot_id=? ORDER BY ordinal", request.snapshotId)).map(r => JSON.parse(r.body) as PlannerSnapshotItem);
   const { snapshotDigest, semanticDigest, ...body } = header;
+  if (header.advisoryBrief !== undefined) validateAdvisoryBrief(header.advisoryBrief);
   const digests = plannerSnapshotDigests(body, items);
   if (digests.snapshotDigest !== snapshotDigest || digests.semanticDigest !== semanticDigest || items.length !== header.totalItems) reject("封板快照与冻结摘要不符");
   const now = await sql.now();
