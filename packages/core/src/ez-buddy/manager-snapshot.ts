@@ -30,7 +30,7 @@ const domains = [
   { domain: "work_run", table: "work_runs", id: "run_id", columns: ["run_id", "work_item_id", "status", "owner_host", "owner_agent", "generation", "lease_expires_at", "checkpoint_id", "read_seq"], body: ["attempt_ref", "task_session_ref", "eb_manager_epoch", "eb_recovery_incarnation"] },
   { domain: "attempt", table: "attempts", id: "attempt_id", columns: ["attempt_id", "run_id", "work_item_id", "status", "generation", "owner_host", "owner_agent", "lease_expires_at"], body: ["task_session_ref", "eb_manager_epoch", "eb_recovery_incarnation"] },
   { domain: "effect", table: "eb_runtime_effects", id: "effect_id", columns: ["effect_id", "assignment_id", "run_id", "attempt_id", "fence_body", "kind", "status", "manager_epoch", "request_revision", "identity_body", "identity_hash", "claim_ref", "claim_epoch", "claim_recovery_incarnation", "claim_host", "claim_expires_at", "receipt_ref"] },
-  { domain: "action", table: "action_intents", id: "action_id", columns: ["action_id", "run_id", "generation", "status"], where: "run_id IN (SELECT run_id FROM work_runs WHERE engagement_id=?)" },
+  { domain: "action", table: "action_intents", id: "action_id", columns: ["action_id", "run_id", "generation", "status", "updated_at"], where: "run_id IN (SELECT run_id FROM work_runs WHERE engagement_id=?)" },
   { domain: "delivery", table: "eb_recovery_deliveries", id: "delivery_id", columns: ["delivery_id", "recovery_ref"] },
   { domain: "publication", table: "artifact_publications", id: "upload_id", columns: ["upload_id", "session_id", "content_ref", "phase"] },
   { domain: "session", table: "artifact_sessions", id: "session_id", columns: ["session_id", "mode", "work_run_id", "attempt_id", "generation", "owner_host"] },
