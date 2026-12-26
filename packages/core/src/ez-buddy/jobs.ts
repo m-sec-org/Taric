@@ -227,8 +227,8 @@ export async function finishJobClaim(sql: AuthoritySqlDriver, job: JobRow, runId
   await bindJobRun(sql, job.job_id, runId);
   const assignment = job.kind === "solver" ? await validateSolverJob(sql, job) : undefined;
   const control = await requireNewExecution(sql, job.engagement_id, undefined, job.kind === "solver");
-  // 启动门关闭时的行政处理与宿主进程内候选消费作业无物理 Worker，不写 launch effect；门打开时其余真实执行 Job 均有 launch effect。
-  if (control.launch_gate !== "open" || isHostInProcessCandidateJob(job)) return;
+  // 启动门关闭时的行政处理、宿主进程内候选消费作业与宿主机直通 board 作业无物理 Worker，不写 launch effect；门打开时其余真实执行 Job 均有 launch effect。
+  if (control.launch_gate !== "open" || isHostInProcessCandidateJob(job) || job.kind === "board") return;
   const run = await sql.get<{ generation: number; owner_host: string; body: string }>("SELECT * FROM work_runs WHERE run_id=?", runId);
   const body = JSON.parse(run!.body);
   await insertEffect(sql, { effectId: uuidv7(), engagementId: job.engagement_id, assignmentId: assignment?.assignment_id ?? null, fence: { workItemId: job.work_item_id, runId, attemptId: body.attempt_ref, generation: run!.generation, owner: run!.owner_host, managerEpoch: control.manager_epoch }, kind: "launch", revision: control.revision, identity: { state: "unbound" }, idempotencyKey: `launch:${body.attempt_ref}` });
