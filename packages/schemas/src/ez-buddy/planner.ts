@@ -11,6 +11,21 @@ export type PlannerLeadDisposition = { leadId: string; action: "defer" | "dismis
 export type PlannerLeadAssignment = { leadId: string; assignmentId: string; revision: number };
 export type PlannerDecisionContent =
   | { kind: "dispatch"; targets: PlannerDecisionTarget[]; reason: string }
+  | {
+      kind: "dispatch_adaptive";
+      targets: [];
+      reason: string;
+      assetScope: string[];
+      directiveBrief: string;
+      sourceRefs: string[];
+      predecessorAssignmentIds: string[];
+      priorEvidenceRefs: string[];
+      contextIds: string[];
+      budget: PlannerBudgetAmounts;
+      rosterName?: string;
+      workGroupId?: string;
+      modelProfileRef?: string;
+    }
   | { kind: "hold" | "pause_project" | "seal_ready"; targets: []; reason: string }
   | { kind: "continue_assignment"; reviewCaseId: string; missingItemIds: string[]; targets: []; reason: string }
   | { kind: "dispose_leads"; targets: []; reason: string; dispositions: PlannerLeadDisposition[] };
@@ -20,6 +35,7 @@ export type PlannerAssignmentEffect = { assetId: string; testItemId: string; cel
 type PlannerCommitResultBase = { version: "eb.planner.commit/1"; engagementId: string; jobId: string; decisionId: string; decisionDigest: string; resultRef: string; resultDigest: string; currentControlRevision: number };
 export type PlannerCommitResult = PlannerCommitResultBase & (
   | { kind: "dispatch"; effect: { kind: "assignments"; assignments: PlannerAssignmentEffect[]; leadAssignments?: PlannerLeadAssignment[] } }
+  | { kind: "dispatch_adaptive"; effect: { kind: "adaptive_assignment"; assignmentId: string; jobId: string; workItemId: string; assetScope: string[]; rosterName?: string; workGroupId?: string; modelProfileRef?: string } }
   | { kind: "hold"; effect: { kind: "none" } }
   | { kind: "pause_project"; effect: { kind: "project_paused"; revision: number; controlRevision: number } }
   | { kind: "seal_ready"; effect: { kind: "seal_intent" } }
@@ -43,7 +59,7 @@ export type PlannerSnapshotPlan = { planRevision: string; scopeRevision: string;
 export type PlannerSnapshotAsset = { assetId: string; kind: "url" | "domain" | "ip" | "host" | "service"; canonicalTarget: string; tags: (string)[]; version: number };
 export type PlannerSnapshotTestItem = { testItemId: string; actionCategory: string; applicableAssetIds: (string)[]; acceptanceCriteria: (string)[]; requiredEvidenceKinds: (string)[]; riskTags: (string)[]; version: number };
 export type PlannerSnapshotCoverage = { cellId: string; assetId: string; testItemId: string; version: number; status: string; gaps: (string)[] };
-export type PlannerSnapshotAssignment = { assignmentId: string; jobId: string; scopeRevision: string; phase: string; revision: number; deadlineAt: string; coverageCellRefs: (string)[] };
+export type PlannerSnapshotAssignment = { assignmentId: string; jobId: string; scopeRevision: string; phase: string; revision: number; deadlineAt: string; coverageCellRefs: (string)[]; species?: "coverage" | "adaptive"; assetScope?: string[] };
 export type PlannerSnapshotJob = { jobId: string; planRevision: string | null; processingAuthorizationRef: string | null; kind: string; status: string; inputDigest: string; activeRunRef: string | null; nextAttemptAt: string | null; resultRef: string | null };
 export type PlannerSnapshotRun = { runId: string; jobId: string | null; status: string; generation: number; leaseExpiresAt: string | null; attemptId: string | null };
 export type PlannerSnapshotEffect = { effectId: string; runId: string; attemptId: string; kind: string; status: string; managerEpoch: number; receiptRef: string | null; claimExpiresAt: string | null };

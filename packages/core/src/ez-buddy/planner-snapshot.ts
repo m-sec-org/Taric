@@ -137,7 +137,20 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
   const unresolvedWork = new Set(unresolvedRuns.map(run => run.work_item_id));
   const unresolvedIds = new Set(unresolvedRuns.map(run => run.run_id));
   const jobs = (await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=?", principal.engagementId)).filter(job => relevant.has(job.job_id) || job.status !== "completed" || unresolvedWork.has(job.work_item_id));
-  for (const assignment of assignments) add("assignment", assignment.assignment_id, { assignmentId: assignment.assignment_id, jobId: assignment.job_id, scopeRevision: assignment.scope_revision, phase: assignment.phase, revision: assignment.revision, deadlineAt: assignment.deadline_at, coverageCellRefs: JSON.parse(assignment.task_manifest).coverageCellRefs });
+  for (const assignment of assignments) {
+    const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs?: string[]; species?: string; assetScope?: string[] };
+    const coverageCellRefs = Array.isArray(manifest.coverageCellRefs) ? manifest.coverageCellRefs : [];
+    add("assignment", assignment.assignment_id, {
+      assignmentId: assignment.assignment_id,
+      jobId: assignment.job_id,
+      scopeRevision: assignment.scope_revision,
+      phase: assignment.phase,
+      revision: assignment.revision,
+      deadlineAt: assignment.deadline_at,
+      coverageCellRefs,
+      ...(manifest.species === "adaptive" && Array.isArray(manifest.assetScope) ? { species: "adaptive" as const, assetScope: manifest.assetScope } : {}),
+    });
+  }
   for (const job of jobs) {
     const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
     add("job", job.job_id, { jobId: job.job_id, planRevision: binding?.plan_revision ?? null, processingAuthorizationRef: binding?.authorization_ref ?? null, kind: job.kind, status: job.status, inputDigest: job.input_digest, activeRunRef: job.active_run_ref, nextAttemptAt: job.next_attempt_at, resultRef: job.result_ref });

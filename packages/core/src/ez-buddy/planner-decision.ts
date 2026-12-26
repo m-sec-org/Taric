@@ -118,6 +118,23 @@ export function plannerContentFromAssistant(message: JsonObject): PlannerDecisio
       leadIds.add(leadId);
     }
   }
+  if (value.kind === "dispatch_adaptive") {
+    if (!Array.isArray(value.assetScope) || value.assetScope.length === 0 || value.assetScope.length > 100 || new Set(value.assetScope).size !== value.assetScope.length) {
+      reject("adaptive 派发 assetScope 必须包含1至100个唯一资产");
+    }
+    if (!value.directiveBrief.trim() || value.directiveBrief.length > 4096) {
+      reject("adaptive 派发 directiveBrief 必须非空且不超过4096个UTF-16字符");
+    }
+    for (const key of ["tokens", "bytes", "costMicros"] as const) {
+      if (!Number.isSafeInteger(value.budget[key]) || value.budget[key] <= 0) {
+        reject("adaptive 派发预算必须为正安全整数");
+      }
+    }
+    for (const field of ["rosterName", "workGroupId", "modelProfileRef"] as const) {
+      const candidate = value[field];
+      if (candidate !== undefined && !candidate.trim()) reject("adaptive 派发协同标识不能为空白");
+    }
+  }
   if (value.kind === "dispose_leads") {
     const leadIds = new Set<string>();
     for (const disposition of value.dispositions) {
@@ -311,8 +328,8 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
       const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
       const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
       if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) reject("规划目标不满足当前范围目标及协议");
-      if (assignments.some(a => JSON.parse(a.task_manifest).coverageCellRefs.includes(cell.cellId) && !["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"].includes(a.phase) && a.status !== "completed")) reject("规划单元已有未解决分派");
-      if (assignments.filter(a => JSON.parse(a.task_manifest).coverageCellRefs.includes(cell.cellId) && a.phase === "cancelled").length >= 2) reject("规划单元重试已达上限");
+      if (assignments.some(a => { const refs = JSON.parse(a.task_manifest).coverageCellRefs; return Array.isArray(refs) && refs.includes(cell.cellId) && !["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"].includes(a.phase) && a.status !== "completed"; })) reject("规划单元已有未解决分派");
+      if (assignments.filter(a => { const refs = JSON.parse(a.task_manifest).coverageCellRefs; return Array.isArray(refs) && refs.includes(cell.cellId) && a.phase === "cancelled"; }).length >= 2) reject("规划单元重试已达上限");
       selected.push({ asset, testItem, cell });
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -357,6 +374,90 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
       leadAssignments.push({ leadId, assignmentId: assignmentId!, revision: assigned.revision });
     }
     effect = { kind: "assignments", assignments: effects, ...(leadAssignments.length ? { leadAssignments } : {}) };
+  } else if (content.kind === "dispatch_adaptive") {
+    const assets = await queryAssets(tx, principal.engagementId);
+    const coverage = await queryCoverage(tx, principal.engagementId, input.scopeRevision, input.planRevision);
+    const projection = await queryScopeProjection(tx, principal.engagementId, input.scopeRevision);
+    const sortedAssetScope = [...new Set(content.assetScope)].sort();
+    for (const assetId of sortedAssetScope) {
+      const asset = assets.find(a => a.assetId === assetId);
+      if (!asset || !context.scope.assetIds.includes(assetId)) {
+        throw new DomainError("authorization_error", `adaptive 派发资产不在当前 scopeRevision 授权范围内：${assetId}`);
+      }
+      const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
+      const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
+      if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) {
+        throw new DomainError("authorization_error", `adaptive 派发资产不满足当前范围目标及协议：${assetId}`);
+      }
+    }
+    const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
+    if (occupied + 1 > context.plan.concurrencyLimit) reject("规划派发并发容量不足");
+    if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
+    const root = budgets.find(b => b.accountId === principal.engagementId)!;
+    const auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`);
+    if (!auth) reject("adaptive 派发缺少 Solver 授权预算账户");
+    const currency = context.solver.budget.currency!;
+    if (currency !== root.limits.currency || currency !== auth.limits.currency) reject("adaptive 派发预算币种不匹配");
+    for (const key of ["tokens", "bytes", "costMicros"] as const) {
+      const rootRemaining = root.limits[key] - root.reserved[key] - root.consumed[key];
+      const authRemaining = auth.limits[key] - auth.reserved[key] - auth.consumed[key];
+      const solverCap = Number(context.solver.budget[key]);
+      const requested = content.budget[key];
+      if (!Number.isSafeInteger(requested) || requested <= 0 || requested > rootRemaining || requested > authRemaining || requested > solverCap) {
+        reject(`adaptive 派发预算超出项目或授权剩余预算（${key}）`);
+      }
+    }
+    const budget = { tokens: content.budget.tokens, bytes: content.budget.bytes, costMicros: content.budget.costMicros, currency };
+    const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
+    const credentialRefs = context.scope.credentialUseRule.mode === "named_refs_only" ? [...context.scope.credentialUseRule.allowedRefs] : [];
+    const taskManifest: EbTaskManifest = {
+      title: `自适应任务：${sortedAssetScope.join(",")}`,
+      objective: "仅在以下宿主冻结的 assetScope 与批准工具/范围/凭据内执行一次自适应探索任务，不得扩展目标或读取凭据正文；若遇确定性阻断，如实记录限制。冻结事实：" + canonicalJson({
+        version: "eb.planner.adaptive-task/1",
+        assetScope: sortedAssetScope,
+        directiveBrief: content.directiveBrief,
+        predecessorAssignmentIds: content.predecessorAssignmentIds,
+        priorEvidenceRefs: content.priorEvidenceRefs,
+        contextIds: content.contextIds,
+        ...(content.rosterName !== undefined ? { rosterName: content.rosterName } : {}),
+        ...(content.workGroupId !== undefined ? { workGroupId: content.workGroupId } : {}),
+        ...(content.modelProfileRef !== undefined ? { modelProfileRef: content.modelProfileRef } : {}),
+      }),
+      acceptanceCriteria: [content.directiveBrief],
+      coverageManifestRef: coverage.manifestRef,
+      coverageCellRefs: [],
+      sourceRefs: [...content.sourceRefs],
+      credentialRefs,
+      species: "adaptive",
+      assetScope: sortedAssetScope,
+      directiveBrief: content.directiveBrief,
+      predecessorAssignmentIds: [...content.predecessorAssignmentIds],
+      priorEvidenceRefs: [...content.priorEvidenceRefs],
+      contextIds: [...content.contextIds],
+      ...(content.rosterName !== undefined ? { rosterName: content.rosterName } : {}),
+      ...(content.workGroupId !== undefined ? { workGroupId: content.workGroupId } : {}),
+      ...(content.modelProfileRef !== undefined ? { modelProfileRef: content.modelProfileRef } : {}),
+    };
+    const assignment = await createAssignment(tx, principal, {
+      engagementId: principal.engagementId,
+      requestId: `planner:adaptive:${job.job_id}`,
+      expectedRevision: control.revision,
+      scopeRevision: input.scopeRevision,
+      processingAuthorizationRef: input.solverProcessingAuthorizationRef,
+      deadlineAt,
+      budget,
+      taskManifest,
+    });
+    effect = {
+      kind: "adaptive_assignment",
+      assignmentId: assignment.assignmentId!,
+      jobId: assignment.jobId!,
+      workItemId: assignment.workItemId!,
+      assetScope: sortedAssetScope,
+      ...(content.rosterName !== undefined ? { rosterName: content.rosterName } : {}),
+      ...(content.workGroupId !== undefined ? { workGroupId: content.workGroupId } : {}),
+      ...(content.modelProfileRef !== undefined ? { modelProfileRef: content.modelProfileRef } : {}),
+    };
   } else if (content.kind === "dispose_leads") {
     const dispositions: JsonObject[] = [];
     for (const disposition of content.dispositions) {
@@ -423,7 +524,7 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     if (!equal(effect, { kind: "project_paused", ...state })) reject("规划暂停实际修订与结果效果不符");
   }
   const actualControl = await requireControl(tx.sql, principal.engagementId, principal.id);
-  const expectedRevision = control.revision + (effect.kind === "assignments" ? (effect.assignments as JsonValue[]).length : effect.kind === "assignment_continuation" ? 2 : Number(effect.kind === "project_paused"));
+  const expectedRevision = control.revision + (effect.kind === "assignments" ? (effect.assignments as JsonValue[]).length : effect.kind === "assignment_continuation" ? 2 : Number(effect.kind === "project_paused" || effect.kind === "adaptive_assignment"));
   if (actualControl.revision !== expectedRevision) reject("规划批次实际控制修订与效果不符");
   const receipt = { version: "eb.planner.commit/1", engagementId: principal.engagementId, jobId: job.job_id, decisionId, decisionDigest, kind: content.kind, resultRef: result.resultRef!, resultDigest: result.resultDigest!, currentControlRevision: actualControl.revision, effect };
   validateContract("plannerCommitResult", receipt);

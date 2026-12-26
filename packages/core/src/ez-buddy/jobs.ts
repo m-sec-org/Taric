@@ -72,10 +72,22 @@ export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: 
   if (roe.version !== revision.roe_artifact_version || roe.content_hash !== revision.roe_content_hash) throw new DomainError("stale_version", "分派授权正文摘要或版本已失效");
   const manifest = await record(sql, engagementId, taskManifest.coverageManifestRef, "coverage_manifest");
   if (manifest.scope_revision_ref !== scopeRevision || manifest.policy_digest !== revision.policy_digest) throw new DomainError("stale_version", "覆盖清单与固定范围不符");
-  const expected = new Set((manifest.expected_cells as JsonObject[]).map((cell) => dimension({ ...cell, scope_revision_ref: scopeRevision, policy_digest: revision.policy_digest })));
-  for (const ref of taskManifest.coverageCellRefs) {
-    const cell = await record(sql, engagementId, ref, "coverage");
-    if (cell.scope_revision_ref !== scopeRevision || cell.policy_digest !== revision.policy_digest || !expected.has(dimension(cell))) throw new DomainError("stale_version", "覆盖单元不属于固定清单或范围");
+  if (taskManifest.species === "adaptive") {
+    if (!Array.isArray(taskManifest.coverageCellRefs) || taskManifest.coverageCellRefs.length !== 0) throw new DomainError("validation_error", "adaptive 分派不能绑定静态覆盖单元");
+    if (!Array.isArray(taskManifest.assetScope) || taskManifest.assetScope.length === 0) throw new DomainError("validation_error", "adaptive 分派必须冻结非空 assetScope");
+    const currentScope = await sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? AND scope_revision=?", engagementId, scopeRevision);
+    const scopeAssetIds = currentScope ? JSON.parse(currentScope.body).assetIds as string[] : [];
+    for (const assetId of taskManifest.assetScope) {
+      await record(sql, engagementId, assetId, "resource");
+      if (!Array.isArray(scopeAssetIds) || !scopeAssetIds.includes(assetId)) throw new DomainError("authorization_error", "adaptive 分派资产不在当前范围修订内");
+    }
+  } else {
+    if (!Array.isArray(taskManifest.coverageCellRefs) || taskManifest.coverageCellRefs.length === 0) throw new DomainError("validation_error", "非 adaptive 分派必须绑定至少一个覆盖单元");
+    const expected = new Set((manifest.expected_cells as JsonObject[]).map((cell) => dimension({ ...cell, scope_revision_ref: scopeRevision, policy_digest: revision.policy_digest })));
+    for (const ref of taskManifest.coverageCellRefs) {
+      const cell = await record(sql, engagementId, ref, "coverage");
+      if (cell.scope_revision_ref !== scopeRevision || cell.policy_digest !== revision.policy_digest || !expected.has(dimension(cell))) throw new DomainError("stale_version", "覆盖单元不属于固定清单或范围");
+    }
   }
   for (const ref of taskManifest.sourceRefs) await requireProcessingSource(sql, engagementId, ref);
   if (!Array.isArray(taskManifest.credentialRefs)) throw new DomainError("validation_error", "分派必须明确冻结凭据集合");

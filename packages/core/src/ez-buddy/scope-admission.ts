@@ -32,13 +32,17 @@ export async function validateScope(tx: EbTransaction, principal: EbPrincipal, i
   await assertCurrentProductPlan(tx.sql, principal.engagementId, product!.eb_workbench as unknown as import("@taric/schemas").EngagementMetadata);
   const assignment = await tx.sql.get<{ task_manifest: string; scope_revision: string; phase: string; deadline_at: string }>("SELECT task_manifest,scope_revision,phase,deadline_at FROM eb_assignments WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
   if (!assignment || assignment.scope_revision !== input.scopeRevision || assignment.phase !== "executing" || Date.parse(assignment.deadline_at) <= now) throw new DomainError("stale_version", "工具分派阶段、范围或期限已经失效");
-  const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs: string[]; sourceRefs: string[]; credentialRefs: string[] };
+  const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs?: string[]; species?: string; assetScope?: string[]; sourceRefs: string[]; credentialRefs: string[] };
   const assets = await queryAssets(tx, principal.engagementId), asset = assets.find(item => item.assetId === input.assetId);
   if (!asset || !projection.allowedAssetIds.includes(input.assetId)) throw new DomainError("scope_violation", "工具资产不属于当前范围");
   let assigned = false;
-  for (const ref of manifest.coverageCellRefs) {
-    const cell = await store.get(ref);
-    if (cell?.engagement_id === principal.engagementId && cell.resource_ref === input.assetId && cell.test_category === input.actionKind) assigned = true;
+  if (manifest.species === "adaptive") {
+    assigned = Array.isArray(manifest.assetScope) && manifest.assetScope.includes(input.assetId);
+  } else {
+    for (const ref of Array.isArray(manifest.coverageCellRefs) ? manifest.coverageCellRefs : []) {
+      const cell = await store.get(ref);
+      if (cell?.engagement_id === principal.engagementId && cell.resource_ref === input.assetId && cell.test_category === input.actionKind) assigned = true;
+    }
   }
   if (!assigned) throw new DomainError("scope_violation", "资产没有分派给当前 Solver");
   let url: URL;

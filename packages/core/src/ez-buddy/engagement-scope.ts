@@ -36,7 +36,7 @@ export async function queryAssets(tx: EbTransaction, engagementId: string): Prom
     if (!record.eb_asset) return [];
     const cells = bindings.filter(c => c.assetId === record.id);
     const status = cells.some(c => c.status === "blocked") ? "blocked" : cells.some(c => c.status === "in_progress") ? "in_progress" : !cells.length || cells.some(c => c.status === "pending") ? "pending" : "tested";
-    return [{ ...record.eb_asset, assetId: record.id, tags: record.tags, scopeRevision: engagement.currentScopeRevision, coverageManifestRef: projection?.manifest_ref ?? null, coverageStatus: status, lastAssignmentId: assignments.find(a => (JSON.parse(a.task_manifest).coverageCellRefs as string[]).some(id => cells.some(c => c.cellId === id)))?.assignment_id ?? null } as Asset];
+    return [{ ...record.eb_asset, assetId: record.id, tags: record.tags, scopeRevision: engagement.currentScopeRevision, coverageManifestRef: projection?.manifest_ref ?? null, coverageStatus: status, lastAssignmentId: assignments.find(a => { const manifest = JSON.parse(a.task_manifest) as { coverageCellRefs?: string[]; species?: string; assetScope?: string[] }; const cellRefs = Array.isArray(manifest.coverageCellRefs) ? manifest.coverageCellRefs : []; return cellRefs.some(id => cells.some(c => c.cellId === id)) || (manifest.species === "adaptive" && Array.isArray(manifest.assetScope) && manifest.assetScope.includes(record.id)); })?.assignment_id ?? null } as Asset];
   });
 }
 export async function putAssets(tx: EbTransaction, actor: EbPrincipal, input: { requestId: string; expectedRevision: number; assets: AssetInput[] }) {

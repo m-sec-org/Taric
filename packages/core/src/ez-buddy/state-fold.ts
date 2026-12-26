@@ -99,8 +99,9 @@ export async function syncStateFoldNodes(tx: EbTransaction, engagementId: string
   const assignmentAsset = new Map<string, string | null>();
   for (const item of items) if (item.domain === "assignment") {
     const value = item.value as JsonObject;
-    const cells = (value.coverageCellRefs as string[]) ?? [];
-    const assetId = cells.map(cell => cellToAsset.get(cell)).find((id): id is string => Boolean(id)) ?? null;
+    const cells = Array.isArray(value.coverageCellRefs) ? value.coverageCellRefs as string[] : [];
+    const scopeFallback = Array.isArray(value.assetScope) && typeof value.assetScope[0] === "string" ? value.assetScope[0] : null;
+    const assetId = cells.map(cell => cellToAsset.get(cell)).find((id): id is string => Boolean(id)) ?? scopeFallback;
     assignmentAsset.set(String(value.assignmentId), assetId);
     if (!TERMINAL_PHASES.includes(String(value.phase))) {
       protectedAssignments.add(String(value.assignmentId));
@@ -127,8 +128,10 @@ export async function syncStateFoldNodes(tx: EbTransaction, engagementId: string
     candidates.push({ nodeId: `asset:${assetId}`, nodeKind: "asset", assetId, body, protected: protectedAssets.has(assetId) });
   }
   for (const assignment of terminalAssignments) {
-    const cells = (JSON.parse(assignment.task_manifest).coverageCellRefs as string[]) ?? [];
-    const assetId = cells.map(cell => cellToAsset.get(cell)).find((id): id is string => Boolean(id)) ?? null;
+    const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs?: string[]; assetScope?: string[] };
+    const cells = Array.isArray(manifest.coverageCellRefs) ? manifest.coverageCellRefs : [];
+    const scopeFallback = Array.isArray(manifest.assetScope) && typeof manifest.assetScope[0] === "string" ? manifest.assetScope[0] : null;
+    const assetId = cells.map(cell => cellToAsset.get(cell)).find((id): id is string => Boolean(id)) ?? scopeFallback;
     if (assetId) {
       const list = terminalByAsset.get(assetId) ?? [];
       list.push(assignment.assignment_id);

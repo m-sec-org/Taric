@@ -6182,6 +6182,21 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "species": {
+          "enum": [
+            "coverage",
+            "adaptive"
+          ]
+        },
+        "assetScope": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
         }
       },
       "required": [
@@ -7621,6 +7636,7 @@
         "kind": {
           "enum": [
             "dispatch",
+            "dispatch_adaptive",
             "hold",
             "pause_project",
             "seal_ready",
@@ -7695,6 +7711,97 @@
           "items": {
             "$ref": "#/$defs/plannerLeadDisposition"
           }
+        },
+        "assetScope": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "directiveBrief": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "predecessorAssignmentIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "priorEvidenceRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "contextIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "costMicros": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "tokens",
+            "bytes",
+            "costMicros"
+          ]
+        },
+        "rosterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "workGroupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "modelProfileRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
         }
       },
       "required": [
@@ -7864,6 +7971,136 @@
           "then": {
             "properties": {
               "dispositions": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispatch_adaptive"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "assetScope": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/uuidV7"
+                }
+              },
+              "directiveBrief": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "\\S"
+              },
+              "sourceRefs": {
+                "type": "array",
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                }
+              },
+              "predecessorAssignmentIds": {
+                "type": "array",
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/uuidV7"
+                }
+              },
+              "priorEvidenceRefs": {
+                "type": "array",
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                }
+              },
+              "contextIds": {
+                "type": "array",
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                }
+              },
+              "budget": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "costMicros": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "tokens",
+                  "bytes",
+                  "costMicros"
+                ]
+              }
+            },
+            "required": [
+              "assetScope",
+              "directiveBrief",
+              "sourceRefs",
+              "predecessorAssignmentIds",
+              "priorEvidenceRefs",
+              "contextIds",
+              "budget"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "dispatch_adaptive"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "assetScope": false,
+              "directiveBrief": false,
+              "sourceRefs": false,
+              "predecessorAssignmentIds": false,
+              "priorEvidenceRefs": false,
+              "contextIds": false,
+              "budget": false,
+              "rosterName": false,
+              "workGroupId": false,
+              "modelProfileRef": false
             }
           }
         }
@@ -8140,6 +8377,7 @@
         "kind": {
           "enum": [
             "dispatch",
+            "dispatch_adaptive",
             "hold",
             "pause_project",
             "seal_ready",
@@ -8209,6 +8447,97 @@
           "items": {
             "$ref": "#/$defs/plannerLeadDisposition"
           }
+        },
+        "assetScope": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "directiveBrief": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "predecessorAssignmentIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "priorEvidenceRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "contextIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "costMicros": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "tokens",
+            "bytes",
+            "costMicros"
+          ]
+        },
+        "rosterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "workGroupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "modelProfileRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
         }
       },
       "required": [
@@ -8370,6 +8699,136 @@
               "dispositions": false
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispatch_adaptive"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "assetScope": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/uuidV7"
+                }
+              },
+              "directiveBrief": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "\\S"
+              },
+              "sourceRefs": {
+                "type": "array",
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                }
+              },
+              "predecessorAssignmentIds": {
+                "type": "array",
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/uuidV7"
+                }
+              },
+              "priorEvidenceRefs": {
+                "type": "array",
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                }
+              },
+              "contextIds": {
+                "type": "array",
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                }
+              },
+              "budget": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "costMicros": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "tokens",
+                  "bytes",
+                  "costMicros"
+                ]
+              }
+            },
+            "required": [
+              "assetScope",
+              "directiveBrief",
+              "sourceRefs",
+              "predecessorAssignmentIds",
+              "priorEvidenceRefs",
+              "contextIds",
+              "budget"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "dispatch_adaptive"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "assetScope": false,
+              "directiveBrief": false,
+              "sourceRefs": false,
+              "predecessorAssignmentIds": false,
+              "priorEvidenceRefs": false,
+              "contextIds": false,
+              "budget": false,
+              "rosterName": false,
+              "workGroupId": false,
+              "modelProfileRef": false
+            }
+          }
         }
       ]
     },
@@ -8461,6 +8920,7 @@
         "kind": {
           "enum": [
             "dispatch",
+            "dispatch_adaptive",
             "hold",
             "pause_project",
             "seal_ready",
@@ -8672,6 +9132,58 @@
               "required": [
                 "kind",
                 "dispositions"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "adaptive_assignment"
+                },
+                "assignmentId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "jobId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "workItemId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "assetScope": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/uuidV7"
+                  }
+                },
+                "rosterName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "\\S"
+                },
+                "workGroupId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "\\S"
+                },
+                "modelProfileRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "kind",
+                "assignmentId",
+                "jobId",
+                "workItemId",
+                "assetScope"
               ]
             }
           ]
@@ -8974,6 +9486,74 @@
                 "required": [
                   "kind",
                   "dispositions"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispatch_adaptive"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "effect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "adaptive_assignment"
+                  },
+                  "assignmentId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "jobId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "workItemId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "assetScope": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/uuidV7"
+                    }
+                  },
+                  "rosterName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "\\S"
+                  },
+                  "workGroupId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S"
+                  },
+                  "modelProfileRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "assignmentId",
+                  "jobId",
+                  "workItemId",
+                  "assetScope"
                 ]
               }
             }
@@ -9852,7 +10432,7 @@
         },
         "coverageCellRefs": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 0,
           "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/uuidV7"
@@ -9889,6 +10469,69 @@
           "items": {
             "$ref": "#/$defs/ebLeadBrief"
           }
+        },
+        "species": {
+          "enum": [
+            "coverage",
+            "adaptive"
+          ]
+        },
+        "assetScope": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "directiveBrief": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        },
+        "predecessorAssignmentIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "priorEvidenceRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "contextIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "rosterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "workGroupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "modelProfileRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
         }
       },
       "required": [
@@ -9899,6 +10542,51 @@
         "coverageCellRefs",
         "sourceRefs",
         "credentialRefs"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "species": {
+                "const": "adaptive"
+              }
+            },
+            "required": [
+              "species"
+            ]
+          },
+          "then": {
+            "properties": {
+              "assetScope": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/uuidV7"
+                }
+              },
+              "directiveBrief": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "assetScope",
+              "directiveBrief"
+            ]
+          },
+          "else": {
+            "properties": {
+              "coverageCellRefs": {
+                "type": "array",
+                "minItems": 1
+              }
+            }
+          }
+        }
       ],
       "additionalProperties": false
     },
