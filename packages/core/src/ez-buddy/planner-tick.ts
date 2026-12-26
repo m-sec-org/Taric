@@ -35,7 +35,8 @@ export async function unresolvedExecution(
   // 当同一 (run_id, attempt_id) 已取得 stop=applied 物理停止证明且 run 已终态时，过期的 launch=applying 不再视为未决执行（P0-2）。
   // 在流式并发 Planner 在途续租/启动（allowSiblingStopping=true）期间，同宿主同代际且租约未过期的兄弟 Solver/Reviewer 正常 100ms 停容器过渡
   // （kind='stop' 且 status IN ('requested','applying') 未过期）不得误杀正在调用模型的 Planner（防止制造 unknown provider 死锁）；
-  // eb.planner.tick 与 eb.planner.commit 仍保持 allowSiblingStopping=false 全严格校验。
+  // eb.planner.tick 与非 hold 的 eb.planner.commit 仍保持 allowSiblingStopping=false 全严格校验；
+  // eb.planner.commit 提交 hold 时允许兄弟任务处于正常停止收尾态（不修改业务状态）。
   const effectSql = allowSiblingStopping
     ? `SELECT 1 FROM eb_runtime_effects e JOIN work_runs w ON w.run_id=e.run_id
        WHERE e.engagement_id=? AND (

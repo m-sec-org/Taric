@@ -64,7 +64,7 @@ export async function validatePlannerJob(
   if (await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now(), {
     allowSiblingStopping: options?.allowSiblingStopping === true,
     selfRunId: job.active_run_ref,
-  })) reject("规划执行存在真实未知或未收敛占用");
+  })) reject("规划执行存在真实未知或未收敛占用（unresolved_execution_blocking）");
   return { ...context, input, control };
 }
 
@@ -237,13 +237,30 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
   }
   if (await tx.sql.get("SELECT 1 FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id)) throw new DomainError("idempotency_conflict", "同一规划任务已经有唯一决定");
   await validateExecution(tx, principal, request.execution);
-  const context = await validatePlannerJob(tx, principal, job);
+  const context = await validatePlannerJob(tx, principal, job, { allowSiblingStopping: true });
   const frozen = await frozenPlannerInput(tx, principal, input);
   const semantic = await tx.sql.get("SELECT 1 FROM eb_planner_semantics WHERE engagement_id=? AND job_id=? AND snapshot_id=? AND snapshot_digest=?", principal.engagementId, job.job_id, input.snapshotId, input.snapshotDigest);
-  if (!semantic || control.revision !== input.controlRevision || context.product.revision !== input.productRevision || await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now())) reject("规划决定的原快照控制CAS或当前执行事实已失效");
   const content = await modelEvidence(tx, principal, job, input, request.modelEvidence, request.execution.fence);
   const expected = { version: 1, requestId: request.requestId, engagementId: principal.engagementId, expectedRevision: input.controlRevision, snapshotDigest: input.snapshotDigest, scopeRevision: input.scopeRevision, planRevision: input.planRevision, ...content, policyDigest: input.policyDigest };
   if (!equal(request.decision, expected)) reject("规划完整决定与宿主原输入及模型内容不符");
+  // 域级 CAS 拆分（第一步）：先经 modelEvidence 核实决策 kind，再按决策域执行精确校验。
+  // hold 不修改业务状态，允许非控制面推高 control.revision 并允许兄弟任务正常停止收尾；
+  // dispatch/pause_project/seal_ready/dispose_leads/continue_assignment 仍强制严格 control.revision 与无未收敛占用。
+  if (!semantic) {
+    reject("规划决定的原快照语义索引已失效（semantic_mismatch）");
+  }
+  if (content.kind !== "hold" && control.revision !== input.controlRevision) {
+    reject(`规划决定的控制面修订已过期（control_revision_conflict）：当前=${control.revision}，快照=${input.controlRevision}`);
+  }
+  if (context.product.revision !== input.productRevision) {
+    reject(`规划决定的产品修订已过期（product_revision_conflict）：当前=${context.product.revision}，快照=${input.productRevision}`);
+  }
+  if (await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now(), {
+    allowSiblingStopping: content.kind === "hold",
+    selfRunId: job.active_run_ref,
+  })) {
+    reject("规划执行存在真实未知或未收敛占用（unresolved_execution_blocking）");
+  }
   const jobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=?", principal.engagementId);
   const budgets = (await plannerBudgetItems(tx, principal.engagementId, context, input.processingAuthorizationRef, jobs)).filter(item => item.domain === "budget").map(item => item.value);
   const rootBudget = budgets.find(value => value.accountId === principal.engagementId);

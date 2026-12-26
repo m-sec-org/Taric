@@ -351,7 +351,7 @@ test("Solver终态但缺真实停止证明时独立未知门拒绝批次", async
     });
     await f.dispatch("work.transition", p.host, { engagement_id: p.engagementId, work_run_id: solver.fence.runId, generation: solver.fence.generation, status: "failed" });
     const before = await transactionState(f);
-    await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({ code: "conflict", message: "规划执行存在真实未知或未收敛占用" });
+    await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({ code: "conflict", message: "规划执行存在真实未知或未收敛占用（unresolved_execution_blocking）" });
     expect(await transactionState(f)).toEqual(before);
   });
 });

@@ -121,7 +121,7 @@ export async function acceptReport(tx: EbTransaction, principal: EbPrincipal, re
   }
   const changed = await tx.sql.run("UPDATE eb_assignments SET revision=revision+1,phase=? WHERE assignment_id=? AND engagement_id=? AND revision=? AND phase='executing'", phase, request.assignmentId, principal.engagementId, request.expectedRevision);
   if (changed.changes !== 1) throw new DomainError("stale_version", "分派修订已过期");
-  await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=?", principal.engagementId);
+  // 域级 CAS 解耦：报告受理仅由 eb_assignments 修订做执行域乐观锁，不再无条件推高全局 eb_engagement_control.revision，避免与在途 Planner 产生伪冲突。
   if (recoveryExecution) {
     const output = { status: "REPORT_ACCEPTED", reportRevision, phase, reviewCaseId, stopEffectId };
     await tx.sql.run("INSERT INTO eb_recovered_report_receipts(engagement_id,request_id,payload_hash,principal,result) VALUES(?,?,?,?,?)", principal.engagementId, request.requestId, request.payloadHash, `${principal.role}:${principal.id}`, JSON.stringify(output));

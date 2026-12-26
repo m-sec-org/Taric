@@ -315,6 +315,6 @@ test("流式并发 Planner 在兄弟 Solver 正常停容器过渡期内 work.ren
       work_run_id: plannerExec.fence.runId,
       generation: plannerExec.fence.generation,
       lease_ttl_ms: 30_000,
-    })).rejects.toMatchObject({ code: "conflict", message: "规划执行存在真实未知或未收敛占用" });
+    })).rejects.toMatchObject({ code: "conflict", message: "规划执行存在真实未知或未收敛占用（unresolved_execution_blocking）" });
   });
 });
