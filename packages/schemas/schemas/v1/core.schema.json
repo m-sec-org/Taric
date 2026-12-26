@@ -1842,6 +1842,33 @@
             },
             "currency": {
               "$ref": "#/$defs/nonEmptyString"
+            },
+            "perAssignmentSoftCap": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "costMicros": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "mode": {
+                  "enum": [
+                    "clamp",
+                    "reject"
+                  ]
+                }
+              }
             }
           },
           "required": [
@@ -2047,6 +2074,33 @@
             },
             "currency": {
               "$ref": "#/$defs/nonEmptyString"
+            },
+            "perAssignmentSoftCap": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "costMicros": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "mode": {
+                  "enum": [
+                    "clamp",
+                    "reject"
+                  ]
+                }
+              }
             }
           },
           "required": [
@@ -5963,6 +6017,33 @@
             "currency": {
               "type": "string",
               "minLength": 1
+            },
+            "perAssignmentSoftCap": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "costMicros": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "mode": {
+                  "enum": [
+                    "clamp",
+                    "reject"
+                  ]
+                }
+              }
             }
           },
           "required": [

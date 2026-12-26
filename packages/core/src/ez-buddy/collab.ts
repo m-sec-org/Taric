@@ -22,7 +22,7 @@ import { priorRequest, rememberRequest } from "./processing-authorization.js";
 const ALLOWED_ROSTER_TRANSITIONS: Record<EbRosterMemberState, readonly EbRosterMemberState[]> = {
   waiting: ["working", "retired"],
   queued: ["working", "retired"],
-  working: ["waiting", "waiting_approval", "settling", "stopped"],
+  working: ["waiting", "waiting_approval", "settling", "stopped", "retired"],
   waiting_approval: ["working", "settling", "stopped"],
   waiting_continuation: ["queued", "retired"],
   settling: ["waiting_continuation", "retired"],

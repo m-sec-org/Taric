@@ -1,4 +1,4 @@
-import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
+import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PerAssignmentSoftCap, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { scopeTargetContains } from "../scope-revision.js";
@@ -241,7 +241,38 @@ export async function recordPlannerProgress(tx: EbTransaction, principal: EbPrin
   return rememberRequest(tx, principal, "eb.planner.progress", json(request) as JsonObject, json(receipt) as JsonObject);
 }
 
-export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrincipal, request: PlannerCommitRequest): Promise<JsonObject> {
+export type PerAssignmentSoftCapPolicy = PerAssignmentSoftCap;
+export type CommitPlannerDecisionOptions = { perAssignmentSoftCap?: PerAssignmentSoftCapPolicy };
+
+/** 按可选单次分派预算软上限约束预算（默认 clamp 收敛；显式 mode="reject" 时越界拒绝）。 */
+export function applyPerAssignmentSoftCap<T extends { tokens: number; bytes: number; costMicros: number }>(
+  budget: T,
+  softCap?: PerAssignmentSoftCapPolicy,
+): T {
+  if (!softCap) return budget;
+  const next = { ...budget };
+  for (const key of ["tokens", "bytes", "costMicros"] as const) {
+    const cap = softCap[key];
+    if (cap === undefined) continue;
+    if (!Number.isSafeInteger(cap) || cap <= 0) {
+      reject(`单次分派预算软上限必须为正安全整数（${key}）`);
+    }
+    if (next[key] > cap) {
+      if (softCap.mode === "reject") {
+        reject(`规划派发预算超出单作业软上限（${key}：请求=${next[key]}，软上限=${cap}）`);
+      }
+      next[key] = cap;
+    }
+  }
+  return next;
+}
+
+export async function commitPlannerDecision(
+  tx: EbTransaction,
+  principal: EbPrincipal,
+  request: PlannerCommitRequest,
+  options?: CommitPlannerDecisionOptions,
+): Promise<JsonObject> {
   validateContract("plannerCommitRequest", request);
   const { job, input, control } = await plannerBasicAccess(tx, principal, request.engagementId, request.execution.jobId);
   if (request.requestId !== `planner:commit:${job.job_id}` || request.decision.requestId !== request.requestId) reject("规划决定请求号必须绑定原任务");
@@ -290,6 +321,7 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
   if (content.kind === "pause_project" && requiredBudgets.some(value =>
     (["tokens", "bytes", "costMicros"] as const).some(key => value!.limits[key] - value!.reserved[key] - value!.consumed[key] <= 0)
   )) reject("规划暂停遇到零余额账户");
+  const effectiveSoftCap = options?.perAssignmentSoftCap ?? context.plan.budgets.perAssignmentSoftCap;
   let effect: JsonObject = { kind: "none" };
   const decisionId = uuidv7(), decisionDigest = digest(json(request.decision));
   if (content.kind === "dispatch") {
@@ -339,8 +371,14 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     if (occupied + selected.length > context.plan.concurrencyLimit) reject("规划派发并发容量不足");
     if (!Number.isSafeInteger(control.revision + selected.length)) reject("规划控制修订已经超出安全整数范围");
     const root = budgets.find(b => b.accountId === principal.engagementId)!, auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`)!;
-    const budget = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };
-    for (const key of ["tokens", "bytes", "costMicros"] as const) budget[key] = Math.min(Number(context.solver.budget[key]), root.limits[key] - root.reserved[key] - root.consumed[key], auth.limits[key] - auth.reserved[key] - auth.consumed[key]);
+    const budget = applyPerAssignmentSoftCap(
+      (() => {
+        const raw = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };
+        for (const key of ["tokens", "bytes", "costMicros"] as const) raw[key] = Math.min(Number(context.solver.budget[key]), root.limits[key] - root.reserved[key] - root.consumed[key], auth.limits[key] - auth.reserved[key] - auth.consumed[key]);
+        return raw;
+      })(),
+      effectiveSoftCap,
+    );
     if (budget.currency !== root.limits.currency || budget.currency !== auth.limits.currency || [budget.tokens, budget.bytes, budget.costMicros].some(v => !Number.isSafeInteger(v) || v <= 0)) reject("规划派发独立Solver预算不可用");
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
     let currentRevision = control.revision;
@@ -453,7 +491,10 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
         reject(`adaptive 派发预算超出项目或授权剩余预算（${key}）`);
       }
     }
-    const budget = { tokens: content.budget.tokens, bytes: content.budget.bytes, costMicros: content.budget.costMicros, currency };
+    const budget = applyPerAssignmentSoftCap(
+      { tokens: content.budget.tokens, bytes: content.budget.bytes, costMicros: content.budget.costMicros, currency },
+      effectiveSoftCap,
+    );
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
     const credentialRefs = context.scope.credentialUseRule.mode === "named_refs_only" ? [...context.scope.credentialUseRule.allowedRefs] : [];
     const taskManifest: EbTaskManifest = {
@@ -545,8 +586,14 @@ export async function commitPlannerDecision(tx: EbTransaction, principal: EbPrin
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE engagement_id=? AND run_id=?", principal.engagementId, fence.runId);
     if (!run || !["completed", "failed", "cancelled", "lost"].includes(run.status)) reject("continuation旧Run仍未终结");
     const root = budgets.find(b => b.accountId === principal.engagementId)!, auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`)!;
-    const budget = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };
-    for (const key of ["tokens", "bytes", "costMicros"] as const) budget[key] = Math.min(Number(context.solver.budget[key]), root.limits[key] - root.reserved[key] - root.consumed[key], auth.limits[key] - auth.reserved[key] - auth.consumed[key]);
+    const budget = applyPerAssignmentSoftCap(
+      (() => {
+        const raw = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };
+        for (const key of ["tokens", "bytes", "costMicros"] as const) raw[key] = Math.min(Number(context.solver.budget[key]), root.limits[key] - root.reserved[key] - root.consumed[key], auth.limits[key] - auth.reserved[key] - auth.consumed[key]);
+        return raw;
+      })(),
+      effectiveSoftCap,
+    );
     if (budget.currency !== root.limits.currency || budget.currency !== auth.limits.currency || [budget.tokens, budget.bytes, budget.costMicros].some(value => !Number.isSafeInteger(value) || value <= 0)) reject("continuation独立Solver预算不可用");
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
     const oldManifest = JSON.parse(predecessor.task_manifest) as JsonObject;
