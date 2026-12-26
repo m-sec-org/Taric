@@ -1,12 +1,13 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
-import type { EbPrincipal, JsonObject } from "@taric/schemas";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import type { EbPrincipal, JsonObject, JsonValue } from "@taric/schemas";
 import { uuidv7 } from "../identity.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { canonicalJson } from "./digest.js";
 
-export type RecoverySnapshot = { snapshot_id: string; engagement_id: string; principal_id: string; manager_epoch: number; recovery_incarnation: string; read_seq: number; control_revision: number; completed: number };
+export type RecoverySnapshot = { snapshot_id: string; engagement_id: string; principal_id: string; manager_epoch: number; recovery_incarnation: string; read_seq: number; control_revision: number; completed: number; fingerprint: string | null };
+export type RecoverySnapshotState = { readSeq: number; fingerprint: string };
 export function encodeCursor(body: JsonObject, config: EzBuddyConfiguration): string {
   const signature = createHmac("sha256", config.reconciliationKey).update(canonicalJson(body)).digest("hex");
   return Buffer.from(JSON.stringify({ ...body, signature })).toString("base64url");
@@ -38,12 +39,79 @@ const domains = [
   { domain: "context", table: "eb_context_heads", id: "session_id", columns: ["session_id", "revision"] },
 ] as const;
 
+const PLANNER_SCHEDULE_COLUMNS = ["engagement_id", "owner_host", "manager_epoch", "recovery_incarnation", "execution_generation", "lease_until", "next_tick_at", "pending_job_id", "last_tick_id"] as const;
 const MAX_RETAINED_RECOVERY_SNAPSHOTS = 8;
 
-export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow): Promise<RecoverySnapshot> {
+function normalizeScalar(value: unknown): JsonValue {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "bigint") return String(value);
+  return value as JsonValue;
+}
+
+/** 计算当前 11 域投影与控制域/events 水位的精确只读指纹；兼容 SQLite 与 PostgreSQL，任一投影列或 read_seq 变化即失效。 */
+export async function computeRecoverySnapshotState(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow): Promise<RecoverySnapshotState> {
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
-  const snapshot: RecoverySnapshot = { snapshot_id: uuidv7(), engagement_id: principal.engagementId, principal_id: principal.id, manager_epoch: control.manager_epoch, recovery_incarnation: control.recovery_incarnation, read_seq: readSeq, control_revision: control.revision, completed: 0 };
-  await tx.sql.run("INSERT INTO eb_manager_recovery_snapshots(snapshot_id,engagement_id,principal_id,manager_epoch,recovery_incarnation,read_seq,control_revision,completed) VALUES(?,?,?,?,?,?,?,0)", snapshot.snapshot_id, snapshot.engagement_id, snapshot.principal_id, snapshot.manager_epoch, snapshot.recovery_incarnation, snapshot.read_seq, snapshot.control_revision);
+  const hasher = createHash("sha256");
+  hasher.update(canonicalJson({
+    engagementId: principal.engagementId,
+    principalId: principal.id,
+    managerEpoch: control.manager_epoch,
+    recoveryIncarnation: control.recovery_incarnation,
+    controlRevision: control.revision,
+    readSeq,
+  }));
+  for (const domain of domains) {
+    const selectColumns = "body" in domain ? [...domain.columns, "body"] : domain.columns;
+    const whereClause = "where" in domain ? domain.where : "engagement_id=?";
+    const rows = await tx.sql.all<Record<string, unknown>>(
+      `SELECT ${selectColumns.join(",")} FROM ${domain.table} WHERE ${whereClause} ORDER BY ${domain.id}`,
+      principal.engagementId,
+    );
+    hasher.update(`\n${domain.domain}:`);
+    for (const row of rows) {
+      const projected: JsonObject = {};
+      for (const column of domain.columns) projected[column] = normalizeScalar(row[column]);
+      if ("body" in domain) {
+        const parsed = typeof row.body === "string" ? JSON.parse(row.body) as Record<string, unknown> : {};
+        for (const key of domain.body) projected[key] = normalizeScalar(parsed[key]);
+      }
+      hasher.update(canonicalJson(projected));
+    }
+  }
+  const scheduleRows = await tx.sql.all<Record<string, unknown>>(
+    `SELECT ${PLANNER_SCHEDULE_COLUMNS.join(",")} FROM eb_planner_schedule WHERE engagement_id=? ORDER BY engagement_id`,
+    principal.engagementId,
+  );
+  hasher.update("\nplanner_schedule:");
+  for (const row of scheduleRows) {
+    const projected: JsonObject = {};
+    for (const column of PLANNER_SCHEDULE_COLUMNS) projected[column] = normalizeScalar(row[column]);
+    hasher.update(canonicalJson(projected));
+  }
+  return { readSeq, fingerprint: `sha256:${hasher.digest("hex")}` };
+}
+
+/** 仅当最新快照的控制身份、control_revision、read_seq 与 11 域精确指纹全部一致时才允许复用。 */
+export async function findReusableRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow, state: RecoverySnapshotState): Promise<RecoverySnapshot | undefined> {
+  const latest = await tx.sql.get<RecoverySnapshot>(
+    "SELECT * FROM eb_manager_recovery_snapshots WHERE engagement_id=? AND principal_id=? ORDER BY snapshot_seq DESC LIMIT 1",
+    principal.engagementId, principal.id,
+  );
+  if (!latest) return undefined;
+  if (
+    latest.manager_epoch !== control.manager_epoch
+    || latest.recovery_incarnation !== control.recovery_incarnation
+    || latest.control_revision !== control.revision
+    || latest.read_seq !== state.readSeq
+    || latest.fingerprint !== state.fingerprint
+  ) return undefined;
+  return latest;
+}
+
+export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow, precomputed?: RecoverySnapshotState): Promise<RecoverySnapshot> {
+  const state = precomputed ?? await computeRecoverySnapshotState(tx, principal, control);
+  const snapshot: RecoverySnapshot = { snapshot_id: uuidv7(), engagement_id: principal.engagementId, principal_id: principal.id, manager_epoch: control.manager_epoch, recovery_incarnation: control.recovery_incarnation, read_seq: state.readSeq, control_revision: control.revision, completed: 0, fingerprint: state.fingerprint };
+  await tx.sql.run("INSERT INTO eb_manager_recovery_snapshots(snapshot_id,engagement_id,principal_id,manager_epoch,recovery_incarnation,read_seq,control_revision,completed,fingerprint) VALUES(?,?,?,?,?,?,?,0,?)", snapshot.snapshot_id, snapshot.engagement_id, snapshot.principal_id, snapshot.manager_epoch, snapshot.recovery_incarnation, snapshot.read_seq, snapshot.control_revision, snapshot.fingerprint);
   for (const domain of domains) {
     const fields = domain.columns.map(column => `'${column}',${column}`);
     if ("body" in domain) for (const key of domain.body) fields.push(`'${key}',json_extract(body,'$.${key}')`);

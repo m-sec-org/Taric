@@ -5,7 +5,7 @@ import type { EbTransaction } from "./transaction.js";
 import type { EzBuddyConfiguration } from "./types.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { canonicalJson } from "./digest.js";
-import { createRecoverySnapshot, currentRecoveryBlockers, decodeCursor, encodeCursor, type RecoverySnapshot } from "./manager-snapshot.js";
+import { computeRecoverySnapshotState, createRecoverySnapshot, currentRecoveryBlockers, decodeCursor, encodeCursor, findReusableRecoverySnapshot, type RecoverySnapshot } from "./manager-snapshot.js";
 
 export async function queryAuthority(tx: EbTransaction, principal: EbPrincipal): Promise<JsonObject> {
   const control = await tx.sql.get<Record<string, unknown>>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
@@ -18,25 +18,51 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
   const narrow = [input.runId, input.attemptId, input.sessionId];
   if (narrow.some(value => value !== undefined) && (input.cursor || narrow.some(value => value === undefined))) throw new DomainError("invalid_cursor", "窄恢复查询必须同时提供当前 Run、Attempt 和 Session 且不能携带游标");
   let snapshot: RecoverySnapshot, domain = "", after = "";
+  const narrowParameters: unknown[] = [];
+  const narrowClause = input.runId !== undefined && input.attemptId !== undefined && input.sessionId !== undefined
+    ? (() => {
+        narrowParameters.push(input.runId, input.runId, input.runId, input.attemptId, input.runId, input.attemptId, input.runId, input.sessionId);
+        return `((domain='job' AND json_extract(body,'$.active_run_ref')=?)
+      OR (domain='work_run' AND json_extract(body,'$.run_id')=?)
+      OR (domain='attempt' AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.attempt_id')=?)
+      OR (domain='effect' AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.attempt_id')=?)
+      OR (domain='action' AND json_extract(body,'$.run_id')=?)
+      OR (domain IN ('session','history','context') AND json_extract(body,'$.session_id')=?))`;
+      })()
+    : undefined;
+  const loadRows = (snapshotId: string) => {
+    const clauses = ["snapshot_id=?", "(domain>? OR (domain=? AND item_id>?))"];
+    const parameters: unknown[] = [snapshotId, domain, domain, after];
+    if (narrowClause) { clauses.push(narrowClause); parameters.push(...narrowParameters); }
+    return tx.sql.all<{ domain: string; item_id: string; body: string }>(`SELECT domain,item_id,body FROM eb_manager_recovery_items WHERE ${clauses.join(" AND ")} ORDER BY domain,item_id LIMIT ?`, ...parameters, limit + 1);
+  };
+  let rows: { domain: string; item_id: string; body: string }[];
   if (input.cursor) {
     const cursor = decodeCursor(input.cursor, "eb.manager.recovery.query", principal, config);
     const saved = await tx.sql.get<RecoverySnapshot>("SELECT * FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", String(cursor.snapshotId));
     if (!saved || saved.engagement_id !== principal.engagementId || saved.principal_id !== principal.id || saved.manager_epoch !== control.manager_epoch || saved.recovery_incarnation !== control.recovery_incarnation || saved.read_seq !== cursor.readSeq || typeof cursor.domain !== "string" || typeof cursor.after !== "string") throw new DomainError("invalid_cursor", "恢复快照不属于当前控制器");
     snapshot = saved; domain = cursor.domain; after = cursor.after;
-  } else snapshot = await createRecoverySnapshot(tx, principal, control);
-  const clauses = ["snapshot_id=?", "(domain>? OR (domain=? AND item_id>?))"], parameters: unknown[] = [snapshot.snapshot_id, domain, domain, after];
-  if (input.runId !== undefined && input.attemptId !== undefined && input.sessionId !== undefined) {
-    clauses.push(`((domain='job' AND json_extract(body,'$.active_run_ref')=?)
-      OR (domain='work_run' AND json_extract(body,'$.run_id')=?)
-      OR (domain='attempt' AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.attempt_id')=?)
-      OR (domain='effect' AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.attempt_id')=?)
-      OR (domain='action' AND json_extract(body,'$.run_id')=?)
-      OR (domain IN ('session','history','context') AND json_extract(body,'$.session_id')=?))`);
-    parameters.push(input.runId, input.runId, input.runId, input.attemptId, input.runId, input.attemptId, input.runId, input.sessionId);
+    rows = await loadRows(snapshot.snapshot_id);
+  } else {
+    const state = await computeRecoverySnapshotState(tx, principal, control);
+    const reusable = await findReusableRecoverySnapshot(tx, principal, control, state);
+    if (reusable) {
+      const candidateRows = await loadRows(reusable.snapshot_id);
+      // 保持 completed 单调（0 -> 1）：若旧快照已耗尽且本次无游标查询仍为部分页，则新建未耗尽快照而非回退旧快照状态。
+      if (reusable.completed === 0 || candidateRows.length <= limit) {
+        snapshot = reusable;
+        rows = candidateRows;
+      } else {
+        snapshot = await createRecoverySnapshot(tx, principal, control, state);
+        rows = await loadRows(snapshot.snapshot_id);
+      }
+    } else {
+      snapshot = await createRecoverySnapshot(tx, principal, control, state);
+      rows = await loadRows(snapshot.snapshot_id);
+    }
   }
-  const rows = await tx.sql.all<{ domain: string; item_id: string; body: string }>(`SELECT domain,item_id,body FROM eb_manager_recovery_items WHERE ${clauses.join(" AND ")} ORDER BY domain,item_id LIMIT ?`, ...parameters, limit + 1);
   const selected = rows.slice(0, limit), hasMore = rows.length > limit, last = selected.at(-1);
-  if (!hasMore) await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET completed=1 WHERE snapshot_id=?", snapshot.snapshot_id);
+  if (!hasMore && snapshot.completed !== 1) await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET completed=1 WHERE snapshot_id=?", snapshot.snapshot_id);
   const cursor = hasMore && last ? encodeCursor({ operation: "eb.manager.recovery.query", engagementId: principal.engagementId, principalId: principal.id, principalRole: principal.role, snapshotId: snapshot.snapshot_id, readSeq: snapshot.read_seq, domain: last.domain, after: last.item_id }, config) : null;
   return { source: "authority", engagementId: principal.engagementId, snapshotId: snapshot.snapshot_id, readSeq: snapshot.read_seq, managerEpoch: snapshot.manager_epoch, stateConsistency: "snapshot", items: selected.map(row => ({ domain: row.domain, record: JSON.parse(row.body) as JsonObject })), hasMore, cursor, completeness: hasMore ? "partial" : "complete" };
 }

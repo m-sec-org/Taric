@@ -313,6 +313,8 @@ function migrateCopy(db: Database): LegacyAuthorityInspection {
     ALTER TABLE eb_history_segments RENAME TO legacy_history_segments;
     ALTER TABLE eb_history_heads RENAME TO legacy_history_heads;`);
   db.exec(AUTHORITY_SQL_TABLES);
+  const recoveryColumns = db.prepare("PRAGMA table_info(eb_manager_recovery_snapshots)").all() as Array<{ name: string }>;
+  if (!recoveryColumns.some((column) => column.name === "fingerprint")) db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN fingerprint TEXT");
   rebuildHistory(db);
   db.exec(AUTHORITY_SQL_INDEXES);
   db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS artifact_history_fts USING fts5(content_ref UNINDEXED, normalized_text, tokenize='unicode61')");

@@ -234,6 +234,30 @@ async function readContext(tx: EbTransaction, principal: EbPrincipal, sessionId:
   return { sessionId, revision: body.revision, digest: body.digest, sourceWatermark: body.sourceWatermark, messages: body.messages, ...(body.summaryManifestId !== undefined ? { summaryManifestId: body.summaryManifestId } : {}), ...(body.originalEventIds !== undefined ? { originalEventIds: body.originalEventIds } : {}) };
 }
 
+async function hydrateContextInstallResult(tx: EbTransaction, engagementId: string, receipt: JsonObject): Promise<EbContextInstallResult> {
+  const { sessionId, revision, digest: receiptDigest, sourceWatermark, messages } = receipt;
+  if (typeof sessionId !== "string" || !Number.isSafeInteger(revision) || Number(revision) < 1 || typeof receiptDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(receiptDigest) || !Number.isSafeInteger(sourceWatermark) || Number(sourceWatermark) < 0) {
+    throw new DomainError("conflict", "上下文回执损坏");
+  }
+  const rev = Number(revision);
+  const wm = Number(sourceWatermark);
+  // 向后兼容升级前已落库含 messages 的 5 键回执，同时剔除任何多余键。
+  if (Array.isArray(messages)) {
+    assertJsonValue(messages);
+    if (digest(messages) !== receiptDigest) throw new DomainError("conflict", "上下文回执摘要不一致");
+    return { sessionId, revision: rev, digest: receiptDigest, sourceWatermark: wm, messages };
+  }
+  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", engagementId, sessionId, rev);
+  if (!row) throw new DomainError("conflict", "上下文回执缺少对应修订原文");
+  const body = parseJson<{ sessionId?: unknown; revision?: unknown; sourceWatermark?: unknown; digest?: unknown; messages?: unknown }>(row.body, "上下文修订原文");
+  if (body.sessionId !== sessionId || body.revision !== rev || body.sourceWatermark !== wm || body.digest !== receiptDigest || !Array.isArray(body.messages)) {
+    throw new DomainError("conflict", "上下文修订原文损坏");
+  }
+  assertJsonValue(body.messages);
+  if (digest(body.messages) !== receiptDigest) throw new DomainError("conflict", "上下文修订摘要不一致");
+  return { sessionId, revision: rev, digest: receiptDigest, sourceWatermark: wm, messages: body.messages };
+}
+
 export async function installContext(tx: EbTransaction, principal: EbPrincipal, request: EbContextInstallRequest): Promise<EbContextInstallResult> {
   requirePrincipalScope(principal, request.engagementId);
   requireSequence(request.expectedRevision, "expectedRevision");
@@ -241,7 +265,7 @@ export async function installContext(tx: EbTransaction, principal: EbPrincipal, 
   assertJsonValue(request.messages);
   if (!Array.isArray(request.messages)) throw new DomainError("validation_error", "messages 必须是 JSON 数组");
   const prior = await priorRequest(tx, principal, "eb.context.install", request as unknown as JsonObject);
-  if (prior) return prior as unknown as EbContextInstallResult;
+  if (prior) return hydrateContextInstallResult(tx, request.engagementId, prior);
   await requireSession(tx, principal, request.sessionId);
   await requireOpenGate(tx, principal);
   const barrier = await historyBarrier(tx, principal, { engagementId: request.engagementId, sessionId: request.sessionId, branchId: "main", throughSequence: request.sourceWatermark });
@@ -251,15 +275,27 @@ export async function installContext(tx: EbTransaction, principal: EbPrincipal, 
   const valueDigest = digest(request.messages);
   if (currentRevision !== request.expectedRevision) {
     const latest = currentRevision > 0 ? await tx.sql.get<{ body: string }>("SELECT body FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", request.engagementId, request.sessionId, currentRevision) : undefined;
-    if (latest) { const body = parseJson<{ sourceWatermark?: number; digest?: string }>(latest.body, "上下文修订原文"); if (body.sourceWatermark === request.sourceWatermark && body.digest === valueDigest) return parseJson<EbContextInstallResult>(latest.body, "上下文修订原文"); }
+    if (latest) {
+      const body = parseJson<{ sessionId?: unknown; revision?: unknown; sourceWatermark?: unknown; digest?: unknown; messages?: unknown }>(latest.body, "上下文修订原文");
+      if (body.sourceWatermark === request.sourceWatermark && body.digest === valueDigest) {
+        if (body.sessionId !== request.sessionId || body.revision !== currentRevision || !Array.isArray(body.messages)) throw new DomainError("conflict", "上下文修订原文损坏");
+        assertJsonValue(body.messages);
+        if (digest(body.messages) !== valueDigest) throw new DomainError("conflict", "上下文修订摘要不一致");
+        const compactReceipt = { sessionId: request.sessionId, revision: currentRevision, digest: valueDigest, sourceWatermark: request.sourceWatermark };
+        const output = { ...compactReceipt, messages: body.messages } satisfies EbContextInstallResult;
+        await rememberRequest(tx, principal, "eb.context.install", request as unknown as JsonObject, compactReceipt as unknown as JsonObject);
+        return output;
+      }
+    }
     throw new DomainError("conflict", "ContextRevision expectedRevision 已过期");
   }
   const revision = currentRevision + 1;
-  const output = { sessionId: request.sessionId, revision, digest: valueDigest, sourceWatermark: request.sourceWatermark, messages: request.messages } satisfies EbContextInstallResult;
+  const compactReceipt = { sessionId: request.sessionId, revision, digest: valueDigest, sourceWatermark: request.sourceWatermark };
+  const output = { ...compactReceipt, messages: request.messages } satisfies EbContextInstallResult;
   await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body) VALUES(?,?,?,?)", request.engagementId, request.sessionId, revision, JSON.stringify(contextBody(request.sessionId, revision, request.sourceWatermark, request.messages, valueDigest)));
   if (!current) await tx.sql.run("INSERT INTO eb_context_heads(engagement_id,session_id,revision) VALUES(?,?,?)", request.engagementId, request.sessionId, revision);
   else { const changed = await tx.sql.run("UPDATE eb_context_heads SET revision=? WHERE engagement_id=? AND session_id=? AND revision=?", revision, request.engagementId, request.sessionId, currentRevision); if (changed.changes !== 1) throw new DomainError("stale_version", "ContextRevision 并发提交失败"); }
-  await rememberRequest(tx, principal, "eb.context.install", request as unknown as JsonObject, output as unknown as JsonObject);
+  await rememberRequest(tx, principal, "eb.context.install", request as unknown as JsonObject, compactReceipt as unknown as JsonObject);
   return output;
 }
 

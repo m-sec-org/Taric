@@ -76,6 +76,8 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
         this.db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS artifact_history_fts USING fts5(content_ref UNINDEXED, normalized_text, tokenize='unicode61')");
         const columns = this.db.prepare("PRAGMA table_info(artifact_catalog)").all() as Array<{ name: string }>;
         if (!columns.some((column) => column.name === "media_type")) this.db.exec("ALTER TABLE artifact_catalog ADD COLUMN media_type TEXT");
+        const recoveryColumns = this.db.prepare("PRAGMA table_info(eb_manager_recovery_snapshots)").all() as Array<{ name: string }>;
+        if (!recoveryColumns.some((column) => column.name === "fingerprint")) this.db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN fingerprint TEXT");
         this.db.exec(AUTHORITY_SQL_INDEXES);
         for (const statement of sqliteTenantLayoutStatements(table => (this.db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name))) this.db.exec(statement);
         assertSqliteTenantBindingsComplete(table => Boolean(this.db.query(`SELECT 1 FROM ${table} WHERE tenant_id='' LIMIT 1`).get()));
