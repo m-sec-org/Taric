@@ -36,6 +36,9 @@ class ReadOnlyProbe {
   storageFormat = AUTHORITY_SQL_SCHEMA_VERSION;
   authorityId = uuidv7();
   invalidLeaseCount = 0;
+  ownedTenantTables = [];
+  superuser = false;
+  bypassrls = false;
   unavailable = false;
   acquired = 0;
   released = 0;
@@ -57,6 +60,8 @@ class ReadOnlyProbe {
     ] };
     if (text.includes("AS committed_seq")) return { rows: [{ committed_seq: "9", projected_seq: "7", indexed_seq: "6" }] };
     if (text.includes("AS invalid")) return { rows: [{ invalid: this.invalidLeaseCount }] };
+    if (text.includes("SELECT rolsuper,rolbypassrls FROM pg_catalog.pg_roles")) return { rows: [{ rolsuper: this.superuser, rolbypassrls: this.bypassrls }] };
+    if (text.includes("pg_catalog.pg_class c JOIN pg_catalog.pg_roles")) return { rows: this.ownedTenantTables.map((relname) => ({ relname })) };
     throw new Error("unexpected readiness SQL");
   }
 }
@@ -128,11 +133,11 @@ test("empty or unavailable PostgreSQL produces read-only sanitized failed eviden
   const emptyReport = await new PostgresAuthorityStore(empty, { profile: "multi_host_authority" }).runtimeReadiness();
   assert.equal(emptyReport.health.available, true); assert.equal(emptyReport.health.schema_valid, false);
   assert.equal(emptyReport.health.read_seq, undefined); assert.equal(emptyReport.runtime_state, "disabled");
-  assert.equal(empty.statements.length, 3, "empty authority is inspected without creating metadata or tables");
+  assert.equal(empty.statements.length, 5, "empty authority is inspected without creating metadata or tables（形状/主键/元数据 + 运行时角色两条目录查询）");
   const unavailable = new ReadOnlyProbe(); unavailable.unavailable = true;
   const failed = await new PostgresAuthorityStore(unavailable, { profile: "multi_host_authority" }).runtimeReadiness(passingReport());
   assert.equal(failed.code, "postgresql_unavailable");
-  assert.deepEqual(failed.health, { available: false, schema_valid: false, fencing: false });
+  assert.deepEqual(failed.health, { available: false, schema_valid: false, fencing: false, runtime_role: { owned_tenant_tables: [], superuser: false, bypassrls: false } });
   assert.equal(unavailable.statements.at(-1).text, "ROLLBACK"); assert.equal(unavailable.released, 1);
   assert.doesNotMatch(JSON.stringify(failed), /__PRIVATE__|password|srv\/private|connection failed/);
   assert.equal(failed.runtime_state, "disabled");
@@ -157,7 +162,8 @@ test("PostgreSQL 授权选择布局缺失时只读就绪检查拒绝启用", asy
     assert.equal(report.health.schema_valid, true);
     assert.equal(report.runtime_state, "disabled");
     assert.equal(report.compatibility?.failed_marker, "authority.layout");
-    assert.deepEqual(report.compatibility?.missing, ["<redacted>", "<redacted>", "<redacted>"]);
+    // 授权选择表缺失：3 个布局列 + 该表的 tenant_id（全表租户布局门）均因 "authorization" 被脱敏。
+    assert.deepEqual(report.compatibility?.missing, ["<redacted>", "<redacted>", "<redacted>", "<redacted>"]);
     assert.equal(probe.statements.some(({ text }) => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(text)), false);
   } finally { await store.close(); }
 });
@@ -184,6 +190,28 @@ for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectio
       assert.equal(probe.statements.at(-1).text, "COMMIT");
       assert.equal(probe.statements.some(({ text }) => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(text)), false);
       assert.equal(store.manifest().primitive_state, "uninitialized");
+    } finally { await store.close(); }
+  });
+}
+
+for (const [label, configure, expected] of [
+  ["owner 运行时角色", (probe) => { probe.ownedTenantTables = ["records", "eb_jobs"]; }, { owned_tenant_tables: ["eb_jobs", "records"], superuser: false, bypassrls: false }],
+  ["超级用户运行时角色", (probe) => { probe.superuser = true; }, { owned_tenant_tables: [], superuser: true, bypassrls: false }],
+  ["BYPASSRLS 运行时角色", (probe) => { probe.bypassrls = true; }, { owned_tenant_tables: [], superuser: false, bypassrls: true }],
+]) {
+  test(`PostgreSQL 只读就绪检查拒绝${label}：FORCE RLS 对其无效，不得启用`, async () => {
+    const probe = new ReadOnlyProbe();
+    probe.primaryKeys = [selectionPrimaryKey("isolated_authority")];
+    configure(probe);
+    const store = new PostgresAuthorityStore(probe, { profile: "multi_host_authority", schema: "isolated_authority" });
+    try {
+      const report = await store.runtimeReadiness(passingReport());
+      assert.equal(report.runtime_state, "disabled");
+      assert.equal(report.blocker, "runtime_role_privileged");
+      assert.equal(report.compatibility?.failed_marker, "authority.runtime_role");
+      assert.deepEqual(report.health.runtime_role, expected);
+      assert.equal(report.health.available, true);
+      assert.equal(report.health.schema_valid, true);
     } finally { await store.close(); }
   });
 }

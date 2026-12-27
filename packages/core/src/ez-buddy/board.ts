@@ -240,7 +240,7 @@ export async function commitBoard(tx: EbTransaction, principal: EbPrincipal, inp
     tokenizerDigest,
   };
   await tx.sql.run(
-    "INSERT INTO eb_board_versions VALUES(?,?,?,?,?)",
+    "INSERT INTO eb_board_versions(engagement_id,scope_id,revision,input_digest,body) VALUES(?,?,?,?,?)",
     input.engagementId,
     input.scopeId,
     next.revision,
@@ -248,7 +248,7 @@ export async function commitBoard(tx: EbTransaction, principal: EbPrincipal, inp
     JSON.stringify(next),
   );
   await tx.sql.run(
-    "INSERT INTO eb_board_operations VALUES(?,?,?,?,?)",
+    "INSERT INTO eb_board_operations(engagement_id,scope_id,request_id,payload_hash,body) VALUES(?,?,?,?,?)",
     input.engagementId,
     input.scopeId,
     input.requestId,

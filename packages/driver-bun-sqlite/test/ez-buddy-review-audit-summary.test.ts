@@ -62,7 +62,7 @@ const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 
 async function markLegacySnapshot(f: Fixture, r: Awaited<ReturnType<typeof freeze>>, snapshotHash = r.frozen.snapshotHash) {
   await f.driver.run("INSERT INTO metadata(key,value) VALUES('legacy_authority_read_only','1')");
   const { seq } = await f.driver.get("SELECT MAX(commit_seq) AS seq FROM events");
-  await f.driver.run("INSERT INTO eb_legacy_review_snapshots VALUES(?,?,?,?,?)",
+  await f.driver.run("INSERT INTO eb_legacy_review_snapshots(engagement_id,review_case_id,snapshot_revision,snapshot_hash,verified_at_read_seq) VALUES(?,?,?,?,?)",
     r.input.engagementId, r.input.reviewCaseId, r.input.snapshotRevision, snapshotHash, seq);
   await f.driver.run("UPDATE events SET payload=json_remove(payload,'$.reviewCaseId','$.snapshotRevision','$.snapshotHash') WHERE event_type='eb.review.freeze'");
   return seq;

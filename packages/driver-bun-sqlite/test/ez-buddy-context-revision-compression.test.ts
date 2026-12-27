@@ -425,6 +425,9 @@ test("存量 4 列 eb_context_revisions SQLite 库打开时幂等补列并保留
       seed.query("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body) VALUES('eng-1','sess-1',1,?)").run(
         JSON.stringify({ sessionId: "sess-1", revision: 1, sourceWatermark: 0, digest: digest([]), messages: [] }),
       );
+      // B3-6 全表多租户：存量 eb_ 行必须带 engagement→tenant 绑定，否则迁移 fail-closed 回滚。
+      seed.query("INSERT INTO eb_tenants(tenant_id,body,created_at) VALUES('local-single-tenant','{\"tenantId\":\"local-single-tenant\"}','2026-01-01T00:00:00.000Z')").run();
+      seed.query("INSERT INTO eb_engagement_tenants(engagement_id,tenant_id) VALUES('eng-1','local-single-tenant')").run();
       seed.query("INSERT INTO metadata(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(SCHEMA_VERSION);
       seed.query("INSERT INTO metadata(key,value) VALUES('storage_format',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(AUTHORITY_SQL_SCHEMA_VERSION);
     } finally {
@@ -437,6 +440,8 @@ test("存量 4 列 eb_context_revisions SQLite 库打开时幂等补列并保留
       const cols = (await driver.all<{ name: string }>("PRAGMA table_info(eb_context_revisions)")).map(c => c.name);
       expect(cols).toContain("body_compressed");
       expect(cols).toContain("storage_encoding");
+      expect(cols).toContain("tenant_id");
+      expect(await driver.get<{ tenant_id: string }>("SELECT tenant_id FROM eb_context_revisions WHERE engagement_id='eng-1'")).toEqual({ tenant_id: "local-single-tenant" });
       const row = await driver.get<{ body: string; body_compressed: Uint8Array | null; storage_encoding: string }>(
         "SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id='eng-1' AND session_id='sess-1' AND revision=1",
       );

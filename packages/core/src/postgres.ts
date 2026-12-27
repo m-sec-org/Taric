@@ -1,7 +1,7 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { AuthorityStore, type ReadSnapshot, type TrustLevel } from "./store.js";
 import { PostgresAuthorityDriver, quotePostgresSchema, type PostgresQueryable, type PostgresQueryResult } from "./sql-driver.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingAuditObservationsLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, AUTHORITY_PG_TENANT_LAYOUT } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingAuditObservationsLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, AUTHORITY_PG_TENANT_LAYOUT, AUTHORITY_TENANT_TABLES } from "./sql-schema.js";
 import { compatibilityDiagnosticDetails, ContractValidationError, type CompatibilityDiagnosticDetails } from "./validation.js";
 import { uuidv7 } from "./identity.js";
 import { AUTHORITY_RUNTIME_SCENARIOS, runAuthorityRuntimeConformance, runtimeConformancePassed, type AuthorityBackendMethod, type AuthorityRuntimeConformance, type AuthorityRuntimeScenario } from "./storage-contract.js";
@@ -41,6 +41,8 @@ export interface PostgresRuntimeReadiness {
   health: {
     available: boolean; schema_valid: boolean; fencing: boolean; read_seq?: number;
     watermarks?: { committed_seq: number; projected_seq: number; indexed_seq: number };
+    /** FORCE RLS 只约束非 owner 且无 BYPASSRLS 的角色；连接角色若拥有覆盖表或可绕过 RLS，运行时一律拒绝启用。 */
+    runtime_role: { owned_tenant_tables: readonly string[]; superuser: boolean; bypassrls: boolean };
   };
   domains: readonly {
     id: AuthorityRuntimeScenario; missing_methods: readonly AuthorityBackendMethod[];
@@ -49,7 +51,7 @@ export interface PostgresRuntimeReadiness {
   }[];
   conformance: AuthorityRuntimeConformance;
   compatibility?: CompatibilityDiagnosticDetails;
-  blocker?: "runtime_conformance_evidence_required" | "backend_health_failed";
+  blocker?: "runtime_conformance_evidence_required" | "backend_health_failed" | "runtime_role_privileged";
 }
 const runtimeDomainMethods = {
   proposal: ["submitProposal", "proposals", "proposalsPage"], review: ["submitReview"],
@@ -128,7 +130,7 @@ export class PostgresAuthorityStore extends AuthorityStore {
     let missingSelectionLayout: string[] = [];
     let missingAuditObsLayout: string[] = [];
     let missingTenantColumns: string[] = [];
-    let health: PostgresRuntimeReadiness["health"] = { available: false, schema_valid: false, fencing: false };
+    let health: PostgresRuntimeReadiness["health"] = { available: false, schema_valid: false, fencing: false, runtime_role: { owned_tenant_tables: [], superuser: false, bypassrls: false } };
     try {
       await this.driver.inspect(async (client) => {
         const shape = await client.query<{ table_name: string; column_name: string; data_type?: string }>("SELECT table_name,column_name,data_type FROM information_schema.columns WHERE table_schema=$1", [this.driver.schema]);
@@ -155,7 +157,10 @@ export class PostgresAuthorityStore extends AuthorityStore {
           const mismatch = await client.query<{ invalid: unknown }>(`SELECT COUNT(*) AS invalid FROM ${schema}.work_runs w LEFT JOIN ${schema}.attempts a ON a.attempt_id=(w.body::jsonb->>'attempt_ref') AND a.run_id=w.run_id AND a.generation=w.generation WHERE w.lease_expires_at::timestamptz > clock_timestamp() AND w.status NOT IN ('completed','failed','cancelled','lost') AND (a.attempt_id IS NULL OR a.owner_host IS DISTINCT FROM w.owner_host OR a.owner_agent IS DISTINCT FROM w.owner_agent OR a.status IN ('completed','failed','cancelled','lost') OR a.lease_expires_at IS DISTINCT FROM w.lease_expires_at OR (a.body::jsonb->>'status') IS DISTINCT FROM a.status OR (w.body::jsonb->>'status') IS DISTINCT FROM w.status)`);
           fencing = Number(mismatch.rows[0]?.invalid ?? 1) === 0;
         }
-        health = { available: true, schema_valid, fencing, read_seq: watermarks?.committed_seq, watermarks };
+        const role = (await client.query<{ rolsuper: boolean; rolbypassrls: boolean }>("SELECT rolsuper,rolbypassrls FROM pg_catalog.pg_roles WHERE rolname=current_user")).rows[0];
+        const owned = await client.query<{ relname: string }>("SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_roles r ON r.oid=c.relowner WHERE c.relnamespace=$1::regnamespace AND r.rolname=current_user AND c.relname=ANY($2)", [this.driver.schema, [...AUTHORITY_TENANT_TABLES]]);
+        if (!role) throw new Error("PostgreSQL runtime role is not resolvable");
+        health = { available: true, schema_valid, fencing, read_seq: watermarks?.committed_seq, watermarks, runtime_role: { owned_tenant_tables: owned.rows.map((row) => row.relname).sort(), superuser: role.rolsuper === true, bypassrls: role.rolbypassrls === true } };
       });
     } catch { unavailable = true; }
     const domains = AUTHORITY_RUNTIME_SCENARIOS.map((id) => {
@@ -165,7 +170,8 @@ export class PostgresAuthorityStore extends AuthorityStore {
       const evidence = conformance.scenarios.find((scenario) => scenario.id === id);
       return { id, missing_methods, missing_tables, missing_columns, persistence_shape: missing_methods.length || missing_tables.length || missing_columns.length ? "missing" as const : "available" as const, runtime_evidence: evidence?.passed ? "passed" as const : report ? "failed" as const : "missing" as const };
     });
-    const healthy = health.available && health.schema_valid && health.fencing && !missingSelectionLayout.length && !missingAuditObsLayout.length && !missingTenantColumns.length && domains.every((domain) => domain.persistence_shape === "available");
+    const privileged = health.runtime_role.owned_tenant_tables.length > 0 || health.runtime_role.superuser || health.runtime_role.bypassrls;
+    const healthy = health.available && health.schema_valid && health.fencing && !missingSelectionLayout.length && !missingAuditObsLayout.length && !missingTenantColumns.length && !privileged && domains.every((domain) => domain.persistence_shape === "available");
     const missingRuntimeColumns = [...missingSelectionLayout, ...missingAuditObsLayout, ...missingTenantColumns, ...domains.flatMap((domain) => domain.missing_columns)].slice(0, 32);
     const compatibility = !health.available ? undefined : !health.schema_valid
       ? compatibilityDiagnosticDetails({ backend: "postgresql", expected: { schema_version: SCHEMA_VERSION, storage_format: AUTHORITY_SQL_SCHEMA_VERSION, authority_id: "uuidv7" }, observed: observedMetadata, failed_marker: observedMetadata.schema_version !== SCHEMA_VERSION ? "metadata.schema_version" : observedMetadata.storage_format !== AUTHORITY_SQL_SCHEMA_VERSION ? "metadata.storage_format" : "metadata.authority_id" })
@@ -173,10 +179,12 @@ export class PostgresAuthorityStore extends AuthorityStore {
         ? compatibilityDiagnosticDetails({ backend: "postgresql", expected: { fencing: "valid" }, observed: { fencing: "invalid" }, failed_marker: "authority.fencing" })
         : missingRuntimeColumns.length
           ? compatibilityDiagnosticDetails({ backend: "postgresql", expected: { runtime_layout: "complete" }, failed_marker: "authority.layout", missing: missingRuntimeColumns })
-          : undefined;
+          : privileged
+            ? compatibilityDiagnosticDetails({ backend: "postgresql", expected: { runtime_role: "restricted_non_owner_without_bypassrls" }, observed: { owned_tenant_tables: health.runtime_role.owned_tenant_tables.join(","), superuser: String(health.runtime_role.superuser), bypassrls: String(health.runtime_role.bypassrls) }, failed_marker: "authority.runtime_role" })
+            : undefined;
     if (!healthy && conformance.passed) conformance = { ...conformance, passed: false, failures: [...conformance.failures, "PostgreSQL runtime health did not conform"] };
     const enabled = healthy && runtimeConformancePassed(conformance);
-    const result: PostgresRuntimeReadiness = { version: "postgres-runtime-readiness/1", backend: "postgresql", implementation_state: "available", runtime_state: enabled ? "enabled" : "disabled", evidence_state: enabled ? "verified" : "failed", code: enabled ? "ready" : unavailable ? "postgresql_unavailable" : "backend_conformance_failed", health, domains, conformance, ...(compatibility ? { compatibility } : {}), ...(enabled ? {} : { blocker: healthy ? "runtime_conformance_evidence_required" as const : "backend_health_failed" as const }) };
+    const result: PostgresRuntimeReadiness = { version: "postgres-runtime-readiness/1", backend: "postgresql", implementation_state: "available", runtime_state: enabled ? "enabled" : "disabled", evidence_state: enabled ? "verified" : "failed", code: enabled ? "ready" : unavailable ? "postgresql_unavailable" : "backend_conformance_failed", health, domains, conformance, ...(compatibility ? { compatibility } : {}), ...(enabled ? {} : { blocker: !health.available ? "backend_health_failed" as const : privileged ? "runtime_role_privileged" as const : healthy ? "runtime_conformance_evidence_required" as const : "backend_health_failed" as const }) };
     this.readiness = result; return result;
   }
   async health(): Promise<{ available: true; backend: "postgresql"; schema_version: string; fencing: boolean; committed_seq: number; projected_seq: number; indexed_seq: number }> {

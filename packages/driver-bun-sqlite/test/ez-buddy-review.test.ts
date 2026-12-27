@@ -113,7 +113,7 @@ for (const kind of ["水位", "缺段", "坏链", "错fence", "错epoch", "错ha
    if (kind === "错fence") await f.driver.run("UPDATE eb_reports SET body=json_set(body,'$.fence.runId',?)", uuidv7());
    if (kind === "错epoch") await f.driver.run("UPDATE eb_reports SET body=json_set(body,'$.fence.managerEpoch',99)");
    if (kind === "错hash") await f.driver.run("UPDATE artifact_catalog SET body=json_set(body,'$.content_hash',?) WHERE content_ref=?", `sha256:${"a".repeat(64)}`, r.evidence.content_ref);
-   if (kind === "旧报告") await f.driver.run("INSERT INTO eb_reports SELECT report_id,engagement_id,request_id||'新',assignment_id,report_revision+1,submission_kind,payload_hash,report_artifact_ref,run_id,attempt_id,session_id,body FROM eb_reports");
+   if (kind === "旧报告") await f.driver.run("INSERT INTO eb_reports(report_id,engagement_id,request_id,assignment_id,report_revision,submission_kind,payload_hash,report_artifact_ref,run_id,attempt_id,session_id,body) SELECT report_id,engagement_id,request_id||'新',assignment_id,report_revision+1,submission_kind,payload_hash,report_artifact_ref,run_id,attempt_id,session_id,body FROM eb_reports");
    // B3-6 核心表换绑守卫会直接拒绝跨项目换绑；该夹具模拟的是已落库的外域证据行，需显式绕过触发器。
    if (kind === "外域证据") {
     await f.driver.run("DROP TRIGGER artifact_catalog_tenant_nonempty");
@@ -192,7 +192,7 @@ for (const field of ["多项", "漏项", "hash", "状态"]) {
 test("查询拒绝快照正文篡改且存储元数据与真实布局一致", async () => {
  await withEbAuthority(async (f: Fixture) => {
   const r = await ready(f); await f.dispatch("eb.review.freeze", f.host, r.freeze);
-  expect((await f.driver.get("SELECT value FROM metadata WHERE key='storage_format'")).value).toBe("authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/34");
+  expect((await f.driver.get("SELECT value FROM metadata WHERE key='storage_format'")).value).toBe("authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/35");
   await f.driver.run("UPDATE eb_review_cases SET snapshot_body=json_set(snapshot_body,'$.solverSession','伪造会话')");
   await expect(f.dispatch("eb.review.query", f.host, r.query)).rejects.toMatchObject({ code: "conflict" });
  });

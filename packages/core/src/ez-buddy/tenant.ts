@@ -29,8 +29,9 @@ export async function bindTenantSession(sql: AuthoritySqlDriver, tenantId: strin
 export async function assertTenantBinding(sql: AuthoritySqlDriver, engagementId: string, tenantId?: string): Promise<string> {
   if (sql.backend === "postgresql" && !isValidTenantId(tenantId)) throw new DomainError("authorization_error", "缺少租户上下文");
   if (tenantId !== undefined) await bindTenantSession(sql, tenantId);
-  const binding = await sql.get<{ tenant_id: string }>("SELECT tenant_id FROM eb_engagement_tenants WHERE engagement_id=?", engagementId);
-  if (!binding) throw new DomainError("authorization_error", "Engagement 缺少租户绑定");
+  // 注册表受 FORCE RLS 保护：PG 经 SECURITY DEFINER 解析绑定（迁移角色 BYPASSRLS），受限运行时角色不得直接读注册表。
+  const binding = await sql.get<{ tenant_id: string }>(sql.backend === "postgresql" ? "SELECT taric_engagement_tenant(?) AS tenant_id" : "SELECT tenant_id FROM eb_engagement_tenants WHERE engagement_id=?", engagementId);
+  if (typeof binding?.tenant_id !== "string") throw new DomainError("authorization_error", "Engagement 缺少租户绑定");
   if ((tenantId ?? EZ_DEFAULT_TENANT_ID) !== binding.tenant_id) throw new DomainError("authorization_error", "租户绑定不符");
   return binding.tenant_id;
 }

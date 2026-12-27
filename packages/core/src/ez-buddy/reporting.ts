@@ -856,7 +856,8 @@ export async function commitReportWriter(tx: EbTransaction, principal: EbPrincip
     "INSERT INTO eb_report_revisions(engagement_id,report_revision,execution_generation,source_manifest_digest,ir_digest,ir_body,status,artifact_ref,artifact_digest,body) VALUES(?,?,?,?,?,?,?,?,?,?)",
     input.engagementId, nextRevision, output.executionGeneration, manifest.digest, irDigest, JSON.stringify(input.ir), output.status, output.artifactRef, markdownDigest, JSON.stringify(output),
   );
-  if (changed.changes !== 1) throw new DomainError("stale_version", "报告修订并发冲突");
+  // 主键 (engagement_id, report_revision) 使并发重复插入直接抛唯一约束；AFTER INSERT 租户回填触发器会计入额外 1 行变更，故只断言本行已写入。
+  if (changed.changes < 1) throw new DomainError("stale_version", "报告修订并发冲突");
   await tx.sql.run("INSERT INTO eb_report_artifacts(artifact_digest,engagement_id,report_revision,body_base64,byte_length,created_at) VALUES(?,?,?,?,?,?)", markdownDigest, input.engagementId, nextRevision, input.markdownBase64, bytes.length, input.createdAt);
   await commitJobResult(tx, principal, input.execution, { version: "eb.report.writer-result/2", reportRevision: nextRevision, irDigest, renderDigest: irDigest, artifactDigest: markdownDigest });
   await tx.sql.run("UPDATE eb_finalizations SET phase='draft_ready',selected_report_revision=?,body=json_set(body,'$.phase','draft_ready','$.selectedReportRevision',?) WHERE engagement_id=? AND execution_generation=?", nextRevision, nextRevision, input.engagementId, control.execution_generation);
