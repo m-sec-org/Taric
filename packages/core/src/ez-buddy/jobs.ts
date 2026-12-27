@@ -145,6 +145,7 @@ export async function claimJobWorkRun(tx: EbTransaction, principal: EbPrincipal,
   if (job.engagement_id !== principal.engagementId) throw new DomainError("authorization_error", "任务不属于当前项目");
   const control = await requireNewExecution(tx.sql, principal.engagementId, principal.id);
   if (job.status === "completed") throw new DomainError("conflict", "已完成任务不能重新领取");
+  if (job.status === "deferred_queued") throw new DomainError("conflict", "排队等待并发槽位的分派尚未就绪（deferred_queued）");
   if (job.next_attempt_at && job.next_attempt_at > await tx.sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   const assignment = job.kind === "solver" ? await validateSolverJob(tx.sql, job) : undefined;
   if (!assignment) await validateJobProcessingBinding(tx, principal, job);
@@ -223,6 +224,7 @@ export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: strin
   if (!job) return undefined;
   const control = await requireNewExecution(sql, job.engagement_id, hostId);
   if (job.status === "completed" || inputDigest(JSON.parse(job.input_body)) !== job.input_digest) throw new DomainError("stale_version", "任务已完成或冻结输入不符");
+  if (job.status === "deferred_queued") throw new DomainError("conflict", "排队等待并发槽位的分派尚未就绪（deferred_queued）");
   if (job.next_attempt_at && job.next_attempt_at > await sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") {
     if (job.active_run_ref) throw new DomainError("stale_version", "正式规划任务不能重新领取旧执行");

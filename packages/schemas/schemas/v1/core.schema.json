@@ -93,10 +93,24 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
         "kind": {
           "enum": [
             "assignment_brief",
@@ -110,18 +124,90 @@
             "model_switched"
           ]
         },
-        "authorMember": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "mentions": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
-        "workGroupId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "assignmentId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "sourceRefs": { "type": "array", "maxItems": 64, "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" } },
-        "trustTier": { "enum": ["authority_system", "operator_verified", "model_summary"] },
-        "confidence": { "enum": ["observed", "inferred", "system"] },
-        "summary": { "type": "string", "minLength": 1, "maxLength": 2048 },
-        "correlationId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "hopCount": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "payloadDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-        "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+        "authorMember": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mentions": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "workGroupId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignmentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceRefs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "trustTier": {
+          "enum": [
+            "authority_system",
+            "operator_verified",
+            "model_summary"
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "observed",
+            "inferred",
+            "system"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "correlationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "hopCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "payloadDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
       },
       "required": [
         "messageId",
@@ -147,9 +233,19 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
         "kind": {
           "enum": [
             "assignment_brief",
@@ -163,18 +259,90 @@
             "model_switched"
           ]
         },
-        "authorMember": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "mentions": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
-        "workGroupId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "assignmentId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "sourceRefs": { "type": "array", "maxItems": 64, "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" } },
-        "trustTier": { "enum": ["authority_system", "operator_verified", "model_summary"] },
-        "confidence": { "enum": ["observed", "inferred", "system"] },
-        "summary": { "type": "string", "minLength": 1, "maxLength": 2048 },
-        "correlationId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "hopCount": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "payloadDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-        "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+        "authorMember": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mentions": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "workGroupId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignmentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceRefs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "trustTier": {
+          "enum": [
+            "authority_system",
+            "operator_verified",
+            "model_summary"
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "observed",
+            "inferred",
+            "system"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "correlationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "hopCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "payloadDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
       },
       "required": [
         "engagementId",
@@ -199,19 +367,41 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "message": { "$ref": "#/$defs/ebCollabBoardMessage" },
-        "duplicate": { "type": "boolean" },
-        "domainEventSequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        "message": {
+          "$ref": "#/$defs/ebCollabBoardMessage"
+        },
+        "duplicate": {
+          "type": "boolean"
+        },
+        "domainEventSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
       },
-      "required": ["message", "duplicate", "domainEventSequence"]
+      "required": [
+        "message",
+        "duplicate",
+        "domainEventSequence"
+      ]
     },
     "ebCollabBoardQueryRequest": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "afterSeq": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-        "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
         "kind": {
           "enum": [
             "assignment_brief",
@@ -225,86 +415,338 @@
             "model_switched"
           ]
         },
-        "mention": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "workGroupId": { "type": "string", "minLength": 1, "maxLength": 128 }
+        "mention": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "workGroupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
       },
-      "required": ["engagementId"]
+      "required": [
+        "engagementId"
+      ]
     },
     "ebCollabBoardQueryResult": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "source": { "const": "authority" },
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "items": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/ebCollabBoardMessage" } },
-        "nextSeq": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        "source": {
+          "const": "authority"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ebCollabBoardMessage"
+          }
+        },
+        "nextSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
       },
-      "required": ["source", "engagementId", "items", "nextSeq"]
+      "required": [
+        "source",
+        "engagementId",
+        "items",
+        "nextSeq"
+      ]
     },
     "ebRosterMember": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "roleKind": { "enum": ["system", "human", "solver", "retester"] },
-        "state": { "enum": ["waiting", "queued", "working", "waiting_approval", "waiting_continuation", "settling", "stopped", "retired"] },
-        "workGroupId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "assignmentId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "currentNodeId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "modelProfileRef": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "roleKind": {
+          "enum": [
+            "system",
+            "human",
+            "solver",
+            "retester"
+          ]
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "queued",
+            "working",
+            "waiting_approval",
+            "waiting_continuation",
+            "settling",
+            "stopped",
+            "retired"
+          ]
+        },
+        "workGroupId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignmentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currentNodeId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelProfileRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "updatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
       },
-      "required": ["tenantId", "engagementId", "name", "roleKind", "state", "workGroupId", "assignmentId", "currentNodeId", "modelProfileRef", "revision", "updatedAt"]
+      "required": [
+        "tenantId",
+        "engagementId",
+        "name",
+        "roleKind",
+        "state",
+        "workGroupId",
+        "assignmentId",
+        "currentNodeId",
+        "modelProfileRef",
+        "revision",
+        "updatedAt"
+      ]
     },
     "ebRosterUpsertRequest": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "roleKind": { "enum": ["system", "human", "solver", "retester"] },
-        "state": { "enum": ["waiting", "queued", "working", "waiting_approval", "waiting_continuation", "settling", "stopped", "retired"] },
-        "workGroupId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "assignmentId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "currentNodeId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "modelProfileRef": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "roleKind": {
+          "enum": [
+            "system",
+            "human",
+            "solver",
+            "retester"
+          ]
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "queued",
+            "working",
+            "waiting_approval",
+            "waiting_continuation",
+            "settling",
+            "stopped",
+            "retired"
+          ]
+        },
+        "workGroupId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignmentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currentNodeId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelProfileRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
       },
-      "required": ["engagementId", "requestId", "name", "roleKind", "state", "workGroupId", "assignmentId", "currentNodeId", "modelProfileRef"]
+      "required": [
+        "engagementId",
+        "requestId",
+        "name",
+        "roleKind",
+        "state",
+        "workGroupId",
+        "assignmentId",
+        "currentNodeId",
+        "modelProfileRef"
+      ]
     },
     "ebRosterUpsertResult": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "member": { "$ref": "#/$defs/ebRosterMember" },
-        "duplicate": { "type": "boolean" },
-        "domainEventSequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        "member": {
+          "$ref": "#/$defs/ebRosterMember"
+        },
+        "duplicate": {
+          "type": "boolean"
+        },
+        "domainEventSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
       },
-      "required": ["member", "duplicate", "domainEventSequence"]
+      "required": [
+        "member",
+        "duplicate",
+        "domainEventSequence"
+      ]
     },
     "ebRosterQueryRequest": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "workGroupId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "state": { "enum": ["waiting", "queued", "working", "waiting_approval", "waiting_continuation", "settling", "stopped", "retired"] }
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "workGroupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "queued",
+            "working",
+            "waiting_approval",
+            "waiting_continuation",
+            "settling",
+            "stopped",
+            "retired"
+          ]
+        }
       },
-      "required": ["engagementId"]
+      "required": [
+        "engagementId"
+      ]
     },
     "ebRosterQueryResult": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "source": { "const": "authority" },
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "members": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/ebRosterMember" } }
+        "source": {
+          "const": "authority"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "members": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/ebRosterMember"
+          }
+        }
       },
-      "required": ["source", "engagementId", "members"]
+      "required": [
+        "source",
+        "engagementId",
+        "members"
+      ]
     },
     "ebEngagementPauseRequest": {
       "type": "object",
@@ -7133,8 +7575,16 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
         "kind": {
           "enum": [
             "assignment_brief",
@@ -7148,16 +7598,78 @@
             "model_switched"
           ]
         },
-        "authorMember": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "mentions": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
-        "workGroupId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "assignmentId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "trustTier": { "enum": ["authority_system", "operator_verified", "model_summary"] },
-        "confidence": { "enum": ["observed", "inferred", "system"] },
-        "summary": { "type": "string", "minLength": 1, "maxLength": 2048 },
-        "correlationId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "hopCount": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+        "authorMember": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mentions": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "workGroupId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignmentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trustTier": {
+          "enum": [
+            "authority_system",
+            "operator_verified",
+            "model_summary"
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "observed",
+            "inferred",
+            "system"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "correlationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "hopCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
       },
       "required": [
         "messageId",
@@ -7179,14 +7691,84 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "roleKind": { "enum": ["system", "human", "solver", "retester"] },
-        "state": { "enum": ["waiting", "queued", "working", "waiting_approval", "waiting_continuation", "settling", "stopped", "retired"] },
-        "workGroupId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "assignmentId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "currentNodeId": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "modelProfileRef": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "roleKind": {
+          "enum": [
+            "system",
+            "human",
+            "solver",
+            "retester"
+          ]
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "queued",
+            "working",
+            "waiting_approval",
+            "waiting_continuation",
+            "settling",
+            "stopped",
+            "retired"
+          ]
+        },
+        "workGroupId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignmentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currentNodeId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelProfileRef": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
       },
       "required": [
         "name",
@@ -7510,6 +8092,9 @@
         "semanticDigest": {
           "type": "string",
           "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "scratchpad": {
+          "$ref": "#/$defs/plannerScratchpad"
         }
       },
       "required": [
@@ -7581,6 +8166,9 @@
         "cursor": {
           "type": "string",
           "minLength": 1
+        },
+        "scratchpad": {
+          "$ref": "#/$defs/plannerScratchpad"
         }
       },
       "required": [
@@ -7642,7 +8230,8 @@
             "cursor": {
               "type": "string",
               "minLength": 1
-            }
+            },
+            "scratchpad": false
           },
           "required": [
             "snapshotId",
@@ -7671,7 +8260,8 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 200
-            }
+            },
+            "scratchpad": false
           },
           "required": [
             "snapshotId",
@@ -7754,7 +8344,11 @@
             "pause_project",
             "seal_ready",
             "continue_assignment",
-            "dispose_leads"
+            "dispose_leads",
+            "dispatch_adaptive_batch",
+            "stop_assignment",
+            "stop_work_group",
+            "switch_model_profile"
           ]
         },
         "targets": {
@@ -7914,6 +8508,37 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "forkSource": {
+          "$ref": "#/$defs/plannerContextForkSource"
+        },
+        "shards": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/plannerAdaptiveBatchShard"
+          }
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "settlementRounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "targetModelProfileRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "checkpointRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
           "pattern": "\\S"
         }
       },
@@ -8211,9 +8836,278 @@
               "priorEvidenceRefs": false,
               "contextIds": false,
               "budget": false,
-              "rosterName": false,
-              "workGroupId": false,
-              "modelProfileRef": false
+              "modelProfileRef": false,
+              "forkSource": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispatch_adaptive_batch"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "shards": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "$ref": "#/$defs/plannerAdaptiveBatchShard"
+                }
+              }
+            },
+            "required": [
+              "shards"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "dispatch_adaptive_batch"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "shards": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "stop_assignment"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "assignmentId": {
+                "$ref": "#/$defs/uuidV7"
+              },
+              "settlementRounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              }
+            },
+            "required": [
+              "assignmentId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "stop_work_group"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "workGroupId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "settlementRounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              }
+            },
+            "required": [
+              "workGroupId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "switch_model_profile"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "rosterName": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "\\S"
+              },
+              "targetModelProfileRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "checkpointRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
+              },
+              "assignmentId": {
+                "$ref": "#/$defs/uuidV7"
+              }
+            },
+            "required": [
+              "rosterName",
+              "targetModelProfileRef",
+              "checkpointRef"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "switch_model_profile"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targetModelProfileRef": false,
+              "checkpointRef": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "dispatch_adaptive",
+                    "switch_model_profile"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rosterName": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "dispatch_adaptive",
+                    "dispatch_adaptive_batch",
+                    "stop_work_group"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "workGroupId": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "stop_assignment",
+                    "switch_model_profile"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "assignmentId": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "stop_assignment",
+                    "stop_work_group"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "settlementRounds": false
             }
           }
         }
@@ -8253,6 +9147,9 @@
         },
         "advisoryBrief": {
           "$ref": "#/$defs/plannerAdvisoryBrief"
+        },
+        "scratchpad": {
+          "$ref": "#/$defs/plannerScratchpad"
         }
       },
       "required": [
@@ -8498,7 +9395,11 @@
             "pause_project",
             "seal_ready",
             "continue_assignment",
-            "dispose_leads"
+            "dispose_leads",
+            "dispatch_adaptive_batch",
+            "stop_assignment",
+            "stop_work_group",
+            "switch_model_profile"
           ]
         },
         "targets": {
@@ -8653,6 +9554,37 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "forkSource": {
+          "$ref": "#/$defs/plannerContextForkSource"
+        },
+        "shards": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/plannerAdaptiveBatchShard"
+          }
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "settlementRounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "targetModelProfileRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "checkpointRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
           "pattern": "\\S"
         }
       },
@@ -8940,9 +9872,278 @@
               "priorEvidenceRefs": false,
               "contextIds": false,
               "budget": false,
-              "rosterName": false,
-              "workGroupId": false,
-              "modelProfileRef": false
+              "modelProfileRef": false,
+              "forkSource": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispatch_adaptive_batch"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "shards": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "$ref": "#/$defs/plannerAdaptiveBatchShard"
+                }
+              }
+            },
+            "required": [
+              "shards"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "dispatch_adaptive_batch"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "shards": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "stop_assignment"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "assignmentId": {
+                "$ref": "#/$defs/uuidV7"
+              },
+              "settlementRounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              }
+            },
+            "required": [
+              "assignmentId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "stop_work_group"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "workGroupId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "settlementRounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              }
+            },
+            "required": [
+              "workGroupId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "switch_model_profile"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "rosterName": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "\\S"
+              },
+              "targetModelProfileRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "checkpointRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
+              },
+              "assignmentId": {
+                "$ref": "#/$defs/uuidV7"
+              }
+            },
+            "required": [
+              "rosterName",
+              "targetModelProfileRef",
+              "checkpointRef"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "const": "switch_model_profile"
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targetModelProfileRef": false,
+              "checkpointRef": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "dispatch_adaptive",
+                    "switch_model_profile"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rosterName": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "dispatch_adaptive",
+                    "dispatch_adaptive_batch",
+                    "stop_work_group"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "workGroupId": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "stop_assignment",
+                    "switch_model_profile"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "assignmentId": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "stop_assignment",
+                    "stop_work_group"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "settlementRounds": false
             }
           }
         }
@@ -9041,7 +10242,11 @@
             "pause_project",
             "seal_ready",
             "continue_assignment",
-            "dispose_leads"
+            "dispose_leads",
+            "dispatch_adaptive_batch",
+            "stop_assignment",
+            "stop_work_group",
+            "switch_model_profile"
           ]
         },
         "resultRef": {
@@ -9300,6 +10505,243 @@
                 "jobId",
                 "workItemId",
                 "assetScope"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "adaptive_batch_assignments"
+                },
+                "shards": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "shardIndex": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "assignmentId": {
+                        "$ref": "#/$defs/uuidV7"
+                      },
+                      "jobId": {
+                        "$ref": "#/$defs/uuidV7"
+                      },
+                      "workItemId": {
+                        "$ref": "#/$defs/uuidV7"
+                      },
+                      "assetScope": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "uniqueItems": true,
+                        "items": {
+                          "$ref": "#/$defs/uuidV7"
+                        }
+                      },
+                      "dispatchState": {
+                        "enum": [
+                          "queued_ready",
+                          "deferred_queued"
+                        ]
+                      },
+                      "rosterName": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "\\S"
+                      },
+                      "workGroupId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "\\S"
+                      },
+                      "modelProfileRef": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "\\S"
+                      }
+                    },
+                    "required": [
+                      "shardIndex",
+                      "assignmentId",
+                      "jobId",
+                      "workItemId",
+                      "assetScope",
+                      "dispatchState"
+                    ]
+                  }
+                },
+                "readyCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "deferredCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "workGroupId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "kind",
+                "shards",
+                "readyCount",
+                "deferredCount"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "assignment_stop_requested"
+                },
+                "assignmentId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "jobId": {
+                  "$ref": "#/$defs/uuidV7"
+                },
+                "settlementRounds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8
+                },
+                "previousPhase": {
+                  "$ref": "#/$defs/nonEmptyString"
+                },
+                "nextPhase": {
+                  "$ref": "#/$defs/nonEmptyString"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "kind",
+                "assignmentId",
+                "jobId",
+                "settlementRounds",
+                "previousPhase",
+                "nextPhase",
+                "revision"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "work_group_stop_requested"
+                },
+                "workGroupId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "\\S"
+                },
+                "settlementRounds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8
+                },
+                "cancelledAssignmentIds": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/uuidV7"
+                  }
+                },
+                "settlingAssignmentIds": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/uuidV7"
+                  }
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "kind",
+                "workGroupId",
+                "settlementRounds",
+                "cancelledAssignmentIds",
+                "settlingAssignmentIds",
+                "revision"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "model_profile_switched"
+                },
+                "rosterName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "\\S"
+                },
+                "previousModelProfileRef": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "\\S"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "targetModelProfileRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "\\S"
+                },
+                "checkpointRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                },
+                "memberRevision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "kind",
+                "rosterName",
+                "previousModelProfileRef",
+                "targetModelProfileRef",
+                "checkpointRef",
+                "memberRevision"
               ]
             }
           ]
@@ -9670,6 +11112,307 @@
                   "jobId",
                   "workItemId",
                   "assetScope"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "dispatch_adaptive_batch"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "effect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "adaptive_batch_assignments"
+                  },
+                  "shards": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "shardIndex": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "assignmentId": {
+                          "$ref": "#/$defs/uuidV7"
+                        },
+                        "jobId": {
+                          "$ref": "#/$defs/uuidV7"
+                        },
+                        "workItemId": {
+                          "$ref": "#/$defs/uuidV7"
+                        },
+                        "assetScope": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 100,
+                          "uniqueItems": true,
+                          "items": {
+                            "$ref": "#/$defs/uuidV7"
+                          }
+                        },
+                        "dispatchState": {
+                          "enum": [
+                            "queued_ready",
+                            "deferred_queued"
+                          ]
+                        },
+                        "rosterName": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64,
+                          "pattern": "\\S"
+                        },
+                        "workGroupId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "pattern": "\\S"
+                        },
+                        "modelProfileRef": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "pattern": "\\S"
+                        }
+                      },
+                      "required": [
+                        "shardIndex",
+                        "assignmentId",
+                        "jobId",
+                        "workItemId",
+                        "assetScope",
+                        "dispatchState"
+                      ]
+                    }
+                  },
+                  "readyCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deferredCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "workGroupId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "shards",
+                  "readyCount",
+                  "deferredCount"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "stop_assignment"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "effect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "assignment_stop_requested"
+                  },
+                  "assignmentId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "jobId": {
+                    "$ref": "#/$defs/uuidV7"
+                  },
+                  "settlementRounds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  },
+                  "previousPhase": {
+                    "$ref": "#/$defs/nonEmptyString"
+                  },
+                  "nextPhase": {
+                    "$ref": "#/$defs/nonEmptyString"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "kind",
+                  "assignmentId",
+                  "jobId",
+                  "settlementRounds",
+                  "previousPhase",
+                  "nextPhase",
+                  "revision"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "stop_work_group"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "effect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "work_group_stop_requested"
+                  },
+                  "workGroupId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S"
+                  },
+                  "settlementRounds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  },
+                  "cancelledAssignmentIds": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/uuidV7"
+                    }
+                  },
+                  "settlingAssignmentIds": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/uuidV7"
+                    }
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "kind",
+                  "workGroupId",
+                  "settlementRounds",
+                  "cancelledAssignmentIds",
+                  "settlingAssignmentIds",
+                  "revision"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "switch_model_profile"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "effect": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "model_profile_switched"
+                  },
+                  "rosterName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "\\S"
+                  },
+                  "previousModelProfileRef": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "\\S"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "targetModelProfileRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S"
+                  },
+                  "checkpointRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "\\S"
+                  },
+                  "memberRevision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "kind",
+                  "rosterName",
+                  "previousModelProfileRef",
+                  "targetModelProfileRef",
+                  "checkpointRef",
+                  "memberRevision"
                 ]
               }
             }
@@ -10649,6 +12392,9 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "\\S"
+        },
+        "forkSource": {
+          "$ref": "#/$defs/plannerContextForkSource"
         }
       },
       "required": [
@@ -27549,6 +29295,212 @@
       "required": [
         "engagementId",
         "authorizationRef"
+      ]
+    },
+    "plannerScratchpad": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "id",
+              "text"
+            ]
+          }
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "digest": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "revision",
+        "entries",
+        "maxBytes",
+        "digest"
+      ]
+    },
+    "plannerContextForkSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "predecessorAssignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "predecessorRosterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "contextRevisionRef": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "contextHeadHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "historyWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "redactedSummaryRef": {
+          "$ref": "#/$defs/sha256"
+        },
+        "redacted": {
+          "const": true
+        },
+        "forkDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        }
+      },
+      "required": [
+        "predecessorAssignmentId",
+        "contextRevisionRef",
+        "contextHeadHash",
+        "historyWatermark",
+        "redactedSummaryRef",
+        "redacted",
+        "forkDepth"
+      ]
+    },
+    "plannerAdaptiveBatchShard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assetScope": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "directiveBrief": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        },
+        "sourceRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "predecessorAssignmentIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/uuidV7"
+          }
+        },
+        "priorEvidenceRefs": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "contextIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "costMicros": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "tokens",
+            "bytes",
+            "costMicros"
+          ]
+        },
+        "rosterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "workGroupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "modelProfileRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "forkSource": {
+          "$ref": "#/$defs/plannerContextForkSource"
+        }
+      },
+      "required": [
+        "assetScope",
+        "directiveBrief",
+        "sourceRefs",
+        "predecessorAssignmentIds",
+        "priorEvidenceRefs",
+        "contextIds",
+        "budget"
       ]
     }
   }

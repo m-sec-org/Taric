@@ -1,4 +1,4 @@
-import type { AdvisoryBriefPayload, EbPrincipal, EbProcessingAuthorizeRequest, EbPlannerSnapshotRequest, EbPlannerSnapshotResult, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCoverageProof, PlannerSnapshotBudget, JsonObject } from "@taric/schemas";
+import type { AdvisoryBriefPayload, EbPrincipal, EbProcessingAuthorizeRequest, EbPlannerSnapshotRequest, EbPlannerSnapshotResult, PlannerScratchpadPayload, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCoverageProof, PlannerSnapshotBudget, JsonObject } from "@taric/schemas";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { evaluateCoverageGate } from "../coverage.js";
@@ -21,6 +21,7 @@ import { assertTenantBinding } from "./tenant.js";
 
 export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster"] as const;
 export const ADVISORY_BRIEF_MAX_BYTES = 3072;
+export const PLANNER_SCRATCHPAD_MAX_BYTES = 8192;
 const MAX_SNAPSHOT_COLLAB_ITEMS = 16;
 const MAX_SNAPSHOT_COLLAB_BYTES = 6 * 1024;
 const MAX_SNAPSHOT_COLLAB_SUMMARY_CHARS = 240;
@@ -320,9 +321,31 @@ export function validateAdvisoryBrief(brief: AdvisoryBriefPayload): void {
   }
 }
 
-/** 完整证据含所有观察值；调度摘要排除水位噪声、自身预算消耗与只读 advisoryBrief（防自唤醒）。 */
+/** 校验有界规划便签：正文总 UTF-8 字节不超过 min(8192, maxBytes)，且 digest 严格等于 digest({ revision, entries })。 */
+export function validatePlannerScratchpad(scratchpad: PlannerScratchpadPayload): void {
+  validateContract("plannerScratchpad", scratchpad);
+  const effectiveMax = Math.min(PLANNER_SCRATCHPAD_MAX_BYTES, scratchpad.maxBytes);
+  const seen = new Set<string>();
+  let totalTextBytes = 0;
+  for (const entry of scratchpad.entries) {
+    if (seen.has(entry.id)) {
+      throw new DomainError("validation_error", `scratchpad 条目 id 重复：${entry.id}`);
+    }
+    seen.add(entry.id);
+    totalTextBytes += Buffer.byteLength(entry.text, "utf8");
+  }
+  if (totalTextBytes > effectiveMax) {
+    throw new DomainError("validation_error", `scratchpad 正文超过 UTF-8 字节上限（${effectiveMax}）`);
+  }
+  const normalizedEntries = scratchpad.entries.map(entry => ({ id: entry.id, text: entry.text }));
+  if (digest({ revision: scratchpad.revision, entries: normalizedEntries }) !== scratchpad.digest) {
+    throw new DomainError("validation_error", "scratchpad 摘要与内容不符");
+  }
+}
+
+/** 完整证据含所有观察值；调度摘要排除水位噪声、自身预算消耗与只读 advisoryBrief/scratchpad（防自唤醒）。 */
 export function plannerSnapshotDigests(header: HeaderBody, items: PlannerSnapshotItem[]) {
-  const { advisoryBrief: _advisoryBrief, ...semanticHeader } = header;
+  const { advisoryBrief: _advisoryBrief, scratchpad: _scratchpad, ...semanticHeader } = header;
   const plannerJobs = new Set(items.filter(item => item.domain === "job" && item.value.kind === "planner").map(item => item.id));
   const runs = items.filter((item): item is Extract<PlannerSnapshotItem, { domain: "run" }> => item.domain === "run");
   const plannerRuns = new Set(runs.filter(item => item.value.jobId !== null && plannerJobs.has(item.value.jobId)).map(item => item.id));
@@ -384,6 +407,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
     return await page(tx, principal, header, Number(cursor.offset), Number(cursor.limit), config) as unknown as JsonObject;
   }
   if (request.advisoryBrief !== undefined) validateAdvisoryBrief(request.advisoryBrief);
+  if (request.scratchpad !== undefined) validatePlannerScratchpad(request.scratchpad);
   const prior = await priorRequest(tx, principal, OPERATION, request);
   if (prior) { tx.auditSuppressed = true; return prior; }
   const context = await plannerAuthorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
@@ -391,7 +415,7 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
   await syncStateFoldNodes(tx, principal.engagementId, items);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];
-  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}) };
+  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}), ...(request.scratchpad !== undefined ? { scratchpad: { revision: request.scratchpad.revision, entries: request.scratchpad.entries.map(entry => ({ id: entry.id, text: entry.text })), maxBytes: request.scratchpad.maxBytes, digest: request.scratchpad.digest } } : {}) };
   const header = { ...body, ...plannerSnapshotDigests(body, items) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));
   for (const [ordinal, item] of items.entries()) await tx.sql.run("INSERT INTO eb_planner_snapshot_items(snapshot_id,ordinal,domain,item_id,body) VALUES(?,?,?,?,?)", header.snapshotId, ordinal, item.domain, item.id, canonicalJson(item));

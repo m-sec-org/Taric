@@ -409,7 +409,7 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   if ((await residualManifestDigest(tx, input.engagementId, now)) !== input.residualManifestDigest) throw new DomainError("residual_incomplete", "残余清单摘要与当前权威事实不符");
   for (const subject of await residualState(tx, input.engagementId, now)) if (subject.disposition === null) throw new DomainError("residual_incomplete", `残余事实未获操作员处置：${subject.subjectId}`);
   await validatePhysicalAndSpool(tx, input.engagementId, control, now);
-  const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','running') OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
+  const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','deferred_queued','running') OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
   if (pendingJob) throw new DomainError("conflict", `任务未完成或仍绑定活动执行：${pendingJob.job_id}`);
   const [pendingRetry] = await unresolvedPlannerRetries(tx, input.engagementId, intent.jobId);
   if (pendingRetry) throw new DomainError("conflict", `存在待重试规划任务：${pendingRetry.root_job_id}`);
@@ -961,7 +961,7 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   if (barrier.unresolvedCount || barrier.archiveGapCount || barrier.unresolvedLeadCount) blockers.push("candidate_incomplete");
   for (const subject of residuals) if (subject.disposition === null) blockers.push(`residual_incomplete:${subject.subjectId}`);
   try { await validatePhysicalAndSpool(tx, input.engagementId, state, now); } catch (error) { if (error instanceof DomainError) blockers.push(`${error.code}:${error.message}`); else throw error; }
-  const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','running') OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);
+  const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','deferred_queued','running') OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);
   blockers.push(...pendingJobs.map(job => `job_incomplete:${job.job_id}`));
   const pendingRetries = await unresolvedPlannerRetries(tx, input.engagementId, validIntent ? intent!.job_id : null);
   blockers.push(...pendingRetries.map(job => `planner_retry:${job.root_job_id}`));

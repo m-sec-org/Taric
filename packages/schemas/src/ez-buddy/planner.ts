@@ -9,6 +9,43 @@ export type PlannerDecisionTarget = { assetId: string; testItemIds: string[]; pa
 /** 受控线索处置建议：只允许 defer/dismiss，仍须 Authority 事务校验理由、证据限制与策略约束。 */
 export type PlannerLeadDisposition = { leadId: string; action: "defer" | "dismiss"; reason: string };
 export type PlannerLeadAssignment = { leadId: string; assignmentId: string; revision: number };
+export type PlannerContextForkSource = {
+  predecessorAssignmentId: string;
+  predecessorRosterName?: string;
+  contextRevisionRef: string;
+  contextHeadHash: string;
+  historyWatermark: number;
+  redactedSummaryRef: string;
+  redacted: true;
+  forkDepth: number;
+};
+export type PlannerAdaptiveBatchShard = {
+  assetScope: string[];
+  directiveBrief: string;
+  sourceRefs: string[];
+  predecessorAssignmentIds: string[];
+  priorEvidenceRefs: string[];
+  contextIds: string[];
+  budget: PlannerBudgetAmounts;
+  rosterName?: string;
+  workGroupId?: string;
+  modelProfileRef?: string;
+  forkSource?: PlannerContextForkSource;
+};
+export type PlannerAdaptiveBatchShardEffect = {
+  shardIndex: number;
+  assignmentId: string;
+  jobId: string;
+  workItemId: string;
+  assetScope: string[];
+  dispatchState: "queued_ready" | "deferred_queued";
+  rosterName?: string;
+  workGroupId?: string;
+  modelProfileRef?: string;
+};
+export type PlannerScratchpadEntry = { id: string; text: string };
+/** 有界规划便签载荷：纳入快照证据摘要（snapshotDigest）与冻结 header，严格排除出 semanticDigest 防自唤醒。digest = sha256(canonicalJson({ revision, entries }))。 */
+export type PlannerScratchpadPayload = { revision: number; entries: PlannerScratchpadEntry[]; maxBytes: number; digest: string };
 export type PlannerDecisionContent =
   | { kind: "dispatch"; targets: PlannerDecisionTarget[]; reason: string }
   | {
@@ -25,6 +62,37 @@ export type PlannerDecisionContent =
       rosterName?: string;
       workGroupId?: string;
       modelProfileRef?: string;
+      forkSource?: PlannerContextForkSource;
+    }
+  | {
+      kind: "dispatch_adaptive_batch";
+      targets: [];
+      reason: string;
+      shards: PlannerAdaptiveBatchShard[];
+      workGroupId?: string;
+    }
+  | {
+      kind: "stop_assignment";
+      targets: [];
+      reason: string;
+      assignmentId: string;
+      settlementRounds?: number;
+    }
+  | {
+      kind: "stop_work_group";
+      targets: [];
+      reason: string;
+      workGroupId: string;
+      settlementRounds?: number;
+    }
+  | {
+      kind: "switch_model_profile";
+      targets: [];
+      reason: string;
+      rosterName: string;
+      targetModelProfileRef: string;
+      checkpointRef: string;
+      assignmentId?: string;
     }
   | { kind: "hold" | "pause_project" | "seal_ready"; targets: []; reason: string }
   | { kind: "continue_assignment"; reviewCaseId: string; missingItemIds: string[]; targets: []; reason: string }
@@ -36,6 +104,10 @@ type PlannerCommitResultBase = { version: "eb.planner.commit/1"; engagementId: s
 export type PlannerCommitResult = PlannerCommitResultBase & (
   | { kind: "dispatch"; effect: { kind: "assignments"; assignments: PlannerAssignmentEffect[]; leadAssignments?: PlannerLeadAssignment[] } }
   | { kind: "dispatch_adaptive"; effect: { kind: "adaptive_assignment"; assignmentId: string; jobId: string; workItemId: string; assetScope: string[]; rosterName?: string; workGroupId?: string; modelProfileRef?: string } }
+  | { kind: "dispatch_adaptive_batch"; effect: { kind: "adaptive_batch_assignments"; shards: PlannerAdaptiveBatchShardEffect[]; readyCount: number; deferredCount: number; workGroupId?: string } }
+  | { kind: "stop_assignment"; effect: { kind: "assignment_stop_requested"; assignmentId: string; jobId: string; settlementRounds: number; previousPhase: string; nextPhase: string; revision: number } }
+  | { kind: "stop_work_group"; effect: { kind: "work_group_stop_requested"; workGroupId: string; settlementRounds: number; cancelledAssignmentIds: string[]; settlingAssignmentIds: string[]; revision: number } }
+  | { kind: "switch_model_profile"; effect: { kind: "model_profile_switched"; rosterName: string; previousModelProfileRef: string | null; targetModelProfileRef: string; checkpointRef: string; memberRevision: number } }
   | { kind: "hold"; effect: { kind: "none" } }
   | { kind: "pause_project"; effect: { kind: "project_paused"; revision: number; controlRevision: number } }
   | { kind: "seal_ready"; effect: { kind: "seal_intent" } }
@@ -112,10 +184,10 @@ export type PlannerSnapshotItem = { domain: "scope"; id: string; value: PlannerS
 export type PlannerCoverageProof = { manifestRef: string; manifestDigest: string; readSeq: number; snapshotDigest: string; expectedCount: number; domainCount: number; returnedCount: number; expectedComplete: boolean; manifestBindingVerified: boolean; missingComplete: boolean; missingCount: number; unexpectedCount: number; complete: boolean; truncated: boolean };
 /** 有界只读态势建议简报：纳入快照证据摘要（snapshotDigest）与冻结提示词，严格排除出 semanticDigest 防自唤醒。digest = sha256(canonicalJson(content))。 */
 export type AdvisoryBriefPayload = { digest: string; maxBytes: number; content: string };
-export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number; board: number; candidate: number; lead: number; collab_board?: number; roster?: number }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: []; advisoryBrief?: AdvisoryBriefPayload; snapshotDigest: string; semanticDigest: string };
+export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number; board: number; candidate: number; lead: number; collab_board?: number; roster?: number }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: []; advisoryBrief?: AdvisoryBriefPayload; scratchpad?: PlannerScratchpadPayload; snapshotDigest: string; semanticDigest: string };
 export type EbPlannerSnapshotResult = { header: PlannerSnapshotHeader; items: (PlannerSnapshotItem)[]; offset: number; complete: boolean; nextCursor?: string };
 export type PlannerDecision = { version: 1; requestId: string; engagementId: string; expectedRevision: number; snapshotDigest: string; scopeRevision: string; planRevision: string; policyDigest: string } & PlannerDecisionContent;
-export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number; advisoryBrief?: AdvisoryBriefPayload } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; limit: number };
+export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number; advisoryBrief?: AdvisoryBriefPayload; scratchpad?: PlannerScratchpadPayload } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; limit: number };
 
 export type EbPlannerTickRequest = {
   version: "eb.planner.tick/1";
@@ -127,6 +199,7 @@ export type EbPlannerTickRequest = {
   processingAuthorizationRef: string;
   policyDigest: string;
   advisoryBrief?: AdvisoryBriefPayload;
+  scratchpad?: PlannerScratchpadPayload;
 };
 export type PlannerTickHoldReason = "not_ready" | "paused" | "auto_dispatch_disabled" | "scope_window" | "authorization_expired" | "budget_unavailable" | "capacity_full" | "unresolved_execution" | "not_due" | "lease_busy" | "retry_exhausted";
 export type EbPlannerTickResultBase = {

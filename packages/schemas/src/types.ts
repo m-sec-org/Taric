@@ -30,7 +30,7 @@ export type EbJobCommitRequest = { engagementId: string; requestId: string; exec
 export type EbJobQueryRequest = EbJobClaimRequest;
 export type EbJobProviderBinding = { planRevision: string; processingAuthorizationRef: string; approval: import("./ez-buddy/engagement.js").ProviderApproval; rates: import("./ez-buddy/engagement.js").ProviderRates; deadlineAt: string };
 export type EbJobQueryResult = EbJobRef & { providerBinding?: EbJobProviderBinding; fence?: EbFence; status: "queued" | "running" | "completed" | "failed"; resultRef?: string; resultDigest?: string; result?: JsonObject };
-export type EbTaskManifest = { title: string; objective: string; acceptanceCriteria: string[]; coverageManifestRef: string; coverageCellRefs: string[]; sourceRefs: string[]; credentialRefs: string[]; parentLeadIds?: string[]; leadBriefs?: import("./ez-buddy/lead.js").EbLeadBrief[]; species?: "coverage" | "adaptive"; assetScope?: string[]; directiveBrief?: string; predecessorAssignmentIds?: string[]; priorEvidenceRefs?: string[]; contextIds?: string[]; rosterName?: string; workGroupId?: string; modelProfileRef?: string };
+export type EbTaskManifest = { title: string; objective: string; acceptanceCriteria: string[]; coverageManifestRef: string; coverageCellRefs: string[]; sourceRefs: string[]; credentialRefs: string[]; parentLeadIds?: string[]; leadBriefs?: import("./ez-buddy/lead.js").EbLeadBrief[]; species?: "coverage" | "adaptive"; assetScope?: string[]; directiveBrief?: string; predecessorAssignmentIds?: string[]; priorEvidenceRefs?: string[]; contextIds?: string[]; rosterName?: string; workGroupId?: string; modelProfileRef?: string; forkSource?: import("./ez-buddy/planner.js").PlannerContextForkSource };
 export type EbAssignmentCreateRequest = { engagementId: string; requestId: string; expectedRevision: number; taskManifest: EbTaskManifest; scopeRevision: string; deadlineAt: string; budget: JsonObject; processingAuthorizationRef?: string };
 export type EbAssignmentCreateResult = EbJobRef & { assignmentId: string; revision: number };
 export type EbChecklistResult = { itemId: string; conclusion: string; evidenceRefs: string[] };
@@ -1597,6 +1597,9 @@ export interface ContractTypeMap {
   plannerSnapshotItem: import("./ez-buddy/planner.js").PlannerSnapshotItem;
   plannerCoverageProof: import("./ez-buddy/planner.js").PlannerCoverageProof;
   plannerAdvisoryBrief: import("./ez-buddy/planner.js").AdvisoryBriefPayload;
+  plannerScratchpad: import("./ez-buddy/planner.js").PlannerScratchpadPayload;
+  plannerContextForkSource: import("./ez-buddy/planner.js").PlannerContextForkSource;
+  plannerAdaptiveBatchShard: import("./ez-buddy/planner.js").PlannerAdaptiveBatchShard;
   plannerSnapshotHeader: import("./ez-buddy/planner.js").PlannerSnapshotHeader;
   ebPlannerSnapshotRequest: import("./ez-buddy/planner.js").EbPlannerSnapshotRequest;
   ebPlannerSnapshotResult: import("./ez-buddy/planner.js").EbPlannerSnapshotResult;

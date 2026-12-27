@@ -1,4 +1,4 @@
-import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PerAssignmentSoftCap, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
+import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PerAssignmentSoftCap, PlannerAdaptiveBatchShard, PlannerContextForkSource, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { scopeTargetContains } from "../scope-revision.js";
@@ -10,7 +10,7 @@ import type { EbControlRow } from "./types.js";
 import type { JobRow } from "./processing-authorization.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { countOccupiedSolverJobs } from "./planner-capacity.js";
-import { plannerAuthorizationContext, plannerBudgetItems, plannerSnapshotDigests, validateAdvisoryBrief } from "./planner-snapshot.js";
+import { plannerAuthorizationContext, plannerBudgetItems, plannerSnapshotDigests, validateAdvisoryBrief, validatePlannerScratchpad } from "./planner-snapshot.js";
 import { unresolvedExecution } from "./planner-tick.js";
 import { createAssignment, commitJobResult, validateExecution, readCurrentJob } from "./jobs.js";
 import { queryAssets, queryTestItems, queryScopeProjection } from "./engagement-scope.js";
@@ -18,6 +18,166 @@ import { queryCoverage } from "./engagement-coverage.js";
 import { historicalExecution } from "./effects.js";
 import { changeEngagementState } from "./engagement-control.js";
 import { plannerAssignLead, plannerDisposeLead, autoDeferExhaustedLeads, MAX_LEAD_ATTEMPTS } from "./leads.js";
+import { appendDomainEvent } from "./events.js";
+import { assertTenantBinding } from "./tenant.js";
+
+const TERMINAL_ASSIGNMENT_PHASES = ["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"];
+const MODEL_SWITCH_CHECKPOINT_STATES = new Set(["queued", "waiting", "waiting_continuation", "stopped"]);
+const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+
+function validateForkSourceContent(forkSource: PlannerContextForkSource, label: string): void {
+  if (forkSource.redacted !== true) {
+    reject(`${label} forkSource 必须携带 redacted: true`);
+  }
+  if (!Number.isSafeInteger(forkSource.forkDepth) || forkSource.forkDepth < 1 || forkSource.forkDepth > 3) {
+    reject(`${label} forkSource forkDepth 必须在 1 至 3 之间`);
+  }
+  if (!SHA256_DIGEST_RE.test(forkSource.contextHeadHash) || !SHA256_DIGEST_RE.test(forkSource.redactedSummaryRef)) {
+    reject(`${label} forkSource 摘要格式无效`);
+  }
+  if (!forkSource.predecessorAssignmentId.trim() || !forkSource.contextRevisionRef.trim()) {
+    reject(`${label} forkSource 来源标识不能为空`);
+  }
+  if (!Number.isSafeInteger(forkSource.historyWatermark) || forkSource.historyWatermark < 0) {
+    reject(`${label} forkSource historyWatermark 必须为非负安全整数`);
+  }
+  if (forkSource.predecessorRosterName !== undefined && !forkSource.predecessorRosterName.trim()) {
+    reject(`${label} forkSource predecessorRosterName 不能为空白`);
+  }
+}
+
+function validateAdaptiveShardContent(shard: PlannerAdaptiveBatchShard, label: string): void {
+  if (!Array.isArray(shard.assetScope) || shard.assetScope.length === 0 || shard.assetScope.length > 100 || new Set(shard.assetScope).size !== shard.assetScope.length) {
+    reject(`${label} assetScope 必须包含1至100个唯一资产`);
+  }
+  if (!shard.directiveBrief.trim() || shard.directiveBrief.length > 4096) {
+    reject(`${label} directiveBrief 必须非空且不超过4096个UTF-16字符`);
+  }
+  for (const key of ["tokens", "bytes", "costMicros"] as const) {
+    if (!Number.isSafeInteger(shard.budget[key]) || shard.budget[key] <= 0) {
+      reject(`${label}预算必须为正安全整数`);
+    }
+  }
+  for (const field of ["rosterName", "workGroupId", "modelProfileRef"] as const) {
+    const candidate = shard[field];
+    if (candidate !== undefined && !candidate.trim()) reject(`${label}协同标识不能为空白`);
+  }
+  if (shard.forkSource !== undefined) {
+    validateForkSourceContent(shard.forkSource, label);
+  }
+}
+
+async function validateAdaptiveShardRefs(
+  tx: EbTransaction,
+  principal: EbPrincipal,
+  frozen: { items: PlannerSnapshotItem[] },
+  context: { scope: { assetIds: string[] } },
+  assets: Awaited<ReturnType<typeof queryAssets>>,
+  projection: Awaited<ReturnType<typeof queryScopeProjection>>,
+  shard: PlannerAdaptiveBatchShard,
+  label: string,
+): Promise<string[]> {
+  const sortedAssetScope = [...new Set(shard.assetScope)].sort();
+  for (const assetId of sortedAssetScope) {
+    const asset = assets.find(a => a.assetId === assetId);
+    if (!asset || !context.scope.assetIds.includes(assetId)) {
+      throw new DomainError("authorization_error", `${label}资产不在当前 scopeRevision 授权范围内：${assetId}`);
+    }
+    const oldAsset = frozen.items.find(item => item.domain === "asset" && item.id === assetId);
+    const assetRecord = await transactionStore(tx).get(assetId);
+    if (oldAsset?.domain !== "asset" || !assetRecord || oldAsset.value.version !== assetRecord.version) {
+      throw new DomainError("stale_version", `${label}资产不在冻结快照中或版本已变化：${assetId}`);
+    }
+    const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
+    const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
+    if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) {
+      throw new DomainError("authorization_error", `${label}资产不满足当前范围目标及协议：${assetId}`);
+    }
+  }
+  const predecessors = new Set(shard.predecessorAssignmentIds);
+  if (shard.forkSource !== undefined) {
+    validateForkSourceContent(shard.forkSource, label);
+    predecessors.add(shard.forkSource.predecessorAssignmentId);
+  }
+  for (const predId of predecessors) {
+    const pred = await tx.sql.get<{ engagement_id: string }>(
+      "SELECT engagement_id FROM eb_assignments WHERE assignment_id=?",
+      predId,
+    );
+    if (!pred || pred.engagement_id !== principal.engagementId) {
+      throw new DomainError("authorization_error", `${label}前置分派不存在或不属于当前项目：${predId}`);
+    }
+  }
+  for (const ref of shard.priorEvidenceRefs) {
+    const inCatalog = await tx.sql.get<{ engagement_id: string }>(
+      "SELECT engagement_id FROM artifact_catalog WHERE content_ref=? AND engagement_id=?",
+      ref,
+      principal.engagementId,
+    );
+    const inRecords = inCatalog
+      ? undefined
+      : await tx.sql.get<{ engagement_id: string }>(
+          "SELECT engagement_id FROM records WHERE id=? AND engagement_id=? AND kind='evidence'",
+          ref,
+          principal.engagementId,
+        );
+    if (!inCatalog && !inRecords) {
+      throw new DomainError("authorization_error", `${label}历史证据引用不存在或不属于当前项目：${ref}`);
+    }
+  }
+  for (const contextId of shard.contextIds) {
+    // Taric 权威库未建 eb_operator_contexts 表；仅接受同项目 records(kind='operator_context') 记录，其余一律 fail-closed 拒绝。
+    const ctxRecord = await tx.sql.get<{ engagement_id: string }>(
+      "SELECT engagement_id FROM records WHERE id=? AND engagement_id=? AND kind='operator_context'",
+      contextId,
+      principal.engagementId,
+    );
+    if (!ctxRecord) {
+      throw new DomainError("authorization_error", `${label}上下文引用不存在或不属于当前项目：${contextId}`);
+    }
+  }
+  return sortedAssetScope;
+}
+
+function buildAdaptiveTaskManifest(
+  sortedAssetScope: string[],
+  shard: PlannerAdaptiveBatchShard,
+  coverageManifestRef: string,
+  credentialRefs: string[],
+  inheritedWorkGroupId?: string,
+): EbTaskManifest {
+  const effectiveWorkGroupId = shard.workGroupId ?? inheritedWorkGroupId;
+  return {
+    title: `自适应任务：${sortedAssetScope.join(",")}`,
+    objective: "仅在以下宿主冻结的 assetScope 与批准工具/范围/凭据内执行一次自适应探索任务，不得扩展目标或读取凭据正文；若遇确定性阻断，如实记录限制。冻结事实：" + canonicalJson({
+      version: "eb.planner.adaptive-task/1",
+      assetScope: sortedAssetScope,
+      directiveBrief: shard.directiveBrief,
+      predecessorAssignmentIds: shard.predecessorAssignmentIds,
+      priorEvidenceRefs: shard.priorEvidenceRefs,
+      contextIds: shard.contextIds,
+      ...(shard.rosterName !== undefined ? { rosterName: shard.rosterName } : {}),
+      ...(effectiveWorkGroupId !== undefined ? { workGroupId: effectiveWorkGroupId } : {}),
+      ...(shard.modelProfileRef !== undefined ? { modelProfileRef: shard.modelProfileRef } : {}),
+      ...(shard.forkSource !== undefined ? { forkSource: shard.forkSource } : {}),
+    }),
+    acceptanceCriteria: [shard.directiveBrief],
+    coverageManifestRef,
+    coverageCellRefs: [],
+    sourceRefs: [...shard.sourceRefs],
+    credentialRefs,
+    species: "adaptive",
+    assetScope: sortedAssetScope,
+    directiveBrief: shard.directiveBrief,
+    predecessorAssignmentIds: [...shard.predecessorAssignmentIds],
+    priorEvidenceRefs: [...shard.priorEvidenceRefs],
+    contextIds: [...shard.contextIds],
+    ...(shard.rosterName !== undefined ? { rosterName: shard.rosterName } : {}),
+    ...(effectiveWorkGroupId !== undefined ? { workGroupId: effectiveWorkGroupId } : {}),
+    ...(shard.modelProfileRef !== undefined ? { modelProfileRef: shard.modelProfileRef } : {}),
+    ...(shard.forkSource !== undefined ? { forkSource: { ...shard.forkSource } } : {}),
+  };
+}
 
 type FrozenLeadItem = Extract<PlannerSnapshotItem, { domain: "lead" }>;
 /** 线索派生复验允许的覆盖单元状态：已结案首测单元可凭 parentLeadIds 重测；进行中单元仍被未解决分派检查拒绝。 */
@@ -76,6 +236,7 @@ export async function frozenPlannerInput(tx: EbTransaction, principal: EbPrincip
   const items = (await tx.sql.all<{ body: string }>("SELECT body FROM eb_planner_snapshot_items WHERE snapshot_id=? ORDER BY ordinal", input.snapshotId)).map(r => JSON.parse(r.body) as PlannerSnapshotItem);
   validateContract("plannerSnapshotHeader", header);
   if (header.advisoryBrief !== undefined) validateAdvisoryBrief(header.advisoryBrief);
+  if (header.scratchpad !== undefined) validatePlannerScratchpad(header.scratchpad);
   for (const item of items) validateContract("plannerSnapshotItem", item);
   const { snapshotDigest, semanticDigest, ...body } = header;
   if (!equal(plannerSnapshotDigests(body, items), { snapshotDigest, semanticDigest }) || items.length !== header.totalItems || snapshotDigest !== input.snapshotDigest || semanticDigest !== input.semanticDigest || header.controlRevision !== input.controlRevision || header.productRevision !== input.productRevision || header.scopeRevision !== input.scopeRevision || header.planRevision !== input.planRevision || header.processingAuthorizationRef !== input.processingAuthorizationRef || header.policyDigest !== input.policyDigest || header.managerEpoch !== input.managerEpoch || header.executionGeneration !== input.executionGeneration) reject("原规划输入与完整冻结快照不符");
@@ -121,20 +282,37 @@ export function plannerContentFromAssistant(message: JsonObject): PlannerDecisio
     }
   }
   if (value.kind === "dispatch_adaptive") {
-    if (!Array.isArray(value.assetScope) || value.assetScope.length === 0 || value.assetScope.length > 100 || new Set(value.assetScope).size !== value.assetScope.length) {
-      reject("adaptive 派发 assetScope 必须包含1至100个唯一资产");
+    validateAdaptiveShardContent(value, "adaptive 派发");
+  }
+  if (value.kind === "dispatch_adaptive_batch") {
+    if (!Array.isArray(value.shards) || value.shards.length === 0 || value.shards.length > 100) {
+      reject("adaptive 批量派发 shards 数量必须在1至100之间");
     }
-    if (!value.directiveBrief.trim() || value.directiveBrief.length > 4096) {
-      reject("adaptive 派发 directiveBrief 必须非空且不超过4096个UTF-16字符");
+    if (value.workGroupId !== undefined && !value.workGroupId.trim()) {
+      reject("adaptive 批量派发 workGroupId 不能为空白");
     }
-    for (const key of ["tokens", "bytes", "costMicros"] as const) {
-      if (!Number.isSafeInteger(value.budget[key]) || value.budget[key] <= 0) {
-        reject("adaptive 派发预算必须为正安全整数");
-      }
+    for (const [idx, shard] of value.shards.entries()) {
+      validateAdaptiveShardContent(shard, `adaptive 批量分片[${idx}]`);
     }
-    for (const field of ["rosterName", "workGroupId", "modelProfileRef"] as const) {
-      const candidate = value[field];
-      if (candidate !== undefined && !candidate.trim()) reject("adaptive 派发协同标识不能为空白");
+  }
+  if (value.kind === "stop_assignment") {
+    if (!value.assignmentId.trim()) reject("stop_assignment assignmentId 不能为空");
+    if (value.settlementRounds !== undefined && (!Number.isSafeInteger(value.settlementRounds) || value.settlementRounds < 1 || value.settlementRounds > 8)) {
+      reject("stop_assignment settlementRounds 必须在 1 至 8 之间");
+    }
+  }
+  if (value.kind === "stop_work_group") {
+    if (!value.workGroupId.trim()) reject("stop_work_group workGroupId 不能为空");
+    if (value.settlementRounds !== undefined && (!Number.isSafeInteger(value.settlementRounds) || value.settlementRounds < 1 || value.settlementRounds > 8)) {
+      reject("stop_work_group settlementRounds 必须在 1 至 8 之间");
+    }
+  }
+  if (value.kind === "switch_model_profile") {
+    if (!value.rosterName.trim() || !value.targetModelProfileRef.trim() || !value.checkpointRef.trim()) {
+      reject("switch_model_profile 标识与检查点引用不能为空");
+    }
+    if (value.assignmentId !== undefined && !value.assignmentId.trim()) {
+      reject("switch_model_profile assignmentId 不能为空白");
     }
   }
   if (value.kind === "dispose_leads") {
@@ -306,7 +484,7 @@ export async function commitPlannerDecision(
     reject(`规划决定的产品修订已过期（product_revision_conflict）：当前=${context.product.revision}，快照=${input.productRevision}`);
   }
   if (await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now(), {
-    allowSiblingStopping: content.kind === "hold",
+    allowSiblingStopping: content.kind === "hold" || content.kind === "stop_assignment" || content.kind === "stop_work_group",
     selfRunId: job.active_run_ref,
   })) {
     reject("规划执行存在真实未知或未收敛占用（unresolved_execution_blocking）");
@@ -421,60 +599,7 @@ export async function commitPlannerDecision(
     if (frozen.header.coverageProof.manifestRef !== coverage.manifestRef) {
       reject("adaptive 派发覆盖清单与冻结快照不符");
     }
-    const sortedAssetScope = [...new Set(content.assetScope)].sort();
-    for (const assetId of sortedAssetScope) {
-      const asset = assets.find(a => a.assetId === assetId);
-      if (!asset || !context.scope.assetIds.includes(assetId)) {
-        throw new DomainError("authorization_error", `adaptive 派发资产不在当前 scopeRevision 授权范围内：${assetId}`);
-      }
-      const oldAsset = frozen.items.find(item => item.domain === "asset" && item.id === assetId);
-      const assetRecord = await transactionStore(tx).get(assetId);
-      if (oldAsset?.domain !== "asset" || !assetRecord || oldAsset.value.version !== assetRecord.version) {
-        throw new DomainError("stale_version", `adaptive 派发资产不在冻结快照中或版本已变化：${assetId}`);
-      }
-      const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
-      const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
-      if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) {
-        throw new DomainError("authorization_error", `adaptive 派发资产不满足当前范围目标及协议：${assetId}`);
-      }
-    }
-    for (const predId of content.predecessorAssignmentIds) {
-      const pred = await tx.sql.get<{ engagement_id: string }>(
-        "SELECT engagement_id FROM eb_assignments WHERE assignment_id=?",
-        predId,
-      );
-      if (!pred || pred.engagement_id !== principal.engagementId) {
-        throw new DomainError("authorization_error", `adaptive 派发前置分派不存在或不属于当前项目：${predId}`);
-      }
-    }
-    for (const ref of content.priorEvidenceRefs) {
-      const inCatalog = await tx.sql.get<{ engagement_id: string }>(
-        "SELECT engagement_id FROM artifact_catalog WHERE content_ref=? AND engagement_id=?",
-        ref,
-        principal.engagementId,
-      );
-      const inRecords = inCatalog
-        ? undefined
-        : await tx.sql.get<{ engagement_id: string }>(
-            "SELECT engagement_id FROM records WHERE id=? AND engagement_id=? AND kind='evidence'",
-            ref,
-            principal.engagementId,
-          );
-      if (!inCatalog && !inRecords) {
-        throw new DomainError("authorization_error", `adaptive 派发历史证据引用不存在或不属于当前项目：${ref}`);
-      }
-    }
-    for (const contextId of content.contextIds) {
-      // Taric 权威库未建 eb_operator_contexts 表；仅接受同项目 records(kind='operator_context') 记录，其余一律 fail-closed 拒绝。
-      const ctxRecord = await tx.sql.get<{ engagement_id: string }>(
-        "SELECT engagement_id FROM records WHERE id=? AND engagement_id=? AND kind='operator_context'",
-        contextId,
-        principal.engagementId,
-      );
-      if (!ctxRecord) {
-        throw new DomainError("authorization_error", `adaptive 派发上下文引用不存在或不属于当前项目：${contextId}`);
-      }
-    }
+    const sortedAssetScope = await validateAdaptiveShardRefs(tx, principal, frozen, context, assets, projection, content, "adaptive 派发");
     const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
     if (occupied + 1 > context.plan.concurrencyLimit) reject("规划派发并发容量不足");
     if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
@@ -498,34 +623,7 @@ export async function commitPlannerDecision(
     );
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
     const credentialRefs = context.scope.credentialUseRule.mode === "named_refs_only" ? [...context.scope.credentialUseRule.allowedRefs] : [];
-    const taskManifest: EbTaskManifest = {
-      title: `自适应任务：${sortedAssetScope.join(",")}`,
-      objective: "仅在以下宿主冻结的 assetScope 与批准工具/范围/凭据内执行一次自适应探索任务，不得扩展目标或读取凭据正文；若遇确定性阻断，如实记录限制。冻结事实：" + canonicalJson({
-        version: "eb.planner.adaptive-task/1",
-        assetScope: sortedAssetScope,
-        directiveBrief: content.directiveBrief,
-        predecessorAssignmentIds: content.predecessorAssignmentIds,
-        priorEvidenceRefs: content.priorEvidenceRefs,
-        contextIds: content.contextIds,
-        ...(content.rosterName !== undefined ? { rosterName: content.rosterName } : {}),
-        ...(content.workGroupId !== undefined ? { workGroupId: content.workGroupId } : {}),
-        ...(content.modelProfileRef !== undefined ? { modelProfileRef: content.modelProfileRef } : {}),
-      }),
-      acceptanceCriteria: [content.directiveBrief],
-      coverageManifestRef: coverage.manifestRef,
-      coverageCellRefs: [],
-      sourceRefs: [...content.sourceRefs],
-      credentialRefs,
-      species: "adaptive",
-      assetScope: sortedAssetScope,
-      directiveBrief: content.directiveBrief,
-      predecessorAssignmentIds: [...content.predecessorAssignmentIds],
-      priorEvidenceRefs: [...content.priorEvidenceRefs],
-      contextIds: [...content.contextIds],
-      ...(content.rosterName !== undefined ? { rosterName: content.rosterName } : {}),
-      ...(content.workGroupId !== undefined ? { workGroupId: content.workGroupId } : {}),
-      ...(content.modelProfileRef !== undefined ? { modelProfileRef: content.modelProfileRef } : {}),
-    };
+    const taskManifest = buildAdaptiveTaskManifest(sortedAssetScope, content, coverage.manifestRef, credentialRefs);
     const assignment = await createAssignment(tx, principal, {
       engagementId: principal.engagementId,
       requestId: `planner:adaptive:${job.job_id}`,
@@ -545,6 +643,267 @@ export async function commitPlannerDecision(
       ...(content.rosterName !== undefined ? { rosterName: content.rosterName } : {}),
       ...(content.workGroupId !== undefined ? { workGroupId: content.workGroupId } : {}),
       ...(content.modelProfileRef !== undefined ? { modelProfileRef: content.modelProfileRef } : {}),
+    };
+  } else if (content.kind === "dispatch_adaptive_batch") {
+    const assets = await queryAssets(tx, principal.engagementId);
+    const coverage = await queryCoverage(tx, principal.engagementId, input.scopeRevision, input.planRevision);
+    const projection = await queryScopeProjection(tx, principal.engagementId, input.scopeRevision);
+    if (frozen.header.coverageProof.manifestRef !== coverage.manifestRef) {
+      reject("adaptive 批量派发覆盖清单与冻结快照不符");
+    }
+    if (!Number.isSafeInteger(control.revision + content.shards.length)) reject("规划控制修订已经超出安全整数范围");
+    const root = budgets.find(b => b.accountId === principal.engagementId)!;
+    const auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`);
+    if (!auth) reject("adaptive 批量派发缺少 Solver 授权预算账户");
+    const currency = context.solver.budget.currency!;
+    if (currency !== root.limits.currency || currency !== auth.limits.currency) reject("adaptive 批量派发预算币种不匹配");
+    const validatedShards: Array<{ shard: PlannerAdaptiveBatchShard; sortedAssetScope: string[]; budget: { tokens: number; bytes: number; costMicros: number; currency: string } }> = [];
+    const totalRequested = { tokens: 0, bytes: 0, costMicros: 0 };
+    for (const [idx, shard] of content.shards.entries()) {
+      const sortedAssetScope = await validateAdaptiveShardRefs(tx, principal, frozen, context, assets, projection, shard, `adaptive 批量分片[${idx}]`);
+      const shardBudget = applyPerAssignmentSoftCap(
+        { tokens: shard.budget.tokens, bytes: shard.budget.bytes, costMicros: shard.budget.costMicros, currency },
+        effectiveSoftCap,
+      );
+      for (const key of ["tokens", "bytes", "costMicros"] as const) {
+        const solverCap = Number(context.solver.budget[key]);
+        if (!Number.isSafeInteger(shardBudget[key]) || shardBudget[key] <= 0 || shardBudget[key] > solverCap) {
+          reject(`adaptive 批量分片[${idx}]预算超出授权单作业上限（${key}）`);
+        }
+        totalRequested[key] += shardBudget[key];
+      }
+      validatedShards.push({ shard, sortedAssetScope, budget: shardBudget });
+    }
+    for (const key of ["tokens", "bytes", "costMicros"] as const) {
+      const rootRemaining = root.limits[key] - root.reserved[key] - root.consumed[key];
+      const authRemaining = auth.limits[key] - auth.reserved[key] - auth.consumed[key];
+      if (!Number.isSafeInteger(totalRequested[key]) || totalRequested[key] > rootRemaining || totalRequested[key] > authRemaining) {
+        reject(`adaptive 批量派发总预算超出项目或授权剩余预算（${key}）`);
+      }
+    }
+    // 逐片原子槽位预留：槽位内直接入可执行队列（queued_ready），超出槽位入 deferred_queued 等待（绝不整批拒绝、绝不超卖）。
+    const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
+    const availableSlots = Math.max(0, context.plan.concurrencyLimit - occupied);
+    const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
+    const credentialRefs = context.scope.credentialUseRule.mode === "named_refs_only" ? [...context.scope.credentialUseRule.allowedRefs] : [];
+    let currentRevision = control.revision;
+    let readyCount = 0;
+    let deferredCount = 0;
+    const shardEffects: JsonObject[] = [];
+    for (const [idx, entry] of validatedShards.entries()) {
+      const effectiveWorkGroupId = entry.shard.workGroupId ?? content.workGroupId;
+      const taskManifest = buildAdaptiveTaskManifest(entry.sortedAssetScope, entry.shard, coverage.manifestRef, credentialRefs, content.workGroupId);
+      const assignment = await createAssignment(tx, principal, {
+        engagementId: principal.engagementId,
+        requestId: `planner:adaptive-batch:${job.job_id}:${idx}`,
+        expectedRevision: currentRevision,
+        scopeRevision: input.scopeRevision,
+        processingAuthorizationRef: input.solverProcessingAuthorizationRef,
+        deadlineAt,
+        budget: entry.budget,
+        taskManifest,
+      });
+      currentRevision = Number(assignment.revision);
+      const dispatchState: "queued_ready" | "deferred_queued" = idx < availableSlots ? "queued_ready" : "deferred_queued";
+      if (dispatchState === "queued_ready") {
+        readyCount += 1;
+      } else {
+        deferredCount += 1;
+        await tx.sql.run("UPDATE eb_jobs SET status='deferred_queued' WHERE job_id=? AND engagement_id=? AND status='queued'", assignment.jobId!, principal.engagementId);
+        await tx.sql.run("UPDATE eb_assignments SET phase='queued' WHERE assignment_id=? AND engagement_id=?", assignment.assignmentId!, principal.engagementId);
+      }
+      shardEffects.push({
+        shardIndex: idx,
+        assignmentId: assignment.assignmentId!,
+        jobId: assignment.jobId!,
+        workItemId: assignment.workItemId!,
+        assetScope: entry.sortedAssetScope,
+        dispatchState,
+        ...(entry.shard.rosterName !== undefined ? { rosterName: entry.shard.rosterName } : {}),
+        ...(effectiveWorkGroupId !== undefined ? { workGroupId: effectiveWorkGroupId } : {}),
+        ...(entry.shard.modelProfileRef !== undefined ? { modelProfileRef: entry.shard.modelProfileRef } : {}),
+      });
+    }
+    effect = {
+      kind: "adaptive_batch_assignments",
+      shards: shardEffects,
+      readyCount,
+      deferredCount,
+      ...(content.workGroupId !== undefined ? { workGroupId: content.workGroupId } : {}),
+    };
+  } else if (content.kind === "stop_assignment") {
+    const target = await tx.sql.get<{ assignment_id: string; job_id: string; phase: string; revision: number }>(
+      "SELECT assignment_id,job_id,phase,revision FROM eb_assignments WHERE assignment_id=? AND engagement_id=?",
+      content.assignmentId,
+      principal.engagementId,
+    );
+    if (!target) {
+      throw new DomainError("authorization_error", `stop_assignment 分派不存在或不属于当前项目：${content.assignmentId}`);
+    }
+    if (TERMINAL_ASSIGNMENT_PHASES.includes(target.phase)) {
+      reject(`stop_assignment 目标分派已处于终态：${target.phase}`);
+    }
+    if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
+    const targetJob = await tx.sql.get<{ status: string; active_run_ref: string | null }>(
+      "SELECT status,active_run_ref FROM eb_jobs WHERE job_id=? AND engagement_id=?",
+      target.job_id,
+      principal.engagementId,
+    );
+    if (!targetJob) reject("stop_assignment 目标作业不存在");
+    const settlementRounds = content.settlementRounds ?? 3;
+    const cancelImmediately = (targetJob.status === "queued" || targetJob.status === "deferred_queued") && targetJob.active_run_ref === null;
+    const nextPhase = cancelImmediately ? "cancelled" : "settling";
+    if (cancelImmediately) {
+      await tx.sql.run("UPDATE eb_jobs SET status='cancelled' WHERE job_id=? AND engagement_id=?", target.job_id, principal.engagementId);
+    }
+    const updated = await tx.sql.run(
+      "UPDATE eb_assignments SET phase=?,revision=revision+1 WHERE assignment_id=? AND engagement_id=? AND revision=?",
+      nextPhase,
+      target.assignment_id,
+      principal.engagementId,
+      target.revision,
+    );
+    if (updated.changes !== 1) reject("stop_assignment 分派修订 CAS 失败");
+    const advanced = await tx.sql.run(
+      "UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'",
+      principal.engagementId,
+      control.revision,
+      control.manager_epoch,
+    );
+    if (advanced.changes !== 1) reject("stop_assignment 控制修订 CAS 失败");
+    effect = {
+      kind: "assignment_stop_requested",
+      assignmentId: target.assignment_id,
+      jobId: target.job_id,
+      settlementRounds,
+      previousPhase: target.phase,
+      nextPhase,
+      revision: target.revision + 1,
+    };
+  } else if (content.kind === "stop_work_group") {
+    if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
+    const rows = await tx.sql.all<{ assignment_id: string; job_id: string; phase: string; revision: number; task_manifest: string; job_status: string; active_run_ref: string | null }>(
+      "SELECT a.assignment_id,a.job_id,a.phase,a.revision,a.task_manifest,j.status AS job_status,j.active_run_ref FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.engagement_id=?",
+      principal.engagementId,
+    );
+    const groupRows = rows.filter(row => {
+      if (TERMINAL_ASSIGNMENT_PHASES.includes(row.phase)) return false;
+      try {
+        return (JSON.parse(row.task_manifest) as { workGroupId?: string }).workGroupId === content.workGroupId;
+      } catch {
+        return false;
+      }
+    });
+    if (groupRows.length === 0) {
+      const rosterMatch = await tx.sql.get<{ name: string }>(
+        "SELECT name FROM eb_roster_members WHERE engagement_id=? AND work_group_id=? LIMIT 1",
+        principal.engagementId,
+        content.workGroupId,
+      );
+      if (!rosterMatch) reject(`stop_work_group 工作组不存在或无可停止分派：${content.workGroupId}`);
+    }
+    const settlementRounds = content.settlementRounds ?? 3;
+    const cancelledAssignmentIds: string[] = [];
+    const settlingAssignmentIds: string[] = [];
+    for (const row of groupRows) {
+      const cancelImmediately = (row.job_status === "queued" || row.job_status === "deferred_queued") && row.active_run_ref === null;
+      const nextPhase = cancelImmediately ? "cancelled" : "settling";
+      if (cancelImmediately) {
+        await tx.sql.run("UPDATE eb_jobs SET status='cancelled' WHERE job_id=? AND engagement_id=?", row.job_id, principal.engagementId);
+        cancelledAssignmentIds.push(row.assignment_id);
+      } else {
+        settlingAssignmentIds.push(row.assignment_id);
+      }
+      const updated = await tx.sql.run(
+        "UPDATE eb_assignments SET phase=?,revision=revision+1 WHERE assignment_id=? AND engagement_id=? AND revision=?",
+        nextPhase,
+        row.assignment_id,
+        principal.engagementId,
+        row.revision,
+      );
+      if (updated.changes !== 1) reject(`stop_work_group 分派修订 CAS 失败：${row.assignment_id}`);
+    }
+    cancelledAssignmentIds.sort();
+    settlingAssignmentIds.sort();
+    const advanced = await tx.sql.run(
+      "UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'",
+      principal.engagementId,
+      control.revision,
+      control.manager_epoch,
+    );
+    if (advanced.changes !== 1) reject("stop_work_group 控制修订 CAS 失败");
+    effect = {
+      kind: "work_group_stop_requested",
+      workGroupId: content.workGroupId,
+      settlementRounds,
+      cancelledAssignmentIds,
+      settlingAssignmentIds,
+      revision: control.revision + 1,
+    };
+  } else if (content.kind === "switch_model_profile") {
+    if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
+    if (content.assignmentId !== undefined) {
+      const target = await tx.sql.get<{ engagement_id: string }>(
+        "SELECT engagement_id FROM eb_assignments WHERE assignment_id=?",
+        content.assignmentId,
+      );
+      if (!target || target.engagement_id !== principal.engagementId) {
+        throw new DomainError("authorization_error", `switch_model_profile 分派不存在或不属于当前项目：${content.assignmentId}`);
+      }
+    }
+    const tenantId = await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
+    const member = await tx.sql.get<{ name: string; role_kind: string; state: string; work_group_id: string | null; assignment_id: string | null; current_node_id: string | null; model_profile_ref: string | null; revision: number }>(
+      "SELECT name,role_kind,state,work_group_id,assignment_id,current_node_id,model_profile_ref,revision FROM eb_roster_members WHERE engagement_id=? AND tenant_id=? AND name=?",
+      principal.engagementId,
+      tenantId,
+      content.rosterName,
+    );
+    if (!member) reject(`switch_model_profile 花名册成员不存在：${content.rosterName}`);
+    if (!MODEL_SWITCH_CHECKPOINT_STATES.has(member.state)) {
+      reject(`switch_model_profile 仅允许在检查点边界切换模型档位，当前状态：${member.state}`);
+    }
+    const nextMemberRevision = Number(member.revision) + 1;
+    const updated = await tx.sql.run(
+      "UPDATE eb_roster_members SET model_profile_ref=?,revision=?,updated_at=? WHERE engagement_id=? AND tenant_id=? AND name=? AND revision=?",
+      content.targetModelProfileRef,
+      nextMemberRevision,
+      await tx.sql.now(),
+      principal.engagementId,
+      tenantId,
+      member.name,
+      member.revision,
+    );
+    if (updated.changes !== 1) reject("switch_model_profile 花名册修订 CAS 失败");
+    await appendDomainEvent(tx, { ...principal, tenantId }, {
+      domain: "roster",
+      entityId: member.name,
+      revision: nextMemberRevision,
+      idempotencyKey: `${request.requestId}:switch-model-profile:${member.name}`,
+      payload: {
+        name: member.name,
+        roleKind: member.role_kind,
+        state: member.state,
+        workGroupId: member.work_group_id,
+        assignmentId: content.assignmentId ?? member.assignment_id,
+        currentNodeId: member.current_node_id,
+        modelProfileRef: content.targetModelProfileRef,
+        checkpointRef: content.checkpointRef,
+      },
+    });
+    const advanced = await tx.sql.run(
+      "UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'",
+      principal.engagementId,
+      control.revision,
+      control.manager_epoch,
+    );
+    if (advanced.changes !== 1) reject("switch_model_profile 控制修订 CAS 失败");
+    effect = {
+      kind: "model_profile_switched",
+      rosterName: member.name,
+      previousModelProfileRef: member.model_profile_ref,
+      targetModelProfileRef: content.targetModelProfileRef,
+      checkpointRef: content.checkpointRef,
+      memberRevision: nextMemberRevision,
     };
   } else if (content.kind === "dispose_leads") {
     const dispositions: JsonObject[] = [];
@@ -618,7 +977,18 @@ export async function commitPlannerDecision(
     if (!equal(effect, { kind: "project_paused", ...state })) reject("规划暂停实际修订与结果效果不符");
   }
   const actualControl = await requireControl(tx.sql, principal.engagementId, principal.id);
-  const expectedRevision = control.revision + (effect.kind === "assignments" ? (effect.assignments as JsonValue[]).length : effect.kind === "assignment_continuation" ? 2 : Number(effect.kind === "project_paused" || effect.kind === "adaptive_assignment"));
+  const expectedRevision = control.revision + (
+    effect.kind === "assignments" ? (effect.assignments as JsonValue[]).length
+    : effect.kind === "adaptive_batch_assignments" ? (effect.shards as JsonValue[]).length
+    : effect.kind === "assignment_continuation" ? 2
+    : Number(
+        effect.kind === "project_paused"
+        || effect.kind === "adaptive_assignment"
+        || effect.kind === "assignment_stop_requested"
+        || effect.kind === "work_group_stop_requested"
+        || effect.kind === "model_profile_switched",
+      )
+  );
   if (actualControl.revision !== expectedRevision) reject("规划批次实际控制修订与效果不符");
   const receipt = { version: "eb.planner.commit/1", engagementId: principal.engagementId, jobId: job.job_id, decisionId, decisionDigest, kind: content.kind, resultRef: result.resultRef!, resultDigest: result.resultDigest!, currentControlRevision: actualControl.revision, effect };
   validateContract("plannerCommitResult", receipt);
