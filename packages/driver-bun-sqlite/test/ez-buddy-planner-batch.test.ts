@@ -11,10 +11,12 @@ for (const [assetCount, count] of [[1, 1], [2, 1], [10, 10]]) test(`真实${asse
     const n = assetCount * count;
     const { p, request, messages } = await prepareDecision(f, "dispatch", { assetCount, count, concurrencyLimit: n });
     expect(messages[1].content[0].text.length).toBeLessThanOrEqual(65536);
-    const snapshot = JSON.parse(messages[1].content[0].text).snapshot;
-    expect(snapshot.header.coverageProof.returnedCount).toBe(n);
-    if (n === 100) console.info(`100单元真实完整输入长度：${messages[1].content[0].text.length}；覆盖条目：${snapshot.header.coverageProof.returnedCount}`);
-    expect(snapshot.items.filter(i => i.domain === "coverage")).toHaveLength(n);
+    // 保序模型输入：覆盖单元位于 dynamicState.coverage，覆盖证明位于 dynamicState.headerMeta。
+    const modelInput = JSON.parse(messages[1].content[0].text);
+    expect(modelInput.version).toBe("eb.planner.model-input/1");
+    expect(modelInput.dynamicState.headerMeta.coverageProof.returnedCount).toBe(n);
+    if (n === 100) console.info(`100单元真实完整输入长度：${messages[1].content[0].text.length}；覆盖条目：${modelInput.dynamicState.headerMeta.coverageProof.returnedCount}`);
+    expect(modelInput.dynamicState.coverage).toHaveLength(n);
     const before = await f.driver.all("SELECT * FROM eb_provider_budget_accounts ORDER BY account_id");
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
     expect(receipt.effect.kind).toBe("assignments");

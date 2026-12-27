@@ -1,7 +1,6 @@
-import { createPrincipal, uuidv7, digest, providerRequestDigest } from "../../../core/dist/index.js";
+import { createPrincipal, uuidv7, digest, providerRequestDigest, serializeOrderedPlannerPrompt } from "../../../core/dist/index.js";
 import { uploadEbArtifact } from "../../../core/test/helpers/ez-buddy.mjs";
 import { preparePlannerWorkbench, collectPlannerPages } from "./planner.js";
-import { canonicalJson } from "../../../core/dist/ez-buddy/digest.js";
 import { join } from "node:path";
 
 export const PLANNER_SYSTEM = "你是只读规划器，只返回一次受限 JSON 决定。";
@@ -32,7 +31,7 @@ export async function prepareDecisionFor(f, p, kind = "dispatch", options = {}, 
   await options.afterClaim?.(f, p, execution);
   const sessionId = `规划模型-${execution.fence.attemptId}`;
   await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
-  let userText = canonicalJson({ version: "eb.planner.model-input/1", snapshot: { header: first.header, items: frozen.items } });
+  let userText = serializeOrderedPlannerPrompt({ header: first.header, items: frozen.items });
   if (options.compact) {
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: first.header.snapshotId });
     if (sealed.status !== "sealed") throw new Error(`封板未产生紧凑视图：${sealed.status}`);

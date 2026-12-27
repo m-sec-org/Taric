@@ -1,6 +1,7 @@
 import type { EbPrincipal, EbStateFoldPolicy, EbStateFoldPlanRequest, EbStateFoldCommitRequest, EbStateFoldExpandRequest, EbStateFoldResurrectRequest, EbStateFoldQueryRequest, EbStateFoldSealRequest, EbStateFoldSummaryView, EbStateFoldSummaryState, EbPlannerCompactModelInput, JsonObject, JsonValue, PlannerSnapshotHeader, PlannerSnapshotItem } from "@taric/schemas";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { canonicalJson, digest } from "./digest.js";
+import { serializeOrderedCompactPlannerPrompt, serializeOrderedPlannerPrompt } from "./ordered-planner-prompt.js";
 import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
@@ -540,7 +541,7 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
       foldSummaries: keptSummaries,
       omissions: { omittedCount, omittedRanges: ranges, expandableSummaryIds: activeSummaries.map(row => row.summary_id), declared: true },
     };
-    return { prompt: canonicalJson(json(compact)), omittedCount };
+    return { prompt: serializeOrderedCompactPlannerPrompt(compact), omittedCount };
   };
   const mandatoryCore = serialize([], [], 0, minimalResumeDelta(Number(resumeDelta.from_read_seq ?? 0), Number(resumeDelta.to_read_seq ?? header.authoritySeq)));
   const mandatoryByteLength = bytes(mandatoryCore.prompt);
@@ -585,7 +586,7 @@ export async function sealStateFold(tx: EbTransaction, principal: EbPrincipal, r
     return result as unknown as JsonObject;
   };
   if (existing) return finish(existing.status as "sealed", existing.prompt, existing.prompt_digest, existing.byte_length, existing.mandatory_byte_length, existing.omitted_count);
-  const fullPrompt = canonicalJson(json({ version: "eb.planner.model-input/1", snapshot: { header, items } }));
+  const fullPrompt = serializeOrderedPlannerPrompt({ header, items });
   const fullBytes = bytes(fullPrompt);
   const nodes = await sql.all<NodeRow>("SELECT * FROM eb_state_fold_nodes WHERE engagement_id=?", engagementId);
   const summaries = await sql.all<SummaryRow>("SELECT * FROM eb_state_fold_summaries WHERE engagement_id=?", engagementId);

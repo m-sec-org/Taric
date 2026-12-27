@@ -3,6 +3,7 @@ import { validateContract, ContractValidationError as DomainError } from "../val
 import { uuidv7 } from "../identity.js";
 import { scopeTargetContains } from "../scope-revision.js";
 import { canonicalJson, digest, providerRequestDigest } from "./digest.js";
+import { serializeOrderedPlannerPrompt } from "./ordered-planner-prompt.js";
 import { decodeContextRevisionRow, type ContextRevisionStorageRow } from "./context-codec.js";
 import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
@@ -240,7 +241,7 @@ export async function frozenPlannerInput(tx: EbTransaction, principal: EbPrincip
   for (const item of items) validateContract("plannerSnapshotItem", item);
   const { snapshotDigest, semanticDigest, ...body } = header;
   if (!equal(plannerSnapshotDigests(body, items), { snapshotDigest, semanticDigest }) || items.length !== header.totalItems || snapshotDigest !== input.snapshotDigest || semanticDigest !== input.semanticDigest || header.controlRevision !== input.controlRevision || header.productRevision !== input.productRevision || header.scopeRevision !== input.scopeRevision || header.planRevision !== input.planRevision || header.processingAuthorizationRef !== input.processingAuthorizationRef || header.policyDigest !== input.policyDigest || header.managerEpoch !== input.managerEpoch || header.executionGeneration !== input.executionGeneration) reject("原规划输入与完整冻结快照不符");
-  const fullPrompt = canonicalJson(json({ version: "eb.planner.model-input/1", snapshot: { header, items } }));
+  const fullPrompt = serializeOrderedPlannerPrompt({ header, items });
   const seal = await tx.sql.get<{ status: string; prompt: string | null; prompt_digest: string; byte_length: number; snapshot_digest: string }>("SELECT status,prompt,prompt_digest,byte_length,snapshot_digest FROM eb_state_fold_seals WHERE engagement_id=? AND snapshot_id=?", principal.engagementId, input.snapshotId);
   if (seal && seal.status === "sealed" && seal.prompt !== null) {
     if (seal.snapshot_digest !== input.snapshotDigest || digest(seal.prompt) !== seal.prompt_digest || Buffer.byteLength(seal.prompt, "utf8") > 262144 || seal.byte_length !== Buffer.byteLength(seal.prompt, "utf8")) reject("封板紧凑输入与冻结快照或摘要不符");
