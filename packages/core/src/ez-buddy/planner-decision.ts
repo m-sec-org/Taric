@@ -661,15 +661,19 @@ export async function commitPlannerDecision(
     const totalRequested = { tokens: 0, bytes: 0, costMicros: 0 };
     for (const [idx, shard] of content.shards.entries()) {
       const sortedAssetScope = await validateAdaptiveShardRefs(tx, principal, frozen, context, assets, projection, shard, `adaptive 批量分片[${idx}]`);
+      // 与 dispatch_adaptive 严格一致：先按原始请求预算核验 solverCap，再应用单作业软上限（防止 clamp 模式静默吞掉超授权预算请求）。
+      for (const key of ["tokens", "bytes", "costMicros"] as const) {
+        const solverCap = Number(context.solver.budget[key]);
+        const requested = shard.budget[key];
+        if (!Number.isSafeInteger(requested) || requested <= 0 || requested > solverCap) {
+          reject(`adaptive 批量分片[${idx}]预算超出授权单作业上限（${key}）`);
+        }
+      }
       const shardBudget = applyPerAssignmentSoftCap(
         { tokens: shard.budget.tokens, bytes: shard.budget.bytes, costMicros: shard.budget.costMicros, currency },
         effectiveSoftCap,
       );
       for (const key of ["tokens", "bytes", "costMicros"] as const) {
-        const solverCap = Number(context.solver.budget[key]);
-        if (!Number.isSafeInteger(shardBudget[key]) || shardBudget[key] <= 0 || shardBudget[key] > solverCap) {
-          reject(`adaptive 批量分片[${idx}]预算超出授权单作业上限（${key}）`);
-        }
         totalRequested[key] += shardBudget[key];
       }
       validatedShards.push({ shard, sortedAssetScope, budget: shardBudget });
@@ -709,8 +713,10 @@ export async function commitPlannerDecision(
         readyCount += 1;
       } else {
         deferredCount += 1;
-        await tx.sql.run("UPDATE eb_jobs SET status='deferred_queued' WHERE job_id=? AND engagement_id=? AND status='queued'", assignment.jobId!, principal.engagementId);
-        await tx.sql.run("UPDATE eb_assignments SET phase='queued' WHERE assignment_id=? AND engagement_id=?", assignment.assignmentId!, principal.engagementId);
+        const deferredJob = await tx.sql.run("UPDATE eb_jobs SET status='deferred_queued' WHERE job_id=? AND engagement_id=? AND status='queued' AND active_run_ref IS NULL", assignment.jobId!, principal.engagementId);
+        if (deferredJob.changes !== 1) reject(`adaptive 批量分片[${idx}]排队状态 CAS 失败`);
+        const queuedAssignment = await tx.sql.run("UPDATE eb_assignments SET phase='queued' WHERE assignment_id=? AND engagement_id=?", assignment.assignmentId!, principal.engagementId);
+        if (queuedAssignment.changes !== 1) reject(`adaptive 批量分片[${idx}]分派排队状态 CAS 失败`);
       }
       shardEffects.push({
         shardIndex: idx,
@@ -754,7 +760,12 @@ export async function commitPlannerDecision(
     const cancelImmediately = (targetJob.status === "queued" || targetJob.status === "deferred_queued") && targetJob.active_run_ref === null;
     const nextPhase = cancelImmediately ? "cancelled" : "settling";
     if (cancelImmediately) {
-      await tx.sql.run("UPDATE eb_jobs SET status='cancelled' WHERE job_id=? AND engagement_id=?", target.job_id, principal.engagementId);
+      const cancelledJob = await tx.sql.run(
+        "UPDATE eb_jobs SET status='cancelled' WHERE job_id=? AND engagement_id=? AND status IN ('queued','deferred_queued') AND active_run_ref IS NULL",
+        target.job_id,
+        principal.engagementId,
+      );
+      if (cancelledJob.changes !== 1) reject("stop_assignment 目标作业取消 CAS 失败");
     }
     const updated = await tx.sql.run(
       "UPDATE eb_assignments SET phase=?,revision=revision+1 WHERE assignment_id=? AND engagement_id=? AND revision=?",
@@ -809,7 +820,12 @@ export async function commitPlannerDecision(
       const cancelImmediately = (row.job_status === "queued" || row.job_status === "deferred_queued") && row.active_run_ref === null;
       const nextPhase = cancelImmediately ? "cancelled" : "settling";
       if (cancelImmediately) {
-        await tx.sql.run("UPDATE eb_jobs SET status='cancelled' WHERE job_id=? AND engagement_id=?", row.job_id, principal.engagementId);
+        const cancelledJob = await tx.sql.run(
+          "UPDATE eb_jobs SET status='cancelled' WHERE job_id=? AND engagement_id=? AND status IN ('queued','deferred_queued') AND active_run_ref IS NULL",
+          row.job_id,
+          principal.engagementId,
+        );
+        if (cancelledJob.changes !== 1) reject(`stop_work_group 目标作业取消 CAS 失败：${row.job_id}`);
         cancelledAssignmentIds.push(row.assignment_id);
       } else {
         settlingAssignmentIds.push(row.assignment_id);
@@ -859,6 +875,9 @@ export async function commitPlannerDecision(
       content.rosterName,
     );
     if (!member) reject(`switch_model_profile 花名册成员不存在：${content.rosterName}`);
+    if (content.assignmentId !== undefined && content.assignmentId !== member.assignment_id) {
+      reject(`switch_model_profile assignmentId 与花名册成员当前绑定不一致：${content.rosterName}`);
+    }
     if (!MODEL_SWITCH_CHECKPOINT_STATES.has(member.state)) {
       reject(`switch_model_profile 仅允许在检查点边界切换模型档位，当前状态：${member.state}`);
     }
@@ -884,7 +903,7 @@ export async function commitPlannerDecision(
         roleKind: member.role_kind,
         state: member.state,
         workGroupId: member.work_group_id,
-        assignmentId: content.assignmentId ?? member.assignment_id,
+        assignmentId: member.assignment_id,
         currentNodeId: member.current_node_id,
         modelProfileRef: content.targetModelProfileRef,
         checkpointRef: content.checkpointRef,

@@ -22,8 +22,8 @@ export async function readCurrentJob(sql: AuthoritySqlDriver, jobId: string): Pr
   return job;
 }
 export async function bindJobRun(sql: AuthoritySqlDriver, jobId: string, runId: string): Promise<void> {
-  const changed = await sql.run("UPDATE eb_jobs SET active_run_ref=?,status='running' WHERE job_id=? AND status<>'completed'", runId, jobId);
-  if (changed.changes !== 1) throw new DomainError("stale_version", "任务已完成，不能绑定执行");
+  const changed = await sql.run("UPDATE eb_jobs SET active_run_ref=?,status='running' WHERE job_id=? AND status NOT IN ('completed','cancelled','deferred_queued')", runId, jobId);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "任务已完成、已取消或尚未就绪，不能绑定执行");
 }
 async function insertJob(tx: EbTransaction, principal: EbPrincipal, kind: string, input: JsonObject, budget: JsonObject, workItem: JsonObject): Promise<JobRow> {
   const item = await transactionStore(tx).createRecord({ ...workItem, engagement_id: principal.engagementId, kind: "work_item", status: "queued" }, "L2");
@@ -59,7 +59,8 @@ export async function enqueueJob(tx: EbTransaction, principal: EbPrincipal, requ
   return rememberRequest(tx, principal, "eb.job.enqueue", request, { jobId: job.job_id, workItemId: job.work_item_id });
 }
 
-type AssignmentRow = { assignment_id: string; engagement_id: string; job_id: string; scope_revision: string; deadline_at: string; task_manifest: string; control_revision: number };
+const TERMINAL_SOLVER_ASSIGNMENT_PHASES = new Set(["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"]);
+type AssignmentRow = { assignment_id: string; engagement_id: string; job_id: string; scope_revision: string; deadline_at: string; task_manifest: string; control_revision: number; phase: string };
 async function record(sql: AuthoritySqlDriver, engagementId: string, id: string, kind: string): Promise<JsonObject> {
   const row = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=? AND kind=?", id, engagementId, kind);
   if (!row) throw new DomainError("authorization_error", "任务引用不属于当前项目或类型不符");
@@ -134,6 +135,7 @@ export async function createAssignment(tx: EbTransaction, principal: EbPrincipal
 export async function validateSolverJob(sql: AuthoritySqlDriver, job: JobRow): Promise<AssignmentRow> {
   const assignment = await sql.get<AssignmentRow>("SELECT * FROM eb_assignments WHERE job_id=? AND engagement_id=?", job.job_id, job.engagement_id);
   if (!assignment) throw new DomainError("authorization_error", "Solver 任务缺少正式分派");
+  if (TERMINAL_SOLVER_ASSIGNMENT_PHASES.has(assignment.phase)) throw new DomainError("conflict", `分派已处于终态（${assignment.phase}），禁止领取或继续执行`);
   const control = await requireControl(sql, job.engagement_id, undefined, true);
   if (control.revision < assignment.control_revision) throw new DomainError("stale_version", "分派修订尚未生效");
   const expected = { taskManifest: JSON.parse(assignment.task_manifest), scopeRevision: assignment.scope_revision, deadlineAt: assignment.deadline_at };
@@ -145,6 +147,7 @@ export async function claimJobWorkRun(tx: EbTransaction, principal: EbPrincipal,
   if (job.engagement_id !== principal.engagementId) throw new DomainError("authorization_error", "任务不属于当前项目");
   const control = await requireNewExecution(tx.sql, principal.engagementId, principal.id);
   if (job.status === "completed") throw new DomainError("conflict", "已完成任务不能重新领取");
+  if (job.status === "cancelled") throw new DomainError("conflict", "已取消任务不能重新领取");
   if (job.status === "deferred_queued") throw new DomainError("conflict", "排队等待并发槽位的分派尚未就绪（deferred_queued）");
   if (job.next_attempt_at && job.next_attempt_at > await tx.sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   const assignment = job.kind === "solver" ? await validateSolverJob(tx.sql, job) : undefined;
@@ -224,6 +227,7 @@ export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: strin
   if (!job) return undefined;
   const control = await requireNewExecution(sql, job.engagement_id, hostId);
   if (job.status === "completed" || inputDigest(JSON.parse(job.input_body)) !== job.input_digest) throw new DomainError("stale_version", "任务已完成或冻结输入不符");
+  if (job.status === "cancelled") throw new DomainError("conflict", "已取消任务不能重新领取");
   if (job.status === "deferred_queued") throw new DomainError("conflict", "排队等待并发槽位的分派尚未就绪（deferred_queued）");
   if (job.next_attempt_at && job.next_attempt_at > await sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") {

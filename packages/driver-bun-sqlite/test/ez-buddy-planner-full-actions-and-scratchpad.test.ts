@@ -113,13 +113,22 @@ test("stop_assignment、stop_work_group 与 switch_model_profile 合同与检查
     const s0 = batchReceipt.effect.shards[0];
     const s1 = batchReceipt.effect.shards[1];
 
-    // stop_assignment 对 queued 直接取消
+    // stop_assignment 对 queued 直接取消，且后续 eb.job.claim 必须拒绝并保持 cancelled 不变（I1）
     const stopQ = await prepareDecisionFor(f, p, "stop_assignment", {
       content: { kind: "stop_assignment", targets: [], reason: "取消排队分派", assignmentId: s1.assignmentId, settlementRounds: 2 },
     });
     const stopQReceipt = await f.dispatch("eb.planner.commit", p.host, stopQ.request);
     expect(stopQReceipt.effect).toMatchObject({ kind: "assignment_stop_requested", nextPhase: "cancelled", settlementRounds: 2 });
     expect(stopQReceipt.currentControlRevision).toBe(stopQ.request.decision.expectedRevision + 1);
+    await expect(f.dispatch("eb.job.claim", p.host, {
+      engagementId: p.engagementId,
+      jobId: s1.jobId,
+    })).rejects.toMatchObject({ code: "conflict" });
+    const cancelledJobRow = await f.driver.get<{ status: string; active_run_ref: string | null }>(
+      "SELECT status,active_run_ref FROM eb_jobs WHERE job_id=?",
+      s1.jobId,
+    );
+    expect(cancelledJobRow).toEqual({ status: "cancelled", active_run_ref: null });
     await stopPlannerAndResetSchedule(f, p, stopQ.request.execution, stopQReceipt.currentControlRevision);
 
     // stop_work_group 将运行中分派推入 settling
@@ -253,5 +262,88 @@ test("scratchpad 纳入 snapshotDigest 并排除 semanticDigest，校验未脱�
     // 跨项目 predecessorAssignmentId 被 authorization_error 拒绝
     const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive", { content: validContent }, queued);
     await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({ code: "authorization_error" });
+  });
+});
+
+test("I3: dispatch_adaptive_batch 在 clamp 软上限下仍先核验 solverCap 并拒绝超授权分片", async () => {
+  await withEbAuthority(async (f: any) => {
+    const dispatch = f.dispatch;
+    f.dispatch = (op: string, principal: any, req: any) => dispatch(
+      op,
+      principal,
+      op === "eb.plan.commit"
+        ? {
+            ...req,
+            revision: {
+              ...req.revision,
+              budgets: {
+                ...req.revision.budgets,
+                perAssignmentSoftCap: { tokens: 400, bytes: 4000, costMicros: 4000 },
+              },
+            },
+          }
+        : req,
+    );
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 3, assetCount: 1 });
+    const assetId = p.assets.assets[0].assetId;
+    const solverTokenCap = Number(p.solver.budget?.tokens ?? p.budget.tokens);
+    const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive_batch", {
+      content: {
+        kind: "dispatch_adaptive_batch",
+        targets: [],
+        reason: "超 solverCap 分片在 clamp 模式下也必须拒绝",
+        shards: [makeShard(assetId, 0, { budget: { tokens: solverTokenCap + 1, bytes: 2000, costMicros: 2000 } })],
+      },
+    }, queued);
+    await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({ code: "conflict" });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 0 });
+  });
+});
+
+test("I4: switch_model_profile 拒绝与花名册成员当前绑定不一致的 assignmentId", async () => {
+  await withEbAuthority(async (f: any) => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 3, assetCount: 1 });
+    const batch = await prepareDecisionFor(f, p, "dispatch_adaptive_batch", {
+      content: {
+        kind: "dispatch_adaptive_batch",
+        targets: [],
+        reason: "创建分派用于验证 assignmentId 绑定一致性",
+        shards: [makeShard(p.assets.assets[0].assetId, 0)],
+      },
+    }, queued);
+    const batchReceipt = await f.dispatch("eb.planner.commit", p.host, batch.request);
+    await stopPlannerAndResetSchedule(f, p, batch.request.execution, batchReceipt.currentControlRevision);
+    const assignmentId = batchReceipt.effect.shards[0].assignmentId;
+
+    await f.dispatch("eb.roster.upsert", p.host, {
+      engagementId: p.engagementId,
+      requestId: uuidv7(),
+      name: "worker-bind",
+      roleKind: "solver",
+      state: "waiting",
+      workGroupId: null,
+      assignmentId: null,
+      currentNodeId: null,
+      modelProfileRef: "solver-fast",
+    });
+    const mismatched = await prepareDecisionFor(f, p, "switch_model_profile", {
+      content: {
+        kind: "switch_model_profile",
+        targets: [],
+        reason: "提交不匹配的 assignmentId 应拒绝",
+        rosterName: "worker-bind",
+        targetModelProfileRef: "solver-deep",
+        checkpointRef: "ckpt-mismatch",
+        assignmentId,
+      },
+    });
+    await expect(f.dispatch("eb.planner.commit", p.host, mismatched.request)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    const member = await f.driver.get<{ model_profile_ref: string; revision: number }>(
+      "SELECT model_profile_ref,revision FROM eb_roster_members WHERE engagement_id=? AND name='worker-bind'",
+      p.engagementId,
+    );
+    expect(member).toEqual({ model_profile_ref: "solver-fast", revision: 1 });
   });
 });
