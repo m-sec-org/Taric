@@ -1,6 +1,7 @@
 import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
 import { readDomainEventPage } from "./ez-buddy/events.js";
 import { appendCollabBoardMessage, queryCollabBoardMessages, upsertRosterMember, queryRosterMembers } from "./ez-buddy/collab.js";
+import { recordAuditObservation, disposeAuditObservation, queryAuditObservations } from "./ez-buddy/audit-observations.js";
 import { assertTenantBinding, isValidTenantId, EZ_DEFAULT_TENANT_ID } from "./ez-buddy/tenant.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
@@ -1913,6 +1914,17 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                     return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(collabActor, operation, tx => appendCollabBoardMessage(tx, collabActor, request as unknown as import("@taric/schemas").EbCollabBoardAppendRequest)) as unknown as JsonObject }));
                 }
                 return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(collabActor, operation, tx => upsertRosterMember(tx, collabActor, request as unknown as import("@taric/schemas").EbRosterUpsertRequest)) as unknown as JsonObject }));
+            }
+            if (operation === "eb.audit.observation.record" || operation === "eb.audit.observation.dispose" || operation === "eb.audit.observation.query") {
+                if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "审计观察操作只允许同项目身份");
+                const auditActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
+                if (operation === "eb.audit.observation.query") {
+                    return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(auditActor, operation, tx => queryAuditObservations(tx, auditActor, request as unknown as import("@taric/schemas").EbAuditObservationQueryRequest)) as unknown as JsonObject }));
+                }
+                if (operation === "eb.audit.observation.record") {
+                    return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(auditActor, operation, tx => recordAuditObservation(tx, auditActor, request as unknown as import("@taric/schemas").EbAuditObservationRecordRequest)) as unknown as JsonObject }));
+                }
+                return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(auditActor, operation, tx => disposeAuditObservation(tx, auditActor, request as unknown as import("@taric/schemas").EbAuditObservationDisposeRequest)) as unknown as JsonObject }));
             }
             if (operation === "eb.engagement.create" || operation === "eb.engagement.query" || operation === "eb.engagement.activate" || operation === "eb.engagement.archive-query" || operation === "eb.engagement.list") {
                 if (!requestedEngagement && (principal.role !== "operator" || principal.engagement_id !== undefined) || ["eb.engagement.create", "eb.engagement.activate"].includes(operation) && principal.engagement_id !== undefined || requestedEngagement && principal.role === "host" && principal.engagement_id !== requestedEngagement) return error("authorization_error", "全局操作仅接受独立的可信 bootstrap 操作员");

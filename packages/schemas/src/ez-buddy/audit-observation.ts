@@ -1,0 +1,82 @@
+export type EbAuditObservationKind =
+  | "evidence_gap"
+  | "history_gap"
+  | "context_noise"
+  | "coverage_gap"
+  | "stalled"
+  | "conflict"
+  | "process_violation";
+
+export type EbAuditObservationSeverity = "low" | "medium" | "high";
+export type EbAuditObservationStatus = "open" | "disposed" | "accepted";
+
+export type EbAuditObservation = {
+  observationId: string;
+  tenantId: string;
+  engagementId: string;
+  assignmentId: string | null;
+  scopeRevision: string;
+  kind: EbAuditObservationKind;
+  severity: EbAuditObservationSeverity;
+  sourceRefs: string[];
+  watermark: number;
+  status: EbAuditObservationStatus;
+  dispositionRef: string | null;
+  summary: string;
+  modelProfileRef: string | null;
+  executionGeneration: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type EbAuditObservationRecordRequest = {
+  engagementId: string;
+  requestId: string;
+  observationId: string;
+  assignmentId: string | null;
+  scopeRevision: string;
+  kind: EbAuditObservationKind;
+  severity: EbAuditObservationSeverity;
+  sourceRefs: string[];
+  watermark: number;
+  status?: EbAuditObservationStatus;
+  dispositionRef?: string | null;
+  summary: string;
+  modelProfileRef?: string | null;
+  executionGeneration: number;
+  createdAt: string;
+};
+
+export type EbAuditObservationRecordResult = {
+  observation: EbAuditObservation;
+  duplicate: boolean;
+};
+
+export type EbAuditObservationDisposeRequest = {
+  engagementId: string;
+  requestId: string;
+  observationId: string;
+  status: "disposed" | "accepted";
+  dispositionRef: string;
+};
+
+export type EbAuditObservationDisposeResult = {
+  observation: EbAuditObservation;
+  duplicate: boolean;
+};
+
+export type EbAuditObservationQueryRequest = {
+  engagementId: string;
+  status?: EbAuditObservationStatus;
+  kind?: EbAuditObservationKind;
+  assignmentId?: string;
+  executionGeneration?: number;
+};
+
+export type EbAuditObservationQueryResult = {
+  source: "authority";
+  engagementId: string;
+  items: EbAuditObservation[];
+  openProcessGapIds: string[];
+  maxWatermark: number;
+};

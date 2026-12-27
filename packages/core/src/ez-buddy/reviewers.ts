@@ -103,8 +103,31 @@ async function quarantine(tx: EbTransaction, row: ReviewerRow, phase: "manual_re
   await tx.sql.run("UPDATE eb_assignments SET phase='manual_review',revision=revision+1 WHERE assignment_id=? AND engagement_id=?", row.assignment_id, row.engagement_id);
 }
 
-type ReviewItem = { itemId: string; verdict: string };
+type ReviewItem = { itemId: string; verdict: string; positiveFinding?: boolean; evidenceRefs?: string[] };
 type StopEffectRow = { effect_id: string; assignment_id: string | null; run_id: string; attempt_id: string; fence_body: string; kind: string; status: string; identity_body: string; identity_hash: string; claim_ref: string | null; receipt_ref: string | null };
+
+/**
+ * 仅当审核结论包含经校准的漏洞阳性证据引用时才允许将覆盖单元写为 positive：
+ * - verdict === "verified"
+ * - positiveFinding === true（与只读取证验收显式分离）
+ * - evidenceRefs 非空且每一项均为冻结 snapshot.evidence 中的真实引用
+ */
+export function calibratedPositiveEvidenceRefs(items: readonly ReviewItem[], snapshot: Pick<EbReviewSnapshot, "evidence">): string[] {
+  const allowedEvidence = new Set(snapshot.evidence.map(item => item.ref));
+  const refs: string[] = [];
+  for (const item of items) {
+    if (item.verdict !== "verified" || item.positiveFinding !== true) continue;
+    if (!Array.isArray(item.evidenceRefs) || item.evidenceRefs.length === 0) continue;
+    const valid = item.evidenceRefs.every(ref => typeof ref === "string" && ref.trim().length > 0 && allowedEvidence.has(ref));
+    if (!valid) continue;
+    for (const ref of item.evidenceRefs) refs.push(ref);
+  }
+  return [...new Set(refs)];
+}
+
+export function hasCalibratedPositiveEvidence(items: readonly ReviewItem[], snapshot: Pick<EbReviewSnapshot, "evidence">): boolean {
+  return calibratedPositiveEvidenceRefs(items, snapshot).length > 0;
+}
 
 function aggregateReviewerRows(snapshot: EbReviewSnapshot, rows: ReviewerRow[]): { complete: boolean; items: ReviewItem[] } | null {
   const expectedShards = expectedReviewShards(snapshot);
@@ -133,7 +156,16 @@ function aggregateReviewerRows(snapshot: EbReviewSnapshot, rows: ReviewerRow[]):
     const shardId = `${snapshot.assignmentId}:r${snapshot.reportRevision}:shard-${index + 1}`;
     const row = completed.get(shardId)!;
     const result = JSON.parse(row.result_body!) as { items?: ReviewItem[] };
-    if (!Array.isArray(result.items) || result.items.length !== ids.length || result.items.some((item, itemIndex) => item.itemId !== ids[itemIndex] || typeof item.verdict !== "string")) throw new DomainError("validation_error", "Reviewer 结果未完整覆盖冻结分片");
+    if (
+      !Array.isArray(result.items)
+      || result.items.length !== ids.length
+      || result.items.some((item, itemIndex) =>
+        item.itemId !== ids[itemIndex]
+        || typeof item.verdict !== "string"
+        || (item.positiveFinding !== undefined && typeof item.positiveFinding !== "boolean")
+        || (item.evidenceRefs !== undefined && (!Array.isArray(item.evidenceRefs) || item.evidenceRefs.some(ref => typeof ref !== "string" || !ref.trim())))
+      )
+    ) throw new DomainError("validation_error", "Reviewer 结果未完整覆盖冻结分片");
     items.push(...result.items!);
   });
   return { complete: true, items };
@@ -334,30 +366,42 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   if (changed.changes !== 1) throw new DomainError("stale_version", "Assignment 修订或阶段已过期");
   if (decision.kind === "stop") {
     const store = transactionStore(tx);
+    const positiveSourceRefs = phase === "verified_complete"
+      ? calibratedPositiveEvidenceRefs(reviewerItems, snapshot)
+      : [];
+    const isCalibratedPositive = positiveSourceRefs.length > 0;
     let evidenceRefs: string[] | undefined;
     for (const cellId of snapshot.coverageCellRefs) {
       const cell = await store.get(cellId) as CoverageCell | undefined;
       if (!cell || cell.kind !== "coverage" || cell.engagement_id !== principal.engagementId) throw new DomainError("conflict", "终态决策缺少本项目覆盖单元");
-      // 审核通过仅证明完成测试，不推断漏洞阳性，也不覆盖已有结论。
+      // 只读取证审核通过仅证明完成测试，不推断漏洞阳性，也不覆盖已有结论；仅经校准漏洞阳性证据可置 positive。
       if (!["not_tested", "queued", "in_progress"].includes(cell.status)) continue;
       if (!evidenceRefs) {
         evidenceRefs = [];
-        for (const source of [{ ref: snapshot.reportArtifactRef, hash: snapshot.contentHash }, ...snapshot.evidence]) {
+        const sources = isCalibratedPositive
+          ? snapshot.evidence.filter(item => positiveSourceRefs.includes(item.ref))
+          : [{ ref: snapshot.reportArtifactRef, hash: snapshot.contentHash }, ...snapshot.evidence];
+        for (const source of sources) {
           const evidence = await store.createRecord({
             engagement_id: principal.engagementId, kind: "evidence",
             artifact_ref: { content_ref: source.ref, content_hash: source.hash }, observed_at: await tx.sql.now(),
             statement: `分派 ${snapshot.assignmentId} 的报告 ${snapshot.reportId}@${snapshot.reportRevision}，审核快照 ${snapshot.snapshotHash}，终态决策 ${decision.decisionId}`,
-            limitations: ["仅证明冻结分派已审核，不推断漏洞阳性"],
+            limitations: [isCalibratedPositive ? "独立审核基于经校准漏洞阳性证据确认阳性" : "仅证明冻结分派已审核，不推断漏洞阳性"],
             provenance: { host_id: principal.id, producer_id: principal.id, source_kind: "host" },
           }, "L1");
           evidenceRefs.push(evidence.id);
         }
       }
       await store.commit({
-        ...cell, status: phase === "verified_blocked" ? "blocked" : "tested_no_observation",
+        ...cell,
+        status: phase === "verified_blocked" ? "blocked" : isCalibratedPositive ? "positive" : "tested_no_observation",
         tested_at: await tx.sql.now(),
         evidence_refs: [...new Set([...(cell.evidence_refs ?? []), ...evidenceRefs])],
-        limitations: phase === "verified_blocked" ? [...cell.limitations, "独立审核确认测试受阻"] : cell.limitations,
+        limitations: phase === "verified_blocked"
+          ? [...cell.limitations, "独立审核确认测试受阻"]
+          : isCalibratedPositive
+            ? [...cell.limitations, "经校准漏洞阳性证据确认"]
+            : cell.limitations,
       }, "L1", undefined, { operation: "eb.assignment.decision.apply", principal: principal.id, engagement_id: principal.engagementId }, true, Number(cell.version));
     }
   }

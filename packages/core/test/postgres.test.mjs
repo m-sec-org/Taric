@@ -4,6 +4,29 @@ import { SCHEMA_VERSION } from "@taric/schemas";
 import { AuthorityStore, PostgresAuthorityStore, ContractValidationError, POSTGRES_MIGRATIONS, AUTHORITY_BACKEND_METHODS, AUTHORITY_SQL_SCHEMA_VERSION, uuidv7 } from "../dist/index.js";
 import { selectionPrimaryKey, invalidSelectionPrimaryKeys } from "./helpers/postgres-selection-layout.mjs";
 
+const AUDIT_OBS_COLUMNS = [
+  ...["engagement_id", "tenant_id", "observation_id", "assignment_id", "scope_revision", "kind", "severity", "source_refs", "status", "disposition_ref", "summary", "model_profile_ref", "created_at", "updated_at"].map(column_name => ({ table_name: "eb_audit_observations", column_name, data_type: "text" })),
+  ...["watermark", "execution_generation"].map(column_name => ({ table_name: "eb_audit_observations", column_name, data_type: "integer" })),
+];
+const AUDIT_OBS_MISSING = [
+  "eb_audit_observations.engagement_id",
+  "eb_audit_observations.tenant_id",
+  "eb_audit_observations.observation_id",
+  "eb_audit_observations.assignment_id",
+  "eb_audit_observations.scope_revision",
+  "eb_audit_observations.kind",
+  "eb_audit_observations.severity",
+  "eb_audit_observations.source_refs",
+  "eb_audit_observations.watermark",
+  "eb_audit_observations.status",
+  "eb_audit_observations.disposition_ref",
+  "eb_audit_observations.summary",
+  "eb_audit_observations.model_profile_ref",
+  "eb_audit_observations.execution_generation",
+  "eb_audit_observations.created_at",
+  "eb_audit_observations.updated_at",
+];
+
 test("PostgreSQL uses the shared complete Core method surface without startup queries", async () => {
   let queries = 0;
   const queryable = { async query() { queries++; throw new Error("unexpected startup mutation"); } };
@@ -67,7 +90,7 @@ test("PostgreSQL rejects the prior SQL layout before any migration write", async
 
 test("shared SQL migrations declare every runtime persistence domain", () => {
   const sql = POSTGRES_MIGRATIONS.map((migration) => migration.sql).join("\n");
-  for (const table of ["proposals", "proposal_versions", "reviews", "object_refs", "checkpoints", "action_intents", "artifact_sessions", "artifact_catalog", "artifact_chunks", "artifact_history_index", "artifact_history_watermarks", "artifact_publications", "artifact_idempotency", "work_runs", "attempts", "events", "outbox", "record_versions", "reader_pins"]) {
+  for (const table of ["proposals", "proposal_versions", "reviews", "object_refs", "checkpoints", "action_intents", "artifact_sessions", "artifact_catalog", "artifact_chunks", "artifact_history_index", "artifact_history_watermarks", "artifact_publications", "artifact_idempotency", "work_runs", "attempts", "events", "outbox", "record_versions", "reader_pins", "eb_audit_observations"]) {
     assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\b`));
   }
   assert.doesNotMatch(sql, /AUTOINCREMENT|jsonb/);
@@ -119,7 +142,7 @@ test("PostgreSQL 禁用迁移且缺少授权选择布局时在执行前拒绝", 
     await assert.rejects(store.migrate(), (error) => {
       assert.equal(error.code, "unsupported_schema_version");
       assert.equal(error.details.failed_marker, "authority.layout");
-      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding", "<redacted>", "<redacted>", "<redacted>"]);
+      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding", "<redacted>", "<redacted>", "<redacted>", ...AUDIT_OBS_MISSING]);
       return true;
     });
     assert.equal(statements.at(-1), "ROLLBACK");
@@ -140,6 +163,7 @@ for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectio
         { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
         { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
         ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
+        ...AUDIT_OBS_COLUMNS,
       ] };
       if (sql.includes("pg_catalog.pg_constraint")) return { rows: overrides === null ? [] : [selectionPrimaryKey(schema, overrides)] };
       if (sql.includes("key='schema_version'")) return { rows: [{ value: SCHEMA_VERSION }] };
@@ -181,6 +205,7 @@ test("PostgreSQL 禁用迁移且缺少恢复快照 fingerprint 列时在执行�
       { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
       { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
       ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
+      ...AUDIT_OBS_COLUMNS,
     ] };
     if (sql.includes("pg_catalog.pg_constraint")) return { rows: [selectionPrimaryKey(schema)] };
     if (sql.includes("key='schema_version'")) return { rows: [{ value: SCHEMA_VERSION }] };
@@ -221,7 +246,38 @@ test("PostgreSQL 禁用迁移且缺少 eb_context_revisions 压缩列时在执�
     await assert.rejects(store.migrate(), (error) => {
       assert.equal(error.code, "unsupported_schema_version");
       assert.equal(error.details.failed_marker, "authority.layout");
-      assert.deepEqual(error.details.missing, ["eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding"]);
+      assert.deepEqual(error.details.missing, ["eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding", ...AUDIT_OBS_MISSING]);
+      return true;
+    });
+    assert.equal(statements.at(-1), "ROLLBACK");
+    assert.equal(statements.some(sql => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(sql)), false);
+  } finally { await store.close(); }
+});
+
+test("PostgreSQL 禁用迁移且缺少 eb_audit_observations 表时在执行前拒绝", async () => {
+  const statements = [];
+  const schema = "isolated_audit_obs";
+  const store = new PostgresAuthorityStore({ async query(sql) {
+    statements.push(sql);
+    if (sql.includes("information_schema.columns")) return { rows: [
+      { table_name: "metadata", column_name: "value", data_type: "text" },
+      { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
+      { table_name: "eb_manager_recovery_snapshots", column_name: "fingerprint", data_type: "text" },
+      { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
+      { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
+      ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
+    ] };
+    if (sql.includes("pg_catalog.pg_constraint")) return { rows: [selectionPrimaryKey(schema)] };
+    if (sql.includes("key='schema_version'")) return { rows: [{ value: SCHEMA_VERSION }] };
+    if (sql.includes("key='storage_format'")) return { rows: [{ value: AUTHORITY_SQL_SCHEMA_VERSION }] };
+    if (sql.includes("key='authority_id'")) return { rows: [{ value: uuidv7() }] };
+    return { rows: [] };
+  } }, { schema, migrate: false });
+  try {
+    await assert.rejects(store.migrate(), (error) => {
+      assert.equal(error.code, "unsupported_schema_version");
+      assert.equal(error.details.failed_marker, "authority.layout");
+      assert.deepEqual(error.details.missing, AUDIT_OBS_MISSING);
       return true;
     });
     assert.equal(statements.at(-1), "ROLLBACK");

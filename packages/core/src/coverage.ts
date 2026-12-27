@@ -201,7 +201,7 @@ export function evaluateCoverageGate(cells: CoverageCell[]): CoverageGateResult 
     if (cell.status === "blocked") gaps.push({ kind: "blocked", cell_ids: [cell.id], reason: "test is blocked by a missing premise or scope" });
     if (cell.status === "blocked_by_control") gaps.push({ kind: "blocked_by_control", cell_ids: [cell.id], reason: "edge/control block did not reach the origin" });
     if (cell.status === "tested_no_observation") gaps.push({ kind: "negative_only", cell_ids: [cell.id], reason: "negative-only coverage does not establish a verified positive or close the gap" });
-    if (cell.status === "positive" && cell.evidence_refs.length === 0) gaps.push({ kind: "unverified_positive", cell_ids: [cell.id], reason: "positive result is missing evidence" });
+    if (cell.status === "positive" && (!Array.isArray(cell.evidence_refs) || cell.evidence_refs.length === 0 || cell.evidence_refs.every((ref) => typeof ref !== "string" || !ref.trim()))) gaps.push({ kind: "unverified_positive", cell_ids: [cell.id], reason: "positive result is missing evidence" });
     if (cell.status === "not_applicable" && !String(cell.not_applicable_reason ?? "").trim()) gaps.push({ kind: "unjustified_not_applicable", cell_ids: [cell.id], reason: "not_applicable is only valid with an explicit reason" });
     // Counter-evidence makes the cell inconclusive rather than silently closed.
     if ((Array.isArray(cell.counter_evidence_refs) ? cell.counter_evidence_refs : []).length > 0 && cell.status !== "inconclusive") gaps.push({ kind: "contradicted", cell_ids: [cell.id], reason: "cell carries counter-evidence and must be revalidated" });

@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { uuidv7 } from "./identity.js";
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { compatibilityDiagnosticDetails, ContractValidationError } from "./validation.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingPlannerAuthorizationSelectionLayout, sqliteTenantLayoutStatements } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingAuditObservationsLayout, missingPlannerAuthorizationSelectionLayout, sqliteTenantLayoutStatements } from "./sql-schema.js";
 
 /** Bun 运行时没有 node:sqlite 内置模块：延迟到构造 node 驱动时才加载，
  * 让本模块（以及整个 core barrel）可在注入第三方驱动的宿主中被导入。 */
@@ -111,6 +111,8 @@ export class SqliteAuthorityDriver implements AuthoritySqlDriver {
           const contextRevisionColumns = db.prepare("PRAGMA table_info(eb_context_revisions)").all() as Array<{ name: string }>;
           if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
           if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
+          const auditObsColumns = db.prepare("PRAGMA table_info(eb_audit_observations)").all() as Array<{ name: string }>;
+          if (!auditObsColumns.some((column) => column.name === "model_profile_ref")) db.exec("ALTER TABLE eb_audit_observations ADD COLUMN model_profile_ref TEXT");
           db.exec(AUTHORITY_SQL_INDEXES);
           for (const statement of sqliteTenantLayoutStatements(table => (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name))) db.exec(statement);
           assertSqliteTenantBindingsComplete(table => Boolean(db.prepare(`SELECT 1 FROM ${table} WHERE tenant_id='' LIMIT 1`).get()));
@@ -261,6 +263,7 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         await client.query("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN IF NOT EXISTS fingerprint TEXT");
         await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS body_compressed BYTEA NULL");
         await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS storage_encoding TEXT NOT NULL DEFAULT 'identity'");
+        await client.query("ALTER TABLE eb_audit_observations ADD COLUMN IF NOT EXISTS model_profile_ref TEXT");
         await client.query("ALTER TABLE artifact_history_index ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', normalized_text)) STORED");
         await client.query("CREATE INDEX IF NOT EXISTS artifact_history_index_fts ON artifact_history_index USING GIN(search_vector)");
         await client.query(AUTHORITY_SQL_INDEXES);
@@ -281,6 +284,7 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
           ...(contextBodyCompressed ? [] : ["eb_context_revisions.body_compressed"]),
           ...(contextStorageEncoding ? [] : ["eb_context_revisions.storage_encoding"]),
           ...await missingPlannerAuthorizationSelectionLayout(client, this.schema, prior.rows),
+          ...missingAuditObservationsLayout(prior.rows),
         ];
         if (missing.length) throw new ContractValidationError("unsupported_schema_version", "PostgreSQL authority storage format is incompatible", compatibilityDiagnosticDetails({ backend: "postgresql", expected: { storage_format: AUTHORITY_SQL_SCHEMA_VERSION, proposal_identity: "v1" }, failed_marker: "authority.layout", missing }));
         const schema = (await client.query<{ value: string }>(`SELECT value FROM ${this.quotedSchema}.metadata WHERE key='schema_version'`)).rows[0]?.value;

@@ -180,8 +180,8 @@ function buildAdaptiveTaskManifest(
 }
 
 type FrozenLeadItem = Extract<PlannerSnapshotItem, { domain: "lead" }>;
-/** 线索派生复验允许的覆盖单元状态：已结案首测单元可凭 parentLeadIds 重测；进行中单元仍被未解决分派检查拒绝。 */
-const LEAD_RETESTABLE_STATUSES = ["not_tested", "tested_no_observation", "inconclusive", "blocked"];
+/** 线索派生复验允许的覆盖单元状态：含 positive（按高价值线索复测策略允许复验），进行中单元仍被未解决分派检查拒绝。 */
+export const LEAD_RETESTABLE_STATUSES: readonly string[] = ["not_tested", "tested_no_observation", "inconclusive", "blocked", "positive"];
 function frozenLeadItem(items: PlannerSnapshotItem[], leadId: string): FrozenLeadItem {
   const item = items.find((candidate): candidate is FrozenLeadItem => candidate.domain === "lead" && candidate.id === leadId);
   if (!item) reject("规划线索不在冻结快照的非终态线索域");

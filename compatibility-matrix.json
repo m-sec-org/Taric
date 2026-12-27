@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:d58e442b019c2943952a2ed0f47423d0a6b53af61052a3d90da10251e8f2ebfe",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/32",
+      "implementation_digest": "sha256:9fa6f0065f5c200bf81cf858fc1b6de4660e30301f0e34e25f333408409f2f48",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/33",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -103,6 +103,9 @@
         "eb.domain-event.page",
         "eb.collab.board.append",
         "eb.collab.board.query",
+        "eb.audit.observation.record",
+        "eb.audit.observation.dispose",
+        "eb.audit.observation.query",
         "eb.roster.upsert",
         "eb.roster.query",
         "eb.review.observation.escalate",
@@ -159,7 +162,7 @@
     {
       "version": "ez-buddy-workbench/38",
       "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/38",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/32",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/33",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -2615,6 +2618,70 @@
       ],
       "request_schema": "ebCollabBoardQueryRequest",
       "response_schema": "ebCollabBoardQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "read"
+    },
+    {
+      "operation": "eb.audit.observation.record",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebAuditObservationRecordRequest",
+      "response_schema": "ebAuditObservationRecordResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.audit.observation.dispose",
+      "roles": [
+        "operator"
+      ],
+      "request_schema": "ebAuditObservationDisposeRequest",
+      "response_schema": "ebAuditObservationDisposeResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
+      "engagement_scoped": true,
+      "capability": "operator"
+    },
+    {
+      "operation": "eb.audit.observation.query",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebAuditObservationQueryRequest",
+      "response_schema": "ebAuditObservationQueryResult",
       "errors": [
         "validation_error",
         "authorization_error",

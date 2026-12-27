@@ -24223,6 +24223,15 @@
                   "unsupported",
                   "contradictory"
                 ]
+              },
+              "positiveFinding": {
+                "type": "boolean"
+              },
+              "evidenceRefs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                }
               }
             },
             "required": [
@@ -29501,6 +29510,221 @@
         "priorEvidenceRefs",
         "contextIds",
         "budget"
+      ]
+    },
+    "ebAuditObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observationId": { "$ref": "#/$defs/nonEmptyString" },
+        "tenantId": { "$ref": "#/$defs/nonEmptyString" },
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "assignmentId": { "type": ["string", "null"] },
+        "scopeRevision": { "$ref": "#/$defs/nonEmptyString" },
+        "kind": {
+          "type": "string",
+          "enum": ["evidence_gap", "history_gap", "context_noise", "coverage_gap", "stalled", "conflict", "process_violation"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "sourceRefs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/nonEmptyString" }
+        },
+        "watermark": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "disposed", "accepted"]
+        },
+        "dispositionRef": { "type": ["string", "null"] },
+        "summary": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "modelProfileRef": { "type": ["string", "null"] },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "observationId",
+        "tenantId",
+        "engagementId",
+        "assignmentId",
+        "scopeRevision",
+        "kind",
+        "severity",
+        "sourceRefs",
+        "watermark",
+        "status",
+        "dispositionRef",
+        "summary",
+        "modelProfileRef",
+        "executionGeneration",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ebAuditObservationRecordRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "requestId": { "$ref": "#/$defs/nonEmptyString" },
+        "observationId": { "$ref": "#/$defs/nonEmptyString" },
+        "assignmentId": { "type": ["string", "null"] },
+        "scopeRevision": { "$ref": "#/$defs/nonEmptyString" },
+        "kind": {
+          "type": "string",
+          "enum": ["evidence_gap", "history_gap", "context_noise", "coverage_gap", "stalled", "conflict", "process_violation"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "sourceRefs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/nonEmptyString" }
+        },
+        "watermark": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "disposed", "accepted"]
+        },
+        "dispositionRef": { "type": ["string", "null"] },
+        "summary": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "modelProfileRef": { "type": ["string", "null"] },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "observationId",
+        "assignmentId",
+        "scopeRevision",
+        "kind",
+        "severity",
+        "sourceRefs",
+        "watermark",
+        "summary",
+        "executionGeneration",
+        "createdAt"
+      ]
+    },
+    "ebAuditObservationRecordResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observation": { "$ref": "#/$defs/ebAuditObservation" },
+        "duplicate": { "type": "boolean" }
+      },
+      "required": ["observation", "duplicate"]
+    },
+    "ebAuditObservationDisposeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "requestId": { "$ref": "#/$defs/nonEmptyString" },
+        "observationId": { "$ref": "#/$defs/nonEmptyString" },
+        "status": {
+          "type": "string",
+          "enum": ["disposed", "accepted"]
+        },
+        "dispositionRef": { "$ref": "#/$defs/nonEmptyString" }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "observationId",
+        "status",
+        "dispositionRef"
+      ]
+    },
+    "ebAuditObservationDisposeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observation": { "$ref": "#/$defs/ebAuditObservation" },
+        "duplicate": { "type": "boolean" }
+      },
+      "required": ["observation", "duplicate"]
+    },
+    "ebAuditObservationQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "status": {
+          "type": "string",
+          "enum": ["open", "disposed", "accepted"]
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["evidence_gap", "history_gap", "context_noise", "coverage_gap", "stalled", "conflict", "process_violation"]
+        },
+        "assignmentId": { "$ref": "#/$defs/nonEmptyString" },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["engagementId"]
+    },
+    "ebAuditObservationQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "string", "const": "authority" },
+        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "items": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ebAuditObservation" }
+        },
+        "openProcessGapIds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonEmptyString" }
+        },
+        "maxWatermark": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "source",
+        "engagementId",
+        "items",
+        "openProcessGapIds",
+        "maxWatermark"
       ]
     }
   }

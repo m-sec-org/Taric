@@ -73,7 +73,7 @@ export type EbReviewQueryResult = { reviewCaseId: string; phase: "awaiting_evide
 export type EbReviewerShardResult = {
   version: 1; shardId: string; assignmentId: string; reviewerPrincipal: string; reportRevision: number; sourceWatermark: number;
   attemptId: string; snapshotHash: string; manifestHash: string; policyDigest: string;
-  items: { itemId: string; verdict: "verified" | "blocked" | "missing" | "unsupported" | "contradictory" }[];
+  items: { itemId: string; verdict: "verified" | "blocked" | "missing" | "unsupported" | "contradictory"; positiveFinding?: boolean; evidenceRefs?: string[] }[];
 };
 export type EbReviewerExecutionBeginRequest = { engagementId: string; requestId: string; executionId: string; execution: EbJobExecution };
 export type EbReviewerExecutionResultRequest = { engagementId: string; requestId: string; executionId: string; expectedRevision: number; result: EbReviewerShardResult };
@@ -1860,6 +1860,13 @@ export interface ContractTypeMap {
   ebCollabBoardAppendResult: import("./ez-buddy/collab.js").EbCollabBoardAppendResult;
   ebCollabBoardQueryRequest: import("./ez-buddy/collab.js").EbCollabBoardQueryRequest;
   ebCollabBoardQueryResult: import("./ez-buddy/collab.js").EbCollabBoardQueryResult;
+  ebAuditObservation: import("./ez-buddy/audit-observation.js").EbAuditObservation;
+  ebAuditObservationRecordRequest: import("./ez-buddy/audit-observation.js").EbAuditObservationRecordRequest;
+  ebAuditObservationRecordResult: import("./ez-buddy/audit-observation.js").EbAuditObservationRecordResult;
+  ebAuditObservationDisposeRequest: import("./ez-buddy/audit-observation.js").EbAuditObservationDisposeRequest;
+  ebAuditObservationDisposeResult: import("./ez-buddy/audit-observation.js").EbAuditObservationDisposeResult;
+  ebAuditObservationQueryRequest: import("./ez-buddy/audit-observation.js").EbAuditObservationQueryRequest;
+  ebAuditObservationQueryResult: import("./ez-buddy/audit-observation.js").EbAuditObservationQueryResult;
   ebRosterMember: import("./ez-buddy/collab.js").EbRosterMember;
   ebRosterUpsertRequest: import("./ez-buddy/collab.js").EbRosterUpsertRequest;
   ebRosterUpsertResult: import("./ez-buddy/collab.js").EbRosterUpsertResult;

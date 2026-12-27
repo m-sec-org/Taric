@@ -52,6 +52,7 @@ import { readCandidateBarrier } from "./candidates.js";
 import { currentRecoveryBlockers } from "./manager-snapshot.js";
 import { commitJobResult } from "./jobs.js";
 import { queryCoverage } from "./engagement-coverage.js";
+import { observerAuditBarrierState } from "./audit-observations.js";
 
 type ControlRow = {
   engagement_id: string;
@@ -413,6 +414,13 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   if (pendingJob) throw new DomainError("conflict", `任务未完成或仍绑定活动执行：${pendingJob.job_id}`);
   const [pendingRetry] = await unresolvedPlannerRetries(tx, input.engagementId, intent.jobId);
   if (pendingRetry) throw new DomainError("conflict", `存在待重试规划任务：${pendingRetry.root_job_id}`);
+  const auditBarrier = await observerAuditBarrierState(tx, input.engagementId, input.executionGeneration);
+  if (auditBarrier.openProcessGapIds.length > 0) {
+    throw new DomainError("residual_incomplete", `存在未处置审计过程缺口：${auditBarrier.openProcessGapIds.join(",")}`);
+  }
+  if (auditBarrier.auditLaneActive && auditBarrier.observerWatermark < auditBarrier.finalEventWatermark) {
+    throw new DomainError("conflict", `Observer 审计水位(${auditBarrier.observerWatermark})未追上最终事件(${auditBarrier.finalEventWatermark})`);
+  }
   const snapshot = await createSourceSnapshot(tx, principal, { executionGeneration: input.executionGeneration, scopeRevision: input.scopeRevision, taskManifestRevision: input.taskManifestRevision });
   const manifest = await storeManifest(tx, snapshot);
   const changed = await tx.sql.run(
@@ -965,6 +973,11 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   blockers.push(...pendingJobs.map(job => `job_incomplete:${job.job_id}`));
   const pendingRetries = await unresolvedPlannerRetries(tx, input.engagementId, validIntent ? intent!.job_id : null);
   blockers.push(...pendingRetries.map(job => `planner_retry:${job.root_job_id}`));
+  const auditBarrier = await observerAuditBarrierState(tx, input.engagementId, input.executionGeneration);
+  blockers.push(...auditBarrier.openProcessGapIds.map(id => `audit_gap_open:${id}`));
+  if (auditBarrier.auditLaneActive && auditBarrier.observerWatermark < auditBarrier.finalEventWatermark) {
+    blockers.push("observer_watermark_lag");
+  }
   return { engagementId: input.engagementId, revision: state.revision, executionGeneration: state.execution_generation, scopeRevision: pointer?.scope_revision ?? null, taskManifestRevision: pointer?.plan_revision ?? null, plannerJobId: validIntent ? intent!.job_id : null, plannerDecisionRef: validIntent ? receipt!.decisionId! : null, candidateIntakeWatermark: barrier.intakeWatermark, dispositionWatermark: barrier.dispositionWatermark, residualManifestDigest: await residualManifestDigest(tx, input.engagementId, now), residuals, blockers: [...new Set(blockers)].sort() };
 }
 
