@@ -9,7 +9,7 @@
 export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
 export type JsonObject = { [key: string]: JsonValue };
 export type EbSystemJobKind = "manager.recover" | "planner.tick" | "observer.inspect" | "reviewer.shard" | "report.writer" | "report.qa";
-export type EbCanonicalJobKind = "solver" | "planner" | "board" | "review" | "writer" | "qa";
+export type EbCanonicalJobKind = "solver" | "planner" | "board" | "review" | "writer" | "qa" | "retester";
 export type EbSystemJobInput = EbJobInput & { kind: EbSystemJobKind; roleBinding: "host_proxy" | "reviewer_execution" };
 export type EbScopedApplicationOperation = "eb.engagement.pause" | "eb.engagement.resume" | "eb.engagement.activate" | "eb.engagement.archive" | "eb.asset.put" | "eb.test-item.put" | "eb.scope.commit" | "eb.plan.commit" | "eb.coverage.project" | "eb.processing.authorize" | "eb.assignment.create" | "eb.job.enqueue" | "eb.job.claim" | "eb.job.commit" | "eb.planner.commit" | "eb.observer.commit" | "eb.writer.commit" | "eb.qa.commit";
 export type EbApplicationCommand = { operation: "eb.engagement.create"; requestId: string; expectedRevision: number; engagementId?: never; body: JsonObject } | { operation: EbScopedApplicationOperation; requestId: string; expectedRevision: number; engagementId: string; body: JsonObject };
@@ -20,7 +20,7 @@ export type EbPrincipal = { role: "operator" | "host" | "model" | "reviewer" | "
 export type EbFence = { workItemId: string; runId: string; attemptId: string; generation: number; owner: string; managerEpoch: number };
 export type EbJobExecution = { jobId: string; workItemId: string; kind: EbCanonicalJobKind; fence: EbFence; input: JsonObject };
 export type PlannerSnapshotPolicy = { version: "eb.planner.input-policy/1"; scopeRevision: string; planRevision: string; promptDigest: string; modelRef: string; solverProcessingAuthorizationRef: string };
-export type EbProcessingAuthorizeRequest = { engagementId: string; requestId: string; roles: ("solver" | "reviewer" | "planner" | "board" | "writer" | "qa")[]; sourceRefs: string[]; expiresAt: string; budget: JsonObject; policyDigest: string; approvalRef?: string; subjectPrincipal?: string; plannerSnapshotPolicy?: PlannerSnapshotPolicy };
+export type EbProcessingAuthorizeRequest = { engagementId: string; requestId: string; roles: ("solver" | "reviewer" | "planner" | "board" | "writer" | "qa" | "retester")[]; sourceRefs: string[]; expiresAt: string; budget: JsonObject; policyDigest: string; approvalRef?: string; subjectPrincipal?: string; plannerSnapshotPolicy?: PlannerSnapshotPolicy };
 export type EbProcessingAuthorizeResult = { processingAuthorizationRef: string };
 export type EbJobInput = { kind: string; engagementId: string; input: JsonObject; inputDigest: string; processingAuthorizationRef: string; budget: JsonObject };
 export type EbJobEnqueueRequest = EbJobInput & { requestId: string };

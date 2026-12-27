@@ -17,6 +17,7 @@ export * from "./ez-buddy/board.js";
 export * from "./ez-buddy/reporting.js";
 export * from "./ez-buddy/review-observation.js";
 export * from "./ez-buddy/physical-stop.js";
+export * from "./ez-buddy/retester.js";
 
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;

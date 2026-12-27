@@ -38,6 +38,20 @@ export async function enqueueJob(tx: EbTransaction, principal: EbPrincipal, requ
   const role = Object.hasOwn(PROCESSING_ROLES, request.kind) ? PROCESSING_ROLES[request.kind as keyof typeof PROCESSING_ROLES] : undefined;
   if (!role) throw new DomainError("authorization_error", "该任务种类没有行政处理权限，Solver 必须经过分派");
   if (request.inputDigest !== inputDigest(request.input)) throw new DomainError("validation_error", "冻结输入摘要不符");
+  if (request.kind === "retester") {
+    const isolation = request.input.isolation;
+    if (
+      !isolation
+      || typeof isolation !== "object"
+      || Array.isArray(isolation)
+      || (isolation as JsonObject).isolationProfile !== "clean_verify"
+      || (isolation as JsonObject).inheritCookies !== false
+      || (isolation as JsonObject).inheritSession !== false
+      || (isolation as JsonObject).inheritFilesystem !== false
+    ) {
+      throw new DomainError("validation_error", "Retester 任务必须声明 clean_verify 零前置继承隔离策略");
+    }
+  }
   const job = await insertJob(tx, principal, request.kind, request.input, request.budget, { title: "行政处理任务", acceptance_criteria: ["按批准来源和策略完成处理"] });
   await tx.sql.run("INSERT INTO eb_processing_bindings(job_id,work_item_id,authorization_ref,role) VALUES(?,?,?,?)", job.job_id, job.work_item_id, request.processingAuthorizationRef, role);
   await validateJobProcessingBinding(tx, principal, job);
@@ -238,7 +252,7 @@ export async function finishJobClaim(sql: AuthoritySqlDriver, job: JobRow, runId
   await requireNewExecution(sql, job.engagement_id);
   await bindJobRun(sql, job.job_id, runId);
   const assignment = job.kind === "solver" ? await validateSolverJob(sql, job) : undefined;
-  const control = await requireNewExecution(sql, job.engagement_id, undefined, job.kind === "solver");
+  const control = await requireNewExecution(sql, job.engagement_id, undefined, job.kind === "solver" || job.kind === "retester");
   // 启动门关闭时的行政处理、宿主进程内候选消费作业与宿主机直通 board 作业无物理 Worker，不写 launch effect；门打开时其余真实执行 Job 均有 launch effect。
   if (control.launch_gate !== "open" || isHostInProcessCandidateJob(job) || job.kind === "board") return;
   const run = await sql.get<{ generation: number; owner_host: string; body: string }>("SELECT * FROM work_runs WHERE run_id=?", runId);

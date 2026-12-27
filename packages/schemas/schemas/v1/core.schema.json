@@ -10306,7 +10306,8 @@
               "planner",
               "board",
               "writer",
-              "qa"
+              "qa",
+              "retester"
             ]
           }
         },
@@ -19113,7 +19114,8 @@
             "board",
             "review",
             "writer",
-            "qa"
+            "qa",
+            "retester"
           ]
         },
         "fence": {

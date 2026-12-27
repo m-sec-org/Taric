@@ -371,4 +371,29 @@ test("ebPhysicalStopProof and ebPhysicalObservation support inherit_readonly whi
   const { processGroupExited: _pg, ...missingPg } = inheritStop;
   assert.equal(validateStop(missingPg), false);
   assert.equal(validateObs({ ...inheritObs, ipcClosed: undefined }), false);
+
+  assert.equal(validateStop({ ...baseStop, isolationProfile: "clean_verify" }), true);
+  assert.equal(validateObs({ ...baseObservation, isolationProfile: "clean_verify" }), true);
+  assert.equal(validateStop({ ...baseStop, isolationProfile: "clean_verify", pid: 123 }), false);
+  assert.equal(validateObs({ ...baseObservation, isolationProfile: "clean_verify", ipcClosed: true }), false);
+
+  const validateJobExec = validators.get("ebJobExecution");
+  const validFence = { workItemId: id, runId: id, attemptId: id, generation: 1, owner: "host-1", managerEpoch: 1 };
+  assert.equal(validateJobExec({ jobId: id, workItemId: id, kind: "solver", fence: validFence, input: {} }), true);
+  assert.equal(validateJobExec({ jobId: id, workItemId: id, kind: "retester", fence: validFence, input: { isolation: { isolationProfile: "clean_verify" } } }), true);
+  assert.equal(validateJobExec({ jobId: id, workItemId: id, kind: "unknown_kind", fence: validFence, input: {} }), false);
+
+  const validateProcAuth = validators.get("ebProcessingAuthorizeRequest");
+  const baseProcAuth = {
+    engagementId: id,
+    requestId: "req-retester-1",
+    roles: ["retester"],
+    sourceRefs: [],
+    expiresAt: "2099-01-01T00:00:00.000Z",
+    budget: { tokens: 1000, bytes: 10000, costMicros: 1000, currency: "USD" },
+    policyDigest: "sha256:" + "b".repeat(64),
+    approvalRef: "approved-model",
+  };
+  assert.equal(validateProcAuth(baseProcAuth), true);
+  assert.equal(validateProcAuth({ ...baseProcAuth, roles: ["solver"] }), true);
 });

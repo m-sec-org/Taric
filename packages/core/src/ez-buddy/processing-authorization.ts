@@ -11,7 +11,7 @@ import type { EbTransaction } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { digest } from "./digest.js";
 
-export const PROCESSING_ROLES = { review: "reviewer", planner: "planner", board: "board", writer: "writer", qa: "qa" } as const;
+export const PROCESSING_ROLES = { review: "reviewer", planner: "planner", board: "board", writer: "writer", qa: "qa", retester: "retester" } as const;
 export type ProcessingBinding = { authorization_ref: string; role: string; job_id: string; work_item_id: string };
 export type JobRow = { job_id: string; engagement_id: string; work_item_id: string; kind: string; input_digest: string; input_body: string; active_run_ref: string | null; next_attempt_at: string | null; result_ref: string | null; budget_body: string; status: string };
 
@@ -59,7 +59,7 @@ export async function authorizeProcessing(tx: EbTransaction, principal: EbPrinci
   await assertActiveEngagement(tx.sql, principal.engagementId);
   if (Date.parse(request.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("validation_error", "行政处理期限已经过期");
   if (request.roles.includes("qa") && (!request.subjectPrincipal || !config?.approvedQaReviewerIds?.includes(request.subjectPrincipal))) throw new DomainError("qa_not_independent", "QA主体没有可信部署审核身份批准");
-  if (request.roles.includes("solver") && !request.approvalRef) throw new DomainError("validation_error", "Solver 模型处理授权必须显式绑定批准模型");
+  if ((request.roles.includes("solver") || request.roles.includes("retester")) && !request.approvalRef) throw new DomainError("validation_error", "Solver/Retester 模型处理授权必须显式绑定批准模型");
   if (request.plannerSnapshotPolicy) await validatePlannerPolicy(tx, principal.engagementId, request);
   const hashes: JsonObject = {};
   for (const ref of request.sourceRefs) hashes[ref] = (await requireProcessingSource(tx.sql, principal.engagementId, ref)).content_hash;
@@ -120,7 +120,7 @@ export async function validateProcessingBinding(sql: AuthoritySqlDriver, job: Jo
 export async function processingRunBinding(sql: AuthoritySqlDriver, body: Record<string, unknown>, hostId: string): Promise<boolean> {
   const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", body.work_item_id);
   if (!job) return false;
-  const control = await requireControl(sql, job.engagement_id, hostId, job.kind === "solver");
+  const control = await requireControl(sql, job.engagement_id, hostId, job.kind === "solver" || job.kind === "retester");
   if (job.active_run_ref !== body.run_id || body.eb_manager_epoch !== control.manager_epoch || job.status === "completed" || digest(JSON.parse(job.input_body)) !== job.input_digest) throw new DomainError("stale_version", "任务执行绑定、epoch 或冻结输入已失效");
   if (job.kind === "solver") return false;
   await validateProcessingBinding(sql, job, hostId);
