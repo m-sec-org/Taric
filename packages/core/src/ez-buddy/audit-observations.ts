@@ -92,6 +92,17 @@ export async function recordAuditObservation(
   if (!Number.isSafeInteger(input.watermark) || input.watermark < 0) {
     throw new DomainError("validation_error", "审计观察水位必须为非负安全整数");
   }
+  const eventWatermarkRow = await tx.sql.get<{ max_seq: number | null }>(
+    "SELECT MAX(sequence) AS max_seq FROM eb_domain_events WHERE engagement_id=?",
+    principal.engagementId,
+  );
+  const finalEventWatermark = Number(eventWatermarkRow?.max_seq ?? 0);
+  if (input.watermark > finalEventWatermark) {
+    throw new DomainError(
+      "validation_error",
+      `审计观察水位(${input.watermark})不能超过当前最终领域事件水位(${finalEventWatermark})`,
+    );
+  }
   if (!input.scopeRevision.trim() || !input.observationId.trim()) {
     throw new DomainError("validation_error", "审计观察标识与范围修订不能为空");
   }
@@ -328,19 +339,15 @@ export async function observerAuditBarrierState(
     engagementId,
     executionGeneration,
   );
-  const obsBoardRow = await tx.sql.get<{ max_wm: number | null }>(
-    "SELECT MAX(processed_watermark) AS max_wm FROM eb_boards WHERE engagement_id=? AND execution_generation=? AND (scope_id LIKE 'observer-audit:%' OR scope_id LIKE 'observer:%')",
-    engagementId,
-    executionGeneration,
-  );
   const eventRow = await tx.sql.get<{ max_seq: number | null }>(
     "SELECT MAX(sequence) AS max_seq FROM eb_domain_events WHERE engagement_id=?",
     engagementId,
   );
   const auditLaneActive = Number(obsCountRow?.count ?? 0) > 0 || Number(auditBoardRow?.count ?? 0) > 0;
+  // 严格隔离模型审计 lane 水位：不得混入确定性 observer:% 看板掩盖滞后的 observer-audit:% 审计。
   const observerWatermark = Math.max(
     Number(obsCountRow?.max_wm ?? 0),
-    Number(obsBoardRow?.max_wm ?? 0),
+    Number(auditBoardRow?.max_wm ?? 0),
   );
   const finalEventWatermark = Number(eventRow?.max_seq ?? 0);
   return {

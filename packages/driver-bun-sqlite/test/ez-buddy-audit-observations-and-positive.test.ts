@@ -27,6 +27,42 @@ test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏�
       ),
     ).rejects.toThrow(/tenant_binding_missing/);
 
+    // 伪造超越当前最终领域事件水位的 watermark 必须 fail-closed 拒绝
+    await expect(f.dispatch("eb.audit.observation.record", p.host, {
+      engagementId: p.engagementId,
+      requestId: "req:gap-future-wm",
+      observationId: "obs:future-wm",
+      assignmentId: null,
+      scopeRevision: request.decision.scopeRevision,
+      kind: "evidence_gap",
+      severity: "high",
+      sourceRefs: [p.artifact.content_ref],
+      watermark: 1,
+      summary: "伪造未来水位",
+      executionGeneration: control.executionGeneration,
+      createdAt: "2026-12-27T00:00:00.000Z",
+    })).rejects.toMatchObject({ code: "validation_error" });
+
+    // 先写入真实领域事件（sequence=1），使后续 watermark=1 合法
+    await f.dispatch("eb.collab.board.append", p.host, {
+      engagementId: p.engagementId,
+      requestId: "req:collab-seed-1",
+      messageId: uuidv7(),
+      kind: "milestone_handoff",
+      authorMember: "observer",
+      mentions: [],
+      workGroupId: null,
+      assignmentId: null,
+      sourceRefs: [`sha256:${"d".repeat(64)}`],
+      trustTier: "model_summary",
+      confidence: "inferred",
+      summary: "种子事件推进领域事件水位至 1",
+      correlationId: "seed-1",
+      hopCount: 0,
+      payloadDigest: `sha256:${"a".repeat(64)}`,
+      createdAt: "2026-12-27T00:00:00.000Z",
+    });
+
     // 主机写入 open 过程缺口 + 非阻塞 stalled
     const gapId = "obs:gap-1";
     const recordedGap = await f.dispatch("eb.audit.observation.record", p.host, {
@@ -126,6 +162,46 @@ test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏�
       executionGeneration: control.executionGeneration,
     });
     expect(preflight2.blockers).toEqual([]);
+
+    // 新增第二个领域事件后，即便确定性 observer:% 看板拥有高水位，也不得掩盖滞后的模型审计 lane
+    await f.dispatch("eb.collab.board.append", p.host, {
+      engagementId: p.engagementId,
+      requestId: "req:collab-seed-2",
+      messageId: uuidv7(),
+      kind: "milestone_handoff",
+      authorMember: "observer",
+      mentions: [],
+      workGroupId: null,
+      assignmentId: null,
+      sourceRefs: [`sha256:${"e".repeat(64)}`],
+      trustTier: "model_summary",
+      confidence: "inferred",
+      summary: "第二个领域事件推进水位至 2",
+      correlationId: "seed-2",
+      hopCount: 0,
+      payloadDigest: `sha256:${"b".repeat(64)}`,
+      createdAt: "2026-12-27T00:00:01.000Z",
+    });
+    await f.driver.run(
+      "INSERT INTO eb_boards(engagement_id,tenant_id,scope_id,assignment_id,execution_generation,revision,processed_watermark,items,freshness,gap_refs,tokenizer_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      p.engagementId,
+      "local-single-tenant",
+      "observer:deterministic-high",
+      null,
+      control.executionGeneration,
+      1,
+      99,
+      "[]",
+      "current",
+      "[]",
+      `sha256:${"c".repeat(64)}`,
+    );
+    const preflight3 = await f.dispatch("eb.finalization.preflight", p.host, {
+      engagementId: p.engagementId,
+      expectedRevision: control.revision,
+      executionGeneration: control.executionGeneration,
+    });
+    expect(preflight3.blockers).toContain("observer_watermark_lag");
   });
 });
 
