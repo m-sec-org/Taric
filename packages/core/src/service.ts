@@ -2,7 +2,7 @@ import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } fr
 import { readDomainEventPage } from "./ez-buddy/events.js";
 import { appendCollabBoardMessage, queryCollabBoardMessages, upsertRosterMember, queryRosterMembers } from "./ez-buddy/collab.js";
 import { recordAuditObservation, disposeAuditObservation, queryAuditObservations } from "./ez-buddy/audit-observations.js";
-import { assertTenantBinding, isValidTenantId, EZ_DEFAULT_TENANT_ID } from "./ez-buddy/tenant.js";
+import { assertTenantBinding, isValidTenantId, withTenantContext, EZ_DEFAULT_TENANT_ID } from "./ez-buddy/tenant.js";
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
@@ -1859,7 +1859,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
         if (afterRegistration.committed_seq > subscription.lastReadSeq) scheduleEvaluation(subscription);
         return { unsubscribe: () => removeSubscription(subscription) };
     };
-    return {
+    const runtime = {
         ...api,
         close: async () => {
             for (const subscription of [...hostSubscriptions]) removeSubscription(subscription);
@@ -1867,7 +1867,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
             await store.close();
         },
         subscribe,
-        async dispatch(operation, principal, request) {
+        async dispatch(operation: string, principal: Principal, request: Record<string, unknown>): Promise<ApiResponse<unknown>> {
             if (Object.prototype.hasOwnProperty.call(deferred, operation))
                 return error("unsupported_capability", `operation is deferred to ${deferred[operation as keyof typeof deferred]}`, deferred[operation as keyof typeof deferred]);
             if (!operationContract(operation))
@@ -2314,6 +2314,11 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 return await method(principal, request);
             }));
         }
+    };
+    // 每次分发以主体租户运行：PostgreSQL 驱动据此在每个事务开始时绑定会话租户，RLS 覆盖事务内全部读写（含非 eb. 路由与 bootstrap）。
+    return {
+        ...runtime,
+        dispatch: (operation: string, principal: Principal, request: Record<string, unknown>) => withTenantContext(principal?.tenant_id, () => runtime.dispatch(operation, principal, request)),
     };
 }
 function authorize(principal: Principal, operation: string, engagementId?: string): ApiResponse<{

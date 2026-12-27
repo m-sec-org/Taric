@@ -34,11 +34,11 @@ export { verifyPinnedQualityReleaseReport, loadPinnedQualityReleaseActivation, t
 export { openRuntimeService, runtimeImplementationDigest, buildRuntimeActivationEvidence, type RuntimeActivationEvidence } from "./runtime-service.js";
 export { createAuthorityRuntimeScenarios, type AuthorityRuntimeConformanceFixture, type AuthorityConformanceRestoreFixture } from "./runtime-conformance.js";
 export { SqliteAuthorityDriver, PostgresAuthorityDriver, type AuthoritySqlDriver, type SqlRunResult, type SqlMetrics, type SqlMetricsSnapshot, type SqlTransactionMode } from "./sql-driver.js";
-export { AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, EB_TENANT_TABLES, EB_AUDIT_OBSERVATION_COLUMNS, missingAuditObservationsLayout, AUTHORITY_SQL_TENANT_TRIGGERS, sqliteTenantLayoutStatements, assertSqliteTenantBindingsComplete, AUTHORITY_PG_TENANT_LAYOUT } from "./sql-schema.js";
+export { AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, EB_TENANT_TABLES, CORE_TENANT_TABLES, AUTHORITY_TENANT_TABLES, EZ_DEFAULT_TENANT_ID, PG_TENANT_SESSION_SETTING, EB_AUDIT_OBSERVATION_COLUMNS, missingAuditObservationsLayout, missingTenantLayout, AUTHORITY_SQL_TENANT_TRIGGERS, sqliteTenantLayoutStatements, assertSqliteTenantBindingsComplete, AUTHORITY_PG_TENANT_LAYOUT, AUTHORITY_PG_AUDIT_HEAD, type AuthorityTenantTable } from "./sql-schema.js";
 export { appendDomainEvent, readDomainEvents, readDomainEventPage, type EbDomainEventInput } from "./ez-buddy/events.js";
 export { appendCollabBoardMessage, queryCollabBoardMessages, upsertRosterMember, queryRosterMembers } from "./ez-buddy/collab.js";
 export { AUDIT_PROCESS_GAP_KINDS, isAuditProcessGap, recordAuditObservation, disposeAuditObservation, queryAuditObservations, observerAuditBarrierState } from "./ez-buddy/audit-observations.js";
-export { EZ_DEFAULT_TENANT_ID, isValidTenantId, assertTenantBinding } from "./ez-buddy/tenant.js";
+export { isValidTenantId, assertTenantBinding, bindTenantSession, currentTenantContext, withTenantContext } from "./ez-buddy/tenant.js";
 export { canonicalJson as canonicalEbJson, digest as digestEbJson } from "./ez-buddy/digest.js";
 export { normalizeScopePolicy } from "./scope-revision.js";
 

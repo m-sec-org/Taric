@@ -14,6 +14,11 @@ function runtimeColumns() {
       }
     }
   }
+  for (const migration of POSTGRES_MIGRATIONS) {
+    for (const match of migration.sql.matchAll(/ALTER TABLE ([a-z_]+) ADD COLUMN IF NOT EXISTS tenant_id TEXT/g)) {
+      columns.push({ table_name: match[1], column_name: "tenant_id", data_type: "text" });
+    }
+  }
   columns.push({ table_name: "artifact_history_index", column_name: "search_vector", data_type: "tsvector" });
   return columns;
 }

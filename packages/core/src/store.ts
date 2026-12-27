@@ -1,6 +1,6 @@
 import { validatePlannerJob } from "./ez-buddy/planner-decision.js";
 import { assertWorkbenchActive } from "./ez-buddy/engagement.js";
-import { assertTenantBinding, EZ_DEFAULT_TENANT_ID, isValidTenantId } from "./ez-buddy/tenant.js";
+import { assertTenantBinding, bindTenantSession, EZ_DEFAULT_TENANT_ID, isValidTenantId } from "./ez-buddy/tenant.js";
 import { operationContract } from "@taric/schemas";
 import { processingRunBinding, requireNewExecution } from "./ez-buddy/processing-authorization.js";
 import { prepareJobClaim, finishJobClaim, validateSolverJob } from "./ez-buddy/jobs.js";
@@ -1742,15 +1742,19 @@ export class AuthorityStore {
             changed_fields: Array.isArray(payload.changed_fields) ? payload.changed_fields : undefined,
         };
         payload = { ...metadata, ...payload };
-        const last = (await this.sql.get("SELECT hash FROM events ORDER BY commit_seq DESC LIMIT 1")) as {
+        // PostgreSQL 启用 RLS 后租户会话只能看到本租户事件行，全局链头必须经 SECURITY DEFINER 函数读取，否则 commit_seq/prev_hash 会按租户分叉碰撞。
+        const head = this.sql.backend === "postgresql"
+            ? (await this.sql.get<{ next_seq: number | string; prev_hash: string | null }>("SELECT next_seq, prev_hash FROM taric_audit_head()"))!
+            : undefined;
+        const last = head ? undefined : (await this.sql.get("SELECT hash FROM events ORDER BY commit_seq DESC LIMIT 1")) as {
             hash?: string;
         } | undefined;
         const created_at = (await this.sql.now());
-        const prev_hash = last?.hash ?? null;
+        const prev_hash = head ? head.prev_hash : last?.hash ?? null;
         const event_id = uuidv7();
         const canonical = json({ event_id, eventType, subjectId, payload, prev_hash, created_at });
         const event = { event_id, commit_seq: 0, event_type: eventType, subject_id: subjectId, payload, prev_hash, hash: hash(canonical), created_at, ...metadata } as AuditEvent;
-        const sequence = (await this.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0)+1 AS seq FROM events"))!.seq;
+        const sequence = head ? Number(head.next_seq) : (await this.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0)+1 AS seq FROM events"))!.seq;
         await this.sql.run("INSERT INTO events(commit_seq,event_id,event_type,subject_id,payload,prev_hash,hash,created_at) VALUES(?,?,?,?,?,?,?,?)", sequence, event_id, eventType, subjectId ?? null, json(payload), prev_hash, event.hash, created_at);
         event.commit_seq = sequence;
         (await this.sql.run("INSERT INTO outbox(commit_seq) VALUES(?)", event.commit_seq));
@@ -2079,6 +2083,7 @@ export class AuthorityStore {
         return (await this.transaction(async () => {
             const id = uuidv7();
             const tenantId = input.tenant_id ?? EZ_DEFAULT_TENANT_ID;
+            await bindTenantSession(this.sql, tenantId);
             await this.sql.run("INSERT INTO eb_tenants(tenant_id,body,created_at) VALUES(?,?,?) ON CONFLICT(tenant_id) DO NOTHING", tenantId, JSON.stringify({ tenantId }), await this.sql.now());
             await this.sql.run("INSERT INTO eb_engagement_tenants(engagement_id,tenant_id) VALUES(?,?)", id, tenantId);
             const scopeRef = (await this.commit({ ...input.scope, id: uuidv7(), schema_version: SCHEMA_VERSION, engagement_id: id, kind: "scope" }, "L2", undefined, undefined, false, 0)).id;

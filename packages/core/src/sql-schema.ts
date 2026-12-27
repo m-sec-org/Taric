@@ -3,7 +3,11 @@ import type { PostgresQueryable } from "./sql-driver.js";
 import { ContractValidationError } from "./validation.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/33";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/34";
+/** 本地单租户 SQLite 模式的缺省租户；企业模式必须显式绑定。 */
+export const EZ_DEFAULT_TENANT_ID = "local-single-tenant";
+/** PostgreSQL 会话租户设置名：RLS 策略与 assertTenantBinding 共用；未设置时策略过滤全部行（fail-closed）。 */
+export const PG_TENANT_SESSION_SETTING = "app.tenant_id";
 export const EB_AUDIT_OBSERVATION_COLUMNS = [
   ["engagement_id", "text"],
   ["tenant_id", "text"],
@@ -199,48 +203,104 @@ export const AUTHORITY_SQL_INDEXES = `CREATE UNIQUE INDEX IF NOT EXISTS records_
 CREATE INDEX IF NOT EXISTS records_engagement_kind_id ON records(engagement_id,kind,id); CREATE INDEX IF NOT EXISTS work_runs_engagement_status_lease ON work_runs(engagement_id,status,lease_expires_at,run_id); CREATE INDEX IF NOT EXISTS work_runs_engagement_run ON work_runs(engagement_id,run_id); CREATE INDEX IF NOT EXISTS action_intents_run_status_id ON action_intents(run_id,status,action_id); CREATE INDEX IF NOT EXISTS record_versions_engagement_sequence_id ON record_versions(engagement_id,commit_seq,id); CREATE INDEX IF NOT EXISTS record_versions_engagement_id_sequence ON record_versions(engagement_id,id,commit_seq DESC); CREATE INDEX IF NOT EXISTS record_versions_commit_sequence ON record_versions(commit_seq); CREATE INDEX IF NOT EXISTS proposal_versions_engagement_id_sequence ON proposal_versions(engagement_id,id,commit_seq DESC); CREATE INDEX IF NOT EXISTS events_type_subject_sequence ON events(event_type,subject_id,commit_seq); CREATE INDEX IF NOT EXISTS outbox_unapplied_sequence ON outbox(commit_seq) WHERE status<>'applied'; CREATE INDEX IF NOT EXISTS outbox_commit_sequence ON outbox(commit_seq); CREATE INDEX IF NOT EXISTS eb_history_segments_scope ON eb_history_segments(engagement_id,session_id,branch_id,sequence); CREATE INDEX IF NOT EXISTS eb_context_revisions_scope ON eb_context_revisions(engagement_id,session_id,revision); CREATE INDEX IF NOT EXISTS eb_history_compactions_scope ON eb_history_compactions(engagement_id,session_id,state); CREATE INDEX IF NOT EXISTS eb_summary_manifests_scope ON eb_summary_manifests(engagement_id,session_id,operation_id); CREATE INDEX IF NOT EXISTS eb_collab_messages_engagement_kind ON eb_collab_messages(engagement_id,kind,sequence); CREATE INDEX IF NOT EXISTS eb_roster_members_engagement_state ON eb_roster_members(engagement_id,state,name); CREATE INDEX IF NOT EXISTS eb_audit_observations_engagement_status ON eb_audit_observations(engagement_id,status,watermark,observation_id);`;
 export const AUTHORITY_SQL_INITIAL_METADATA = [["schema_version", SCHEMA_VERSION], ["storage_format", AUTHORITY_SQL_SCHEMA_VERSION], ["display_sequence", "1"], ["indexed_seq", "0"]] as const;
 
-/** P0-C/P2-B：当前已存在的 eb_ L2 表显式携带 tenant_id；缺绑定插入 fail-closed。eb_domain_events 例外，由 appendDomainEvent 经 assertTenantBinding 显式写入 tenant_id，不走触发器。 */
+/** P0-C/P2-B：eb_ L2 表显式携带 tenant_id；engagement→tenant 绑定是唯一事实源，缺绑定插入 fail-closed。eb_domain_events 例外，由 appendDomainEvent 经 assertTenantBinding 显式写入 tenant_id，不走触发器。 */
 export const EB_TENANT_TABLES = ["eb_leads", "eb_candidates", "eb_boards", "eb_assignments", "eb_jobs", "eb_test_plans", "eb_test_items", "eb_scope_revisions", "eb_coverage_projections", "eb_processing_authorizations", "eb_collab_messages", "eb_roster_members", "eb_audit_observations"] as const;
+/** B3-6：非 eb_ 上游核心表纳入 tenant_id 与 PostgreSQL RLS。上游无租户核心单元合同允许无绑定写入（回落缺省租户）；一旦 engagement 有绑定，tenant_id 必须与之一致。 */
+export const CORE_TENANT_TABLES = ["records", "work_runs", "attempts", "artifact_catalog", "events", "action_intents"] as const;
+export type AuthorityTenantTable = (typeof EB_TENANT_TABLES)[number] | (typeof CORE_TENANT_TABLES)[number];
+/** PostgreSQL RLS 覆盖清单 = eb_ 业务表 + 全部非 eb_ 核心表。 */
+export const AUTHORITY_TENANT_TABLES: readonly AuthorityTenantTable[] = [...EB_TENANT_TABLES, ...CORE_TENANT_TABLES];
 
-/** SQLite：BEFORE INSERT 拒绝缺绑定插入；AFTER INSERT 从绑定回填 tenant_id；BEFORE UPDATE 禁止清空/篡改 tenant_id 或换绑 engagement_id。 */
-export const AUTHORITY_SQL_TENANT_TRIGGERS = EB_TENANT_TABLES.map(table => `CREATE TRIGGER IF NOT EXISTS ${table}_tenant_required BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_missing') WHERE NOT EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); END;
-CREATE TRIGGER IF NOT EXISTS ${table}_tenant_assign AFTER INSERT ON ${table} BEGIN UPDATE ${table} SET tenant_id=(SELECT b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id) WHERE rowid=NEW.rowid; END;
+const isEbTenantTable = (table: string): boolean => (EB_TENANT_TABLES as readonly string[]).includes(table);
+/** 行→engagement 解析：直连 engagement_id 列，或经 join 路径（action_intents.run_id→work_runs；events 由 payload.engagement_id / subject_id 归属解析）。 */
+function tenantEngagement(table: AuthorityTenantTable, dialect: "sqlite" | "postgresql", row: string): string {
+  if (table === "action_intents") return `(SELECT engagement_id FROM work_runs WHERE run_id=${row}.run_id)`;
+  if (table === "events") {
+    const payloadEngagement = dialect === "sqlite" ? `json_extract(${row}.payload,'$.engagement_id')` : `(${row}.payload::jsonb->>'engagement_id')`;
+    return `COALESCE(${payloadEngagement},(SELECT engagement_id FROM object_refs WHERE id=${row}.subject_id),(SELECT engagement_id FROM proposals WHERE id=${row}.subject_id),(SELECT engagement_id FROM work_runs WHERE run_id=${row}.subject_id))`;
+  }
+  return `${row}.engagement_id`;
+}
+/** 换绑守卫键：禁止 UPDATE 把一行挪到其他 engagement / run / subject。 */
+function tenantRowKey(table: AuthorityTenantTable, row: string): string {
+  return table === "action_intents" ? `${row}.run_id` : table === "events" ? `${row}.subject_id` : `${row}.engagement_id`;
+}
+
+function sqliteTenantTriggers(table: AuthorityTenantTable): string {
+  const tenantOf = `(SELECT b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=${tenantEngagement(table, "sqlite", "NEW")})`;
+  if (isEbTenantTable(table)) {
+    return `CREATE TRIGGER IF NOT EXISTS ${table}_tenant_required BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_missing') WHERE NOT EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); SELECT RAISE(ABORT,'tenant_binding_mismatch') WHERE NEW.tenant_id<>'' AND NEW.tenant_id<>${tenantOf}; END;
+CREATE TRIGGER IF NOT EXISTS ${table}_tenant_assign AFTER INSERT ON ${table} BEGIN UPDATE ${table} SET tenant_id=${tenantOf} WHERE rowid=NEW.rowid; END;
 DROP TRIGGER IF EXISTS ${table}_tenant_nonempty;
-CREATE TRIGGER ${table}_tenant_nonempty BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_missing') WHERE NEW.tenant_id='' OR NOT EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); SELECT RAISE(ABORT,'tenant_binding_mismatch') WHERE NEW.engagement_id<>OLD.engagement_id OR NEW.tenant_id<>(SELECT b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); END;`).join("\n");
+CREATE TRIGGER ${table}_tenant_nonempty BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_missing') WHERE NEW.tenant_id='' OR NOT EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=NEW.engagement_id); SELECT RAISE(ABORT,'tenant_binding_mismatch') WHERE NEW.engagement_id<>OLD.engagement_id OR NEW.tenant_id<>${tenantOf}; END;`;
+  }
+  const resolved = `COALESCE(${tenantOf},'${EZ_DEFAULT_TENANT_ID}')`;
+  return `CREATE TRIGGER IF NOT EXISTS ${table}_tenant_claim BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_mismatch') WHERE NEW.tenant_id<>'' AND NEW.tenant_id<>${resolved}; END;
+CREATE TRIGGER IF NOT EXISTS ${table}_tenant_assign AFTER INSERT ON ${table} BEGIN UPDATE ${table} SET tenant_id=${resolved} WHERE rowid=NEW.rowid AND NEW.tenant_id=''; END;
+DROP TRIGGER IF EXISTS ${table}_tenant_nonempty;
+CREATE TRIGGER ${table}_tenant_nonempty BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT,'tenant_binding_mismatch') WHERE ${tenantRowKey(table, "NEW")}<>${tenantRowKey(table, "OLD")} OR NEW.tenant_id<>${resolved}; END;`;
+}
+
+/** SQLite：INSERT 按绑定回填 tenant_id；BEFORE UPDATE 禁止清空/篡改 tenant_id 或换绑 engagement_id。eb_ 表缺绑定 fail-closed；核心表缺绑定回落缺省租户。 */
+export const AUTHORITY_SQL_TENANT_TRIGGERS = AUTHORITY_TENANT_TABLES.map(sqliteTenantTriggers).join("\n");
 
 /** 三个 SQLite 初始化/迁移点共用：必须在同一写事务内执行，补列回填存量行并建触发器，随后调用 assertSqliteTenantBindingsComplete 断言零空 tenant_id（否则抛 conflict 回滚）。 */
 export function sqliteTenantLayoutStatements(columnsOf: (table: string) => readonly string[]): string[] {
   const statements: string[] = [];
-  for (const table of EB_TENANT_TABLES) {
+  for (const table of AUTHORITY_TENANT_TABLES) {
     if (!columnsOf(table).includes("tenant_id")) statements.push(`ALTER TABLE ${table} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''`);
-    statements.push(`UPDATE ${table} SET tenant_id=(SELECT b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=${table}.engagement_id) WHERE tenant_id='' AND EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=${table}.engagement_id)`);
+    const binding = `(SELECT b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=${tenantEngagement(table, "sqlite", table)})`;
+    statements.push(isEbTenantTable(table)
+      ? `UPDATE ${table} SET tenant_id=${binding} WHERE tenant_id='' AND EXISTS (SELECT 1 FROM eb_engagement_tenants b WHERE b.engagement_id=${tenantEngagement(table, "sqlite", table)})`
+      : `UPDATE ${table} SET tenant_id=COALESCE(${binding},'${EZ_DEFAULT_TENANT_ID}') WHERE tenant_id=''`);
   }
   statements.push(AUTHORITY_SQL_TENANT_TRIGGERS);
   return statements;
 }
 
 /** 与 PostgreSQL CHECK(tenant_id <> '') 平价：三个 SQLite 初始化/迁移点在同事务执行 sqliteTenantLayoutStatements 后调用，若存在未绑定历史行立即抛 conflict 回滚。 */
-export function assertSqliteTenantBindingsComplete(hasEmptyTenantRow: (table: (typeof EB_TENANT_TABLES)[number]) => boolean): void {
-  const unbound = EB_TENANT_TABLES.filter(hasEmptyTenantRow);
+export function assertSqliteTenantBindingsComplete(hasEmptyTenantRow: (table: AuthorityTenantTable) => boolean): void {
+  const unbound = AUTHORITY_TENANT_TABLES.filter(hasEmptyTenantRow);
   if (unbound.length) {
     throw new ContractValidationError("conflict", `SQLite 租户迁移失败：存在未绑定租户的历史行 (${unbound.join(", ")})`);
   }
 }
 
-/** PostgreSQL：BEFORE INSERT OR UPDATE 触发器函数在插入时回填 NEW.tenant_id，更新时禁止篡改 tenant_id 或换绑 engagement_id，缺绑定抛异常。 */
-export const AUTHORITY_PG_TENANT_LAYOUT = EB_TENANT_TABLES.map(table => `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
-UPDATE ${table} SET tenant_id=b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=${table}.engagement_id AND ${table}.tenant_id='';
+/** 只读布局门：覆盖清单任一表缺 tenant_id 列即 fail-closed（migrateSchema === false 与 PG 运行时就绪检查共用）。 */
+export function missingTenantLayout(columns: readonly { table_name: string; column_name: string; data_type?: string }[]): string[] {
+  return AUTHORITY_TENANT_TABLES
+    .filter((table) => !columns.some((row) => row.table_name === table && row.column_name === "tenant_id" && row.data_type === "text"))
+    .map((table) => `${table}.tenant_id`);
+}
+
+function pgTenantLayout(table: AuthorityTenantTable): string {
+  const strict = isEbTenantTable(table);
+  const engagement = tenantEngagement(table, "postgresql", "NEW");
+  const backfill = strict
+    ? `UPDATE ${table} SET tenant_id=b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=${tenantEngagement(table, "postgresql", table)} AND ${table}.tenant_id='';`
+    : `UPDATE ${table} SET tenant_id=COALESCE(b.tenant_id,'${EZ_DEFAULT_TENANT_ID}') FROM eb_engagement_tenants b WHERE b.engagement_id=${tenantEngagement(table, "postgresql", table)} AND ${table}.tenant_id='';\nUPDATE ${table} SET tenant_id='${EZ_DEFAULT_TENANT_ID}' WHERE tenant_id='';`;
+  const resolved = strict ? "tid" : `COALESCE(tid,'${EZ_DEFAULT_TENANT_ID}')`;
+  const insert = strict
+    ? `IF tid IS NULL THEN RAISE EXCEPTION 'tenant_binding_missing'; END IF;
+    IF COALESCE(NEW.tenant_id,'') <> '' AND NEW.tenant_id <> tid THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;
+    NEW.tenant_id := tid;`
+    : `IF COALESCE(NEW.tenant_id,'') <> '' AND NEW.tenant_id <> ${resolved} THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;
+    NEW.tenant_id := ${resolved};`;
+  const update = strict
+    ? `IF tid IS NULL THEN RAISE EXCEPTION 'tenant_binding_missing'; END IF;
+    IF ${tenantRowKey(table, "NEW")} IS DISTINCT FROM ${tenantRowKey(table, "OLD")} OR NEW.tenant_id IS DISTINCT FROM tid THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;`
+    : `IF ${tenantRowKey(table, "NEW")} IS DISTINCT FROM ${tenantRowKey(table, "OLD")} OR NEW.tenant_id IS DISTINCT FROM ${resolved} THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;`;
+  const sessionTenant = `current_setting('${PG_TENANT_SESSION_SETTING}', true)`;
+  return `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
+${backfill}
 CREATE OR REPLACE FUNCTION ${table}_tenant_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $fn$
 DECLARE tid TEXT;
 BEGIN
-  SELECT tenant_id INTO tid FROM eb_engagement_tenants WHERE engagement_id=NEW.engagement_id;
-  IF tid IS NULL THEN RAISE EXCEPTION 'tenant_binding_missing'; END IF;
+  SELECT tenant_id INTO tid FROM eb_engagement_tenants WHERE engagement_id=${engagement};
   IF TG_OP = 'INSERT' THEN
-    NEW.tenant_id := tid;
+    ${insert}
   ELSE
-    IF NEW.engagement_id IS DISTINCT FROM OLD.engagement_id OR NEW.tenant_id IS DISTINCT FROM tid THEN
-      RAISE EXCEPTION 'tenant_binding_mismatch';
-    END IF;
+    ${update}
   END IF;
   RETURN NEW;
 END $fn$;
@@ -248,4 +308,14 @@ DROP TRIGGER IF EXISTS ${table}_tenant_guard ON ${table};
 CREATE TRIGGER ${table}_tenant_guard BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION ${table}_tenant_guard();
 ALTER TABLE ${table} ALTER COLUMN tenant_id DROP DEFAULT;
 ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_tenant_nonempty;
-ALTER TABLE ${table} ADD CONSTRAINT ${table}_tenant_nonempty CHECK (tenant_id <> '');`).join("\n");
+ALTER TABLE ${table} ADD CONSTRAINT ${table}_tenant_nonempty CHECK (tenant_id <> '');
+ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON ${table};
+CREATE POLICY tenant_isolation ON ${table} USING (tenant_id = ${sessionTenant}) WITH CHECK (tenant_id = ${sessionTenant});`;
+}
+
+/** events 纳入 RLS 后，nextEvent 的 commit_seq/prev_hash 不能按租户可见行计算（会分叉碰撞）；链头由 SECURITY DEFINER 函数以表 owner 身份全局读取。 */
+export const AUTHORITY_PG_AUDIT_HEAD = `CREATE OR REPLACE FUNCTION taric_audit_head() RETURNS TABLE(next_seq BIGINT, prev_hash TEXT) LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT COALESCE(MAX(events.commit_seq),0)+1, (SELECT e.hash FROM events e ORDER BY e.commit_seq DESC LIMIT 1) FROM events $fn$;`;
+
+/** PostgreSQL：BEFORE INSERT OR UPDATE 触发器函数在插入时回填 NEW.tenant_id，更新时禁止篡改 tenant_id 或换绑 engagement_id；每表启用 RLS 并按会话租户 app.tenant_id 读写双向过滤。 */
+export const AUTHORITY_PG_TENANT_LAYOUT = [...AUTHORITY_TENANT_TABLES.map(pgTenantLayout), AUTHORITY_PG_AUDIT_HEAD].join("\n");

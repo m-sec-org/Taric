@@ -120,7 +120,10 @@ test("publishes a current archive from committed WAL and preserves the source an
     expect(copy.query("SELECT sequence,head_hash,durable_head FROM eb_history_heads").get()).toEqual({ sequence: 1, head_hash: historyHash, durable_head: historyRef });
     expect(copy.query("SELECT snapshot_revision,snapshot_hash,verified_at_read_seq FROM eb_legacy_review_snapshots").get()).toEqual({ snapshot_revision: 1, snapshot_hash: snapshotHash, verified_at_read_seq: 1 });
     expect(copy.query("SELECT token_meter_digest FROM eb_provider_requests").all()).toEqual([]);
-    expect(copy.query("SELECT * FROM events").all()).toEqual(db.query("SELECT * FROM events").all());
+    // 迁移后 events 新增 tenant_id 列（B3-6 全表多租户）：原列逐行保留，审计事件绑定到迁移租户。
+    const eventColumns = "commit_seq,event_id,event_type,subject_id,payload,prev_hash,hash,created_at";
+    expect(copy.query(`SELECT ${eventColumns} FROM events ORDER BY commit_seq`).all()).toEqual(db.query(`SELECT ${eventColumns} FROM events ORDER BY commit_seq`).all());
+    expect(copy.query("SELECT DISTINCT tenant_id FROM events").all()).toEqual([{ tenant_id: "local-single-tenant" }]);
   } finally { copy.close(); }
   const reader = new driver.BunSqliteAuthorityDriver(destinationPath, { readonly: true });
   try {

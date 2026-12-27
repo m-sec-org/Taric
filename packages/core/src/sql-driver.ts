@@ -6,7 +6,8 @@ import { randomUUID } from "node:crypto";
 import { uuidv7 } from "./identity.js";
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { compatibilityDiagnosticDetails, ContractValidationError } from "./validation.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingAuditObservationsLayout, missingPlannerAuthorizationSelectionLayout, sqliteTenantLayoutStatements } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingAuditObservationsLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, PG_TENANT_SESSION_SETTING, sqliteTenantLayoutStatements } from "./sql-schema.js";
+import { currentTenantContext } from "./ez-buddy/tenant.js";
 
 /** Bun 运行时没有 node:sqlite 内置模块：延迟到构造 node 驱动时才加载，
  * 让本模块（以及整个 core barrel）可在注入第三方驱动的宿主中被导入。 */
@@ -285,6 +286,7 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
           ...(contextStorageEncoding ? [] : ["eb_context_revisions.storage_encoding"]),
           ...await missingPlannerAuthorizationSelectionLayout(client, this.schema, prior.rows),
           ...missingAuditObservationsLayout(prior.rows),
+          ...missingTenantLayout(prior.rows),
         ];
         if (missing.length) throw new ContractValidationError("unsupported_schema_version", "PostgreSQL authority storage format is incompatible", compatibilityDiagnosticDetails({ backend: "postgresql", expected: { storage_format: AUTHORITY_SQL_SCHEMA_VERSION, proposal_identity: "v1" }, failed_marker: "authority.layout", missing }));
         const schema = (await client.query<{ value: string }>(`SELECT value FROM ${this.quotedSchema}.metadata WHERE key='schema_version'`)).rows[0]?.value;
@@ -304,6 +306,8 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
       const client = await this.acquire();
       try {
         await client.query(mode === "write" ? "BEGIN ISOLATION LEVEL READ COMMITTED" : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        const tenant = currentTenantContext();
+        if (tenant !== undefined) await client.query(`SELECT set_config('${PG_TENANT_SESSION_SETTING}',$1,true)`, [tenant]);
         const value = await operation(client);
         await client.query("COMMIT");
         return value;
