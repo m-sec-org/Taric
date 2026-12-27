@@ -310,3 +310,65 @@ test("canonical identities require UUIDv7 and create candidates reject writer fi
   assert.equal(validators.get("proposalProvenance")({ host_id: "pi", producer_id: "model", source_kind: "model" }), true);
   assert.equal(validators.get("proposalProvenance")({ host_id: "pi", producer_id: "model", source_kind: "reviewer" }), false);
 });
+
+test("ebPhysicalStopProof and ebPhysicalObservation support inherit_readonly while keeping Docker proofs backward-compatible", () => {
+  const id = "01936b98-4c00-7000-8000-000000000010";
+  const baseObservation = {
+    identity: { state: "unbound" },
+    outcome: "absent",
+    treeExited: true,
+    channelsClosed: true,
+    ownedJobsReconciled: true,
+    ownedActionIds: [],
+    unresolvedActionIds: [],
+    inventoryDigest: "sha256:" + "a".repeat(64),
+  };
+  const baseStop = {
+    assignmentId: id,
+    decisionId: id,
+    runId: id,
+    attemptId: id,
+    generation: 1,
+    managerEpoch: 1,
+    ...baseObservation,
+  };
+  const validateStop = validators.get("ebPhysicalStopProof");
+  const validateObs = validators.get("ebPhysicalObservation");
+  assert.equal(validateStop(baseStop), true);
+  assert.equal(validateObs(baseObservation), true);
+  assert.equal(validateStop({ ...baseStop, isolationProfile: "isolated_ephemeral" }), true);
+  assert.equal(validateStop({ ...baseStop, isolationProfile: "isolated_ephemeral", pid: 123 }), false);
+
+  const boundIdentity = {
+    state: "bound",
+    hostId: "host-1",
+    bootId: "boot-1",
+    supervisorIncarnation: "sup-1",
+    workerId: "worker-1",
+    containerId: "inherit_readonly:1234",
+    processStartIdentity: "inherit_readonly:1234:2026-12-27T00:00:00.000Z",
+  };
+  const inheritObs = {
+    ...baseObservation,
+    identity: boundIdentity,
+    outcome: "exited",
+    inventoryDigest: null,
+    isolationProfile: "inherit_readonly",
+    pid: 1234,
+    processGroupExited: true,
+    ipcClosed: true,
+  };
+  const inheritStop = {
+    ...baseStop,
+    ...inheritObs,
+  };
+  assert.equal(validateObs(inheritObs), true);
+  assert.equal(validateStop(inheritStop), true);
+  const { ipcClosed: _ipc, ...missingIpc } = inheritStop;
+  assert.equal(validateStop(missingIpc), false);
+  const { pid: _pid, ...missingPid } = inheritStop;
+  assert.equal(validateStop(missingPid), false);
+  const { processGroupExited: _pg, ...missingPg } = inheritStop;
+  assert.equal(validateStop(missingPg), false);
+  assert.equal(validateObs({ ...inheritObs, ipcClosed: undefined }), false);
+});

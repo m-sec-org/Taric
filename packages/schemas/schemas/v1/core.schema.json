@@ -19337,67 +19337,159 @@
       ]
     },
     "ebPhysicalObservation": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "identity": {
-          "$ref": "#/$defs/ebRuntimeIdentity"
-        },
-        "outcome": {
-          "enum": [
-            "running",
-            "exited",
-            "never_started",
-            "absent",
-            "unknown"
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "identity": {
+              "$ref": "#/$defs/ebRuntimeIdentity"
+            },
+            "outcome": {
+              "enum": [
+                "running",
+                "exited",
+                "never_started",
+                "absent",
+                "unknown"
+              ]
+            },
+            "treeExited": {
+              "type": "boolean"
+            },
+            "channelsClosed": {
+              "type": "boolean"
+            },
+            "ownedJobsReconciled": {
+              "type": "boolean"
+            },
+            "ownedActionIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "unresolvedActionIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "inventoryDigest": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "isolationProfile": {
+              "type": "string",
+              "enum": [
+                "isolated_ephemeral",
+                "clean_verify"
+              ]
+            }
+          },
+          "required": [
+            "identity",
+            "outcome",
+            "treeExited",
+            "channelsClosed",
+            "ownedJobsReconciled",
+            "ownedActionIds",
+            "unresolvedActionIds",
+            "inventoryDigest"
           ]
         },
-        "treeExited": {
-          "type": "boolean"
-        },
-        "channelsClosed": {
-          "type": "boolean"
-        },
-        "ownedJobsReconciled": {
-          "type": "boolean"
-        },
-        "ownedActionIds": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true
-        },
-        "unresolvedActionIds": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true
-        },
-        "inventoryDigest": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^sha256:[a-f0-9]{64}$"
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "identity": {
+              "$ref": "#/$defs/ebRuntimeIdentity"
             },
-            {
-              "type": "null"
+            "outcome": {
+              "enum": [
+                "running",
+                "exited",
+                "never_started",
+                "absent",
+                "unknown"
+              ]
+            },
+            "treeExited": {
+              "type": "boolean"
+            },
+            "channelsClosed": {
+              "type": "boolean"
+            },
+            "ownedJobsReconciled": {
+              "type": "boolean"
+            },
+            "ownedActionIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "unresolvedActionIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "inventoryDigest": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "isolationProfile": {
+              "const": "inherit_readonly"
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "processGroupExited": {
+              "type": "boolean"
+            },
+            "ipcClosed": {
+              "type": "boolean"
             }
+          },
+          "required": [
+            "identity",
+            "outcome",
+            "treeExited",
+            "channelsClosed",
+            "ownedJobsReconciled",
+            "ownedActionIds",
+            "unresolvedActionIds",
+            "inventoryDigest",
+            "isolationProfile",
+            "pid",
+            "processGroupExited",
+            "ipcClosed"
           ]
         }
-      },
-      "required": [
-        "identity",
-        "outcome",
-        "treeExited",
-        "channelsClosed",
-        "ownedJobsReconciled",
-        "ownedActionIds",
-        "unresolvedActionIds",
-        "inventoryDigest"
       ]
     },
     "ebPhysicalProof": {
@@ -22584,114 +22676,252 @@
       "additionalProperties": false
     },
     "ebPhysicalStopProof": {
-      "type": "object",
-      "properties": {
-        "assignmentId": {
-          "$ref": "#/$defs/uuidV7"
-        },
-        "decisionId": {
-          "$ref": "#/$defs/uuidV7"
-        },
-        "runId": {
-          "$ref": "#/$defs/uuidV7"
-        },
-        "attemptId": {
-          "$ref": "#/$defs/uuidV7"
-        },
-        "generation": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "managerEpoch": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "identity": {
-          "$ref": "#/$defs/ebRuntimeIdentity"
-        },
-        "outcome": {
-          "type": "string",
-          "enum": [
-            "running",
-            "exited",
-            "never_started",
-            "absent",
-            "unknown"
-          ]
-        },
-        "treeExited": {
-          "type": "boolean"
-        },
-        "channelsClosed": {
-          "type": "boolean"
-        },
-        "ownedJobsReconciled": {
-          "type": "boolean"
-        },
-        "ownedActionIds": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/nonEmptyString"
-          }
-        },
-        "unresolvedActionIds": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/nonEmptyString"
-          }
-        },
-        "inventoryDigest": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/sha256"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "allOf": [
+      "oneOf": [
         {
-          "if": {
-            "properties": {
-              "outcome": {
-                "const": "running"
+          "type": "object",
+          "properties": {
+            "assignmentId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "decisionId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "runId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "attemptId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "managerEpoch": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "identity": {
+              "$ref": "#/$defs/ebRuntimeIdentity"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "running",
+                "exited",
+                "never_started",
+                "absent",
+                "unknown"
+              ]
+            },
+            "treeExited": {
+              "type": "boolean"
+            },
+            "channelsClosed": {
+              "type": "boolean"
+            },
+            "ownedJobsReconciled": {
+              "type": "boolean"
+            },
+            "ownedActionIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/nonEmptyString"
               }
+            },
+            "unresolvedActionIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/nonEmptyString"
+              }
+            },
+            "inventoryDigest": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/sha256"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "isolationProfile": {
+              "type": "string",
+              "enum": [
+                "isolated_ephemeral",
+                "clean_verify"
+              ]
             }
           },
-          "then": {
-            "properties": {
-              "treeExited": {
-                "const": false
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "outcome": {
+                    "const": "running"
+                  }
+                }
               },
-              "channelsClosed": {
-                "const": false
-              },
-              "ownedJobsReconciled": {
-                "const": false
+              "then": {
+                "properties": {
+                  "treeExited": {
+                    "const": false
+                  },
+                  "channelsClosed": {
+                    "const": false
+                  },
+                  "ownedJobsReconciled": {
+                    "const": false
+                  }
+                }
               }
             }
-          }
+          ],
+          "required": [
+            "assignmentId",
+            "decisionId",
+            "runId",
+            "attemptId",
+            "generation",
+            "managerEpoch",
+            "identity",
+            "outcome",
+            "treeExited",
+            "channelsClosed",
+            "ownedJobsReconciled",
+            "ownedActionIds",
+            "unresolvedActionIds",
+            "inventoryDigest"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "assignmentId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "decisionId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "runId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "attemptId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "managerEpoch": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "identity": {
+              "$ref": "#/$defs/ebRuntimeIdentity"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "running",
+                "exited",
+                "never_started",
+                "absent",
+                "unknown"
+              ]
+            },
+            "treeExited": {
+              "type": "boolean"
+            },
+            "channelsClosed": {
+              "type": "boolean"
+            },
+            "ownedJobsReconciled": {
+              "type": "boolean"
+            },
+            "ownedActionIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/nonEmptyString"
+              }
+            },
+            "unresolvedActionIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/nonEmptyString"
+              }
+            },
+            "inventoryDigest": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/sha256"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "isolationProfile": {
+              "const": "inherit_readonly"
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "processGroupExited": {
+              "type": "boolean"
+            },
+            "ipcClosed": {
+              "type": "boolean"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "outcome": {
+                    "const": "running"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "treeExited": {
+                    "const": false
+                  },
+                  "channelsClosed": {
+                    "const": false
+                  },
+                  "ownedJobsReconciled": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          ],
+          "required": [
+            "assignmentId",
+            "decisionId",
+            "runId",
+            "attemptId",
+            "generation",
+            "managerEpoch",
+            "identity",
+            "outcome",
+            "treeExited",
+            "channelsClosed",
+            "ownedJobsReconciled",
+            "ownedActionIds",
+            "unresolvedActionIds",
+            "inventoryDigest",
+            "isolationProfile",
+            "pid",
+            "processGroupExited",
+            "ipcClosed"
+          ],
+          "additionalProperties": false
         }
-      ],
-      "required": [
-        "assignmentId",
-        "decisionId",
-        "runId",
-        "attemptId",
-        "generation",
-        "managerEpoch",
-        "identity",
-        "outcome",
-        "treeExited",
-        "channelsClosed",
-        "ownedJobsReconciled",
-        "ownedActionIds",
-        "unresolvedActionIds",
-        "inventoryDigest"
-      ],
-      "additionalProperties": false
+      ]
     },
     "ebAssignmentDecisionApplyRequest": {
       "type": "object",

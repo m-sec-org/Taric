@@ -139,6 +139,20 @@ function aggregateReviewerRows(snapshot: EbReviewSnapshot, rows: ReviewerRow[]):
   return { complete: true, items };
 }
 
+function assertValidInheritReadonlyStop(stop: EbAssignmentDecisionApplyRequest["physicalStop"]): void {
+  if (stop.isolationProfile !== "inherit_readonly") return;
+  const candidate = stop as { pid?: unknown; processGroupExited?: unknown; ipcClosed?: unknown; treeExited?: unknown; channelsClosed?: unknown };
+  if (
+    typeof candidate.pid !== "number" || !Number.isSafeInteger(candidate.pid) || candidate.pid < 1
+    || candidate.processGroupExited !== true
+    || candidate.ipcClosed !== true
+    || candidate.treeExited !== true
+    || candidate.channelsClosed !== true
+  ) {
+    throw new DomainError("invalid_receipt", "inherit_readonly 物理停止证明缺少合法 pid、processGroupExited、ipcClosed、treeExited 或 channelsClosed");
+  }
+}
+
 export async function currentPhysicalStop(tx: EbTransaction, principal: EbPrincipal, assignmentId: string, sourceFence: EbReviewSnapshot["solverFence"]): Promise<EbPhysicalObservation | null> {
   await requireControl(tx.sql, principal.engagementId, principal.id);
   const rows = await tx.sql.all<StopEffectRow>("SELECT effect_id,assignment_id,run_id,attempt_id,fence_body,kind,status,identity_body,identity_hash,claim_ref,receipt_ref FROM eb_runtime_effects WHERE engagement_id=? AND assignment_id=? AND run_id=? AND attempt_id=? AND kind='stop'", principal.engagementId, assignmentId, sourceFence.runId, sourceFence.attemptId);
@@ -152,12 +166,13 @@ export async function currentPhysicalStop(tx: EbTransaction, principal: EbPrinci
     const body = JSON.parse(receipt.body) as { request?: { proof?: EbPhysicalProof; observation?: EbPhysicalProof } };
     const proof = receipt.operation === "eb.effect.ack" ? body.request?.proof : receipt.operation === "eb.execution.reconcile" ? body.request?.observation : undefined;
     const observation = proof?.observation;
-    if (proof && proof.observerSupervisorIncarnation === control?.supervisor_incarnation && observation && digest(observation.identity) === row.identity_hash && digest(JSON.parse(row.identity_body)) === row.identity_hash && ["exited", "never_started", "absent"].includes(observation.outcome) && observation.treeExited && observation.channelsClosed && observation.ownedJobsReconciled && !observation.unresolvedActionIds.length) return observation;
+    if (proof && proof.observerSupervisorIncarnation === control?.supervisor_incarnation && observation && digest(observation.identity) === row.identity_hash && digest(JSON.parse(row.identity_body)) === row.identity_hash && ["exited", "never_started", "absent"].includes(observation.outcome) && observation.treeExited && observation.channelsClosed && observation.ownedJobsReconciled && !observation.unresolvedActionIds.length && (observation.isolationProfile !== "inherit_readonly" || (typeof observation.pid === "number" && Number.isSafeInteger(observation.pid) && observation.pid >= 1 && observation.processGroupExited === true && observation.ipcClosed === true))) return observation;
   }
   return null;
 }
 
-async function requireCurrentPhysicalStop(tx: EbTransaction, principal: EbPrincipal, assignmentId: string, sourceFence: EbReviewSnapshot["solverFence"], stop: EbAssignmentDecisionApplyRequest["physicalStop"]): Promise<void> {
+export async function requireCurrentPhysicalStop(tx: EbTransaction, principal: EbPrincipal, assignmentId: string, sourceFence: EbReviewSnapshot["solverFence"], stop: EbAssignmentDecisionApplyRequest["physicalStop"]): Promise<void> {
+  assertValidInheritReadonlyStop(stop);
   const { assignmentId: _assignmentId, decisionId: _decisionId, runId: _runId, attemptId: _attemptId, generation: _generation, managerEpoch: _managerEpoch, ...observation } = stop;
   const rows = await tx.sql.all<StopEffectRow>("SELECT effect_id,assignment_id,run_id,attempt_id,fence_body,kind,status,identity_body,identity_hash,claim_ref,receipt_ref FROM eb_runtime_effects WHERE engagement_id=? AND run_id=? AND attempt_id=? AND kind='stop'", principal.engagementId, sourceFence.runId, sourceFence.attemptId);
   const matched = rows.filter(row => row.assignment_id === assignmentId && digest(JSON.parse(row.fence_body)) === digest(sourceFence));

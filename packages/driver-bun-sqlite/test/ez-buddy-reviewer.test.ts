@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { digest, uuidv7 } from "@taric/core";
+import { digest, requireCurrentPhysicalStop, uuidv7 } from "@taric/core";
 import { ackEbEffect, createEbAssignment, currentEbManager, withEbAuthority, prepareEbReport, uploadEbArtifact } from "../../core/test/helpers/ez-buddy.mjs";
 
 type Fixture = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
@@ -349,3 +349,29 @@ test("分派查询只向可信主机投影当前Solver签名停止观察", async
     expect(await f.dispatch("eb.assignment.query", f.host, query)).toMatchObject({ physicalStopFence: null, physicalStopObservation: null });
   });
 }, 30_000);
+
+test("requireCurrentPhysicalStop 接受合法 inherit_readonly 证明并拒绝缺失或未关闭的 ipcClosed/processGroupExited", async () => {
+  const engagementId = uuidv7(), assignmentId = uuidv7(), decisionId = uuidv7(), workItemId = uuidv7(), runId = uuidv7(), attemptId = uuidv7(), effectId = uuidv7();
+  const supervisorIncarnation = "sup-inherit-1";
+  const fence = { workItemId, runId, attemptId, generation: 1, owner: "host-1", managerEpoch: 1 };
+  const identity = { state: "bound" as const, hostId: "host-1", bootId: "boot-1", supervisorIncarnation, workerId: "w-1", containerId: "inherit_readonly:9001", processStartIdentity: "inherit_readonly:9001:2026-12-27T00:00:00.000Z" };
+  const observation = { isolationProfile: "inherit_readonly" as const, pid: 9001, processGroupExited: true, ipcClosed: true, identity, outcome: "exited" as const, treeExited: true, channelsClosed: true, ownedJobsReconciled: true, ownedActionIds: [] as string[], unresolvedActionIds: [] as string[], inventoryDigest: null };
+  const validStop = { assignmentId, decisionId, runId, attemptId, generation: 1, managerEpoch: 1, ...observation };
+  const tx = {
+    sql: {
+      all: async (sql: string) => {
+        if (sql.includes("FROM eb_runtime_effects")) return [{ effect_id: effectId, assignment_id: assignmentId, run_id: runId, attempt_id: attemptId, fence_body: JSON.stringify(fence), kind: "stop", status: "applied", identity_body: JSON.stringify(identity), identity_hash: digest(identity), claim_ref: "claim-1", receipt_ref: "eb.execution.reconcile:rcpt-1" }];
+        if (sql.includes("FROM eb_physical_receipts")) return [{ operation: "eb.execution.reconcile", body: JSON.stringify({ request: { observation: { observerSupervisorIncarnation: supervisorIncarnation, observation } } }) }];
+        return [];
+      },
+      get: async (sql: string) => sql.includes("FROM eb_engagement_control") ? { supervisor_incarnation: supervisorIncarnation } : undefined,
+    },
+  } as never;
+  const principal = { role: "host" as const, id: "host-1", engagementId };
+  await expect(requireCurrentPhysicalStop(tx, principal, assignmentId, fence, validStop)).resolves.toBeUndefined();
+  const { ipcClosed: _ipc, ...missingIpc } = validStop;
+  await expect(requireCurrentPhysicalStop(tx, principal, assignmentId, fence, missingIpc as never)).rejects.toMatchObject({ code: "invalid_receipt" });
+  await expect(requireCurrentPhysicalStop(tx, principal, assignmentId, fence, { ...validStop, ipcClosed: false })).rejects.toMatchObject({ code: "invalid_receipt" });
+  await expect(requireCurrentPhysicalStop(tx, principal, assignmentId, fence, { ...validStop, processGroupExited: false })).rejects.toMatchObject({ code: "invalid_receipt" });
+  await expect(requireCurrentPhysicalStop(tx, principal, assignmentId, fence, { ...validStop, treeExited: false })).rejects.toMatchObject({ code: "invalid_receipt" });
+});

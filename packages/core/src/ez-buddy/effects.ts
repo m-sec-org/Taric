@@ -66,9 +66,22 @@ export async function verifyPhysical(tx: EbTransaction, control: EbControlRow, o
 export function validatePhysicalObservation(observation: EbPhysicalObservation): void {
   const { identity, outcome } = observation;
   if ((outcome === "running" || outcome === "exited") && (identity.state !== "bound" || !identity.processStartIdentity) || outcome === "running" && observation.treeExited || outcome === "never_started" && (identity.state !== "bound" || identity.processStartIdentity !== null) || outcome === "absent" && (identity.state !== "unbound" || !observation.inventoryDigest || !observation.treeExited || !observation.channelsClosed || !observation.ownedJobsReconciled)) throw new DomainError("invalid_receipt", "物理观察与真实启动身份或完整盘点不符");
+  if (observation.isolationProfile === "inherit_readonly") {
+    if (typeof observation.pid !== "number" || !Number.isSafeInteger(observation.pid) || observation.pid < 1 || typeof observation.processGroupExited !== "boolean" || typeof observation.ipcClosed !== "boolean") {
+      throw new DomainError("invalid_receipt", "inherit_readonly 物理观察缺少合法 pid、processGroupExited 或 ipcClosed");
+    }
+    if (outcome === "exited" && (!observation.processGroupExited || !observation.ipcClosed || !observation.treeExited || !observation.channelsClosed)) {
+      throw new DomainError("invalid_receipt", "inherit_readonly 已退出证明必须确认 processGroupExited、ipcClosed、treeExited 与 channelsClosed");
+    }
+  }
 }
 export function cleanupComplete(observation: EbPhysicalObservation): boolean {
-  return ["exited", "never_started", "absent"].includes(observation.outcome) && observation.treeExited && observation.channelsClosed && observation.ownedJobsReconciled;
+  const base = ["exited", "never_started", "absent"].includes(observation.outcome) && observation.treeExited && observation.channelsClosed && observation.ownedJobsReconciled;
+  if (!base) return false;
+  if (observation.isolationProfile === "inherit_readonly") {
+    return typeof observation.pid === "number" && Number.isSafeInteger(observation.pid) && observation.pid >= 1 && observation.processGroupExited === true && observation.ipcClosed === true;
+  }
+  return true;
 }
 async function ownedActions(tx: EbTransaction, fence: EbFence, observation: EbPhysicalObservation): Promise<void> {
   const rows = await tx.sql.all<{ action_id: string; status: string; body: string }>("SELECT * FROM action_intents WHERE run_id=? AND generation=?", fence.runId, fence.generation);

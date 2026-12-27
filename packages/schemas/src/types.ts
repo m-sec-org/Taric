@@ -81,11 +81,14 @@ export type EbReviewerExecutionUnknownRequest = { engagementId: string; requestI
 export type EbReviewerExecutionCancelRequest = { engagementId: string; requestId: string; executionId: string; expectedRevision: number; reason: string };
 export type EbReviewerExecutionQueryRequest = { engagementId: string; executionId: string };
 export type EbAssignmentDecision = { version: 1; decisionId: string; revision: number; kind: "continue" | "stop" | "hold" | "pause"; assignmentId: string; reviewCaseId: string; snapshotHash: string; reason: string };
-export type EbPhysicalStopProof = {
+export type EbPhysicalStopProofBase = {
   assignmentId: string; decisionId: string; runId: string; attemptId: string; generation: number; managerEpoch: number;
   identity: JsonObject; outcome: "running" | "exited" | "never_started" | "absent" | "unknown";
   treeExited: boolean; channelsClosed: boolean; ownedJobsReconciled: boolean; ownedActionIds: string[]; unresolvedActionIds: string[]; inventoryDigest: string | null;
 };
+export type EbPhysicalStopProof =
+  | (EbPhysicalStopProofBase & import("./ez-buddy/physical-stop.js").EbNonInheritIsolationFields)
+  | (EbPhysicalStopProofBase & import("./ez-buddy/physical-stop.js").EbInheritReadonlyStopFields);
 export type EbAssignmentDecisionApplyRequest = { engagementId: string; requestId: string; expectedAssignmentRevision: number; decision: EbAssignmentDecision; physicalStop: EbPhysicalStopProof };
 export type EbAssignmentQueryRequest = { engagementId: string; assignmentId: string };
 export type EbAssignmentQueryResult = { physicalStopFence?: EbFence | null; physicalStopObservation?: EbPhysicalObservation | null; assignmentId: string; jobId: string; phase: "executing" | "awaiting_evidence" | "awaiting_audit" | "audit_running" | "awaiting_planner" | "continuing" | "verified_complete" | "verified_blocked" | "manual_review" | "cancelled"; revision: number; activeRunRef: string | null; reportCount: number; reviewCaseCount: number; stopEffectCount: number; reviewCases: { reviewCaseId: string; reportId: string; reportRevision: number; phase: "awaiting_evidence" | "awaiting_audit" | "audit_running" | "awaiting_planner" | "manual_review" | "cancelled"; evidenceAssemblyId: string }[] };
@@ -1863,7 +1866,10 @@ export interface ContractTypeMap {
 
 
 export type EbRuntimeIdentity = { state: "unbound" } | { state: "bound"; hostId: string; bootId: string; supervisorIncarnation: string; workerId: string; containerId: string; processStartIdentity: string | null };
-export type EbPhysicalObservation = { identity: EbRuntimeIdentity; outcome: "running" | "exited" | "never_started" | "absent" | "unknown"; treeExited: boolean; channelsClosed: boolean; ownedJobsReconciled: boolean; ownedActionIds: string[]; unresolvedActionIds: string[]; inventoryDigest: string | null };
+export type EbPhysicalObservationBase = { identity: EbRuntimeIdentity; outcome: "running" | "exited" | "never_started" | "absent" | "unknown"; treeExited: boolean; channelsClosed: boolean; ownedJobsReconciled: boolean; ownedActionIds: string[]; unresolvedActionIds: string[]; inventoryDigest: string | null };
+export type EbPhysicalObservation =
+  | (EbPhysicalObservationBase & import("./ez-buddy/physical-stop.js").EbNonInheritIsolationFields)
+  | (EbPhysicalObservationBase & import("./ez-buddy/physical-stop.js").EbInheritReadonlyStopFields);
 export type EbPhysicalProof = { receiptId: string; observerHostId: string; observerBootId: string; observerSupervisorIncarnation: string; observedAt: string; expiresAt: string; observation: EbPhysicalObservation; signature: string };
 export type EbCurrentManager = { engagementId: string; requestId: string; managerEpoch: number; recoveryIncarnation: string };
 export type EbEffectTarget = { effectId: string; runId: string; kind: "launch" | "stop"; fence: EbFence };
