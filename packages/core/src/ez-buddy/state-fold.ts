@@ -7,7 +7,7 @@ import { transactionStore } from "./transaction.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
 import { historicalExecution } from "./effects.js";
 import { readCurrentJob } from "./jobs.js";
-import { plannerSnapshotDigests, validateAdvisoryBrief, validatePlannerScratchpad } from "./planner-snapshot.js";
+import { PLANNER_SNAPSHOT_DOMAINS, plannerSnapshotDigests, validateAdvisoryBrief, validatePlannerScratchpad } from "./planner-snapshot.js";
 import { buildContextPack } from "../context.js";
 import { nonTerminalLeadProtection } from "./leads.js";
 
@@ -365,12 +365,11 @@ export async function queryStateFold(tx: EbTransaction, principal: EbPrincipal, 
   return result as unknown as JsonObject;
 }
 
-const DOMAIN_ORDER = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster"];
 const COMPACT_URGENT_COLLAB_KINDS = new Set(["operator_guidance", "audit_alert", "stall_triage", "approval_needed"]);
 const MAX_COMPACT_MANDATORY_COLLAB = 6;
 const UNTESTED = ["not_tested", "queued", "in_progress", "blocked", "blocked_by_control"];
 function sortItems(items: PlannerSnapshotItem[]): PlannerSnapshotItem[] {
-  return [...items].sort((a, b) => DOMAIN_ORDER.indexOf(a.domain) - DOMAIN_ORDER.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return [...items].sort((a, b) => PLANNER_SNAPSHOT_DOMAINS.indexOf(a.domain) - PLANNER_SNAPSHOT_DOMAINS.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 function itemKey(item: { domain: string; id: string }) { return `${item.domain}:${item.id}`; }
 
@@ -382,7 +381,8 @@ function omittedRanges(omitted: Array<{ domain: string; id: string; value?: Json
     byDomain.set(item.domain, list);
   }
   const ranges: EbPlannerCompactModelInput["omissions"]["omittedRanges"] = [];
-  for (const [domain, list] of [...byDomain.entries()].sort(([a], [b]) => DOMAIN_ORDER.indexOf(a) - DOMAIN_ORDER.indexOf(b))) {
+  const domainRank = (domain: string): number => (PLANNER_SNAPSHOT_DOMAINS as readonly string[]).indexOf(domain);
+  for (const [domain, list] of [...byDomain.entries()].sort(([a], [b]) => domainRank(a) - domainRank(b))) {
     list.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     ranges.push({ domain, count: list.length, firstId: list[0]!.id, lastId: list.at(-1)!.id, digest: digest(json(list)) });
   }

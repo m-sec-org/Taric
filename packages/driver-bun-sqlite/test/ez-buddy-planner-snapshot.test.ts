@@ -195,7 +195,10 @@ test("正常Planner claim和Provider结算不自触发，未知Provider与未解
     await f.dispatch("eb.history.append", p.host, { engagementId: p.engagementId, requestId: uuidv7(), sessionId, branchId: "main", sequence: 1, previousHash: null, event: { text: "合成Planner历史正文不得进入快照" } });
     const historyPage = await snapshot();
     expect(historyPage.header.semanticDigest).toBe(first.header.semanticDigest);
-    expect(historyPage.items.find(item => item.domain === "history" && item.id === sessionId)?.value.sequence).toBe(1);
+    // 冻结快照不再逐条输出 history 会话头；规划器自身会话头亦不计入 history_summary，因此摘要前后一致且会话标识不进入快照。
+    expect(historyPage.items.some(item => item.domain === "history")).toBe(false);
+    expect(historyPage.items.find(item => item.domain === "history_summary")?.value).toEqual(first.items.find(item => item.domain === "history_summary")?.value);
+    expect(JSON.stringify(historyPage)).not.toContain(sessionId);
     expect(JSON.stringify(historyPage)).not.toContain("合成Planner历史正文不得进入快照");
     const begin = { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: uuidv7(), jobId: job.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest(input), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 100, bytes: 100, costMicros: 100 } };
     await f.dispatch("eb.provider.begin", p.host, begin);

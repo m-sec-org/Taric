@@ -6990,6 +6990,84 @@
         "revision"
       ]
     },
+    "plannerSnapshotActionSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "byStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "required": [
+        "total",
+        "byStatus"
+      ]
+    },
+    "plannerSnapshotHistorySummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "totalSessions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "totalSegments": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "jobCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "totalSessions",
+        "totalSegments",
+        "maxSequence",
+        "jobCount"
+      ]
+    },
+    "plannerSnapshotProviderSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "byStatus": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "required": [
+        "total",
+        "byStatus"
+      ]
+    },
     "plannerSnapshotReview": {
       "type": "object",
       "additionalProperties": false,
@@ -7568,6 +7646,69 @@
             "id",
             "value"
           ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "action_summary"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotActionSummary"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "history_summary"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotHistorySummary"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "const": "provider_summary"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/plannerSnapshotProviderSummary"
+            }
+          },
+          "required": [
+            "domain",
+            "id",
+            "value"
+          ]
         }
       ]
     },
@@ -8046,6 +8187,21 @@
               "maximum": 9007199254740991
             },
             "roster": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "action_summary": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "history_summary": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "provider_summary": {
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991

@@ -19,7 +19,18 @@ import { syncStateFoldNodes } from "./state-fold.js";
 import { nonTerminalLeadProtection, leadChainStats } from "./leads.js";
 import { assertTenantBinding } from "./tenant.js";
 
-export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster"] as const;
+export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster", "action_summary", "history_summary", "provider_summary"] as const;
+
+/** 按 GROUP BY status 结果构建 { total, byStatus } 聚合摘要；状态键按字典序写入，保证对象迭代顺序确定（摘要本身经 canonicalJson 再排序）。 */
+function summarizeByStatus(rows: ReadonlyArray<{ status: string; count: number }>): { total: number; byStatus: Record<string, number> } {
+  const byStatus: Record<string, number> = {};
+  let total = 0;
+  for (const row of [...rows].sort((a, b) => (a.status < b.status ? -1 : a.status > b.status ? 1 : 0))) {
+    byStatus[row.status] = Number(row.count);
+    total += Number(row.count);
+  }
+  return { total, byStatus };
+}
 export const ADVISORY_BRIEF_MAX_BYTES = 3072;
 export const PLANNER_SCRATCHPAD_MAX_BYTES = 8192;
 const MAX_SNAPSHOT_COLLAB_ITEMS = 16;
@@ -163,10 +174,13 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
       if (run.run_id !== job?.active_run_ref && !unresolvedIds.has(run.run_id)) continue;
       add("run", run.run_id, { runId: run.run_id, jobId: job?.job_id ?? null, status: run.status, generation: run.generation, leaseExpiresAt: run.lease_expires_at, attemptId: JSON.parse(run.body).attempt_ref ?? null });
       for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "effect" }>["value"]>("SELECT effect_id AS effectId,run_id AS runId,attempt_id AS attemptId,kind,status,manager_epoch AS managerEpoch,receipt_ref AS receiptRef,claim_expires_at AS claimExpiresAt FROM eb_runtime_effects WHERE engagement_id=? AND run_id=?", principal.engagementId, run.run_id)) add("effect", value.effectId, value);
-      // 已结案（executed/denied）动作每轮高频堆积且无规划价值：快照仅投影与全库一致的未决集合（unknown/authorized），避免动态噪声挤占静态前缀。
+      // 未决动作（unknown/authorized）以完整明细（含 generation）输出供规划器识别在途占用；已结案动作不逐条输出。
       for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "action" }>["value"]>("SELECT action_id AS actionId,run_id AS runId,generation,status FROM action_intents WHERE run_id=? AND status IN ('unknown','authorized')", run.run_id)) add("action", value.actionId, value);
   }
-  for (const value of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "provider" }>["value"]>("SELECT p.provider_attempt_id AS providerAttemptId,p.job_id AS jobId,p.run_id AS runId,p.status,p.revision FROM eb_provider_requests p JOIN eb_jobs j ON j.job_id=p.job_id WHERE p.engagement_id=? AND p.status IN ('begun','unknown')", principal.engagementId)) add("provider", value.providerAttemptId, value);
+  // 已结案动作每轮高频堆积且无规划价值：以全项目全集的状态计数摘要代表（与未决明细并存），避免动态噪声挤占静态前缀。
+  add("action_summary", "engagement", summarizeByStatus(await tx.sql.all<{ status: string; count: number }>("SELECT a.status,COUNT(*) AS count FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? GROUP BY a.status", principal.engagementId)));
+  // 在途 Provider 请求以状态计数摘要替代逐条明细；与 plannerSnapshotDigests 一致，规划器自身的非 unknown 请求不计入，避免每轮自扰动语义摘要。
+  add("provider_summary", "engagement", summarizeByStatus(await tx.sql.all<{ status: string; count: number }>("SELECT p.status,COUNT(*) AS count FROM eb_provider_requests p JOIN eb_jobs j ON j.job_id=p.job_id WHERE p.engagement_id=? AND p.status IN ('begun','unknown') AND NOT (j.kind='planner' AND p.status<>'unknown') GROUP BY p.status", principal.engagementId)));
   for (const row of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "review" }>["value"] & { snapshotBody: string | null }>("SELECT r.review_case_id AS reviewCaseId,r.assignment_id AS assignmentId,r.report_id AS reportId,r.report_revision AS reportRevision,r.assembly_id AS assemblyId,r.phase,r.snapshot_revision AS snapshotRevision,r.snapshot_hash AS snapshotHash,r.snapshot_body AS snapshotBody FROM eb_review_cases r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.phase NOT IN ('completed','closed') AND a.phase NOT IN ('verified_complete','verified_blocked','handed_off','cancelled','completed','closed')", principal.engagementId)) {
     const { snapshotBody, ...baseReview } = row;
     let extra: { missingItemIds?: string[]; nonVerifiedItems?: { itemId: string; verdict: string }[] } = {};
@@ -203,8 +217,14 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
     add("review", baseReview.reviewCaseId, { ...baseReview, ...extra });
   }
   items.push(...await plannerBudgetItems(tx, principal.engagementId, context, authorizationRef, jobs));
-  const histories = await tx.sql.all<{ session_id: string; sequence: number; head_hash: string | null; job_id: string | null }>("SELECT h.session_id,h.sequence,h.head_hash,j.job_id FROM eb_history_heads h JOIN artifact_sessions s ON s.engagement_id=h.engagement_id AND s.session_id=h.session_id LEFT JOIN work_runs w ON w.run_id=s.work_run_id LEFT JOIN eb_jobs j ON j.work_item_id=w.work_item_id WHERE h.engagement_id=?", principal.engagementId);
+  const histories = await tx.sql.all<{ session_id: string; sequence: number; head_hash: string | null; job_id: string | null; job_kind: string | null }>("SELECT h.session_id,h.sequence,h.head_hash,j.job_id,j.kind AS job_kind FROM eb_history_heads h JOIN artifact_sessions s ON s.engagement_id=h.engagement_id AND s.session_id=h.session_id LEFT JOIN work_runs w ON w.run_id=s.work_run_id LEFT JOIN eb_jobs j ON j.work_item_id=w.work_item_id WHERE h.engagement_id=?", principal.engagementId);
   const relevantJobIds = new Set(jobs.map(job => job.job_id));
+  // 会话历史头每轮推进且仅服务上下文回放：仍逐头校验连续水位完整性，但只输出聚合摘要，不逐条进入冻结快照；
+  // 与 plannerSnapshotDigests 一致，规划器自身会话头不计入摘要，避免规划器自写历史扰动语义摘要。
+  let totalSegments = 0;
+  let maxSequence = 0;
+  let historySessions = 0;
+  const historyJobs = new Set<string>();
   for (const head of histories) {
     if (head.job_id && !relevantJobIds.has(head.job_id)) continue;
     const segments = await tx.sql.all<{ sequence: number; content_hash: string; previous_hash: string | null }>("SELECT sequence,content_hash,previous_hash FROM eb_history_segments WHERE engagement_id=? AND session_id=? AND sequence<=? ORDER BY sequence", principal.engagementId, head.session_id, head.sequence);
@@ -214,8 +234,13 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
       previous = segment.content_hash;
     }
     if (segments.length !== head.sequence || previous !== head.head_hash) throw new DomainError("conflict", "Planner 历史头不对应连续水位");
-    add("history", head.session_id, { sessionId: head.session_id, jobId: head.job_id, sequence: head.sequence, headHash: head.head_hash });
+    if (head.job_kind === "planner") continue;
+    historySessions += 1;
+    totalSegments += Number(head.sequence);
+    if (Number(head.sequence) > maxSequence) maxSequence = Number(head.sequence);
+    if (head.job_id) historyJobs.add(head.job_id);
   }
+  add("history_summary", "engagement", { totalSessions: historySessions, totalSegments, maxSequence, jobCount: historyJobs.size });
   for (const board of await tx.sql.all<BoardRow>(
     "SELECT * FROM eb_boards WHERE engagement_id=? ORDER BY scope_id",
     principal.engagementId,

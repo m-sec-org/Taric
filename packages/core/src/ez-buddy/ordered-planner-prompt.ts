@@ -1,40 +1,13 @@
-import type {
-  EbPlannerCompactModelInput,
-  JsonValue,
-  PlannerSnapshotAction,
-  PlannerSnapshotHeader,
-  PlannerSnapshotHistory,
-  PlannerSnapshotItem,
-  PlannerSnapshotProvider,
-} from "@taric/schemas";
+import type { EbPlannerCompactModelInput, JsonValue, PlannerSnapshotHeader, PlannerSnapshotItem } from "@taric/schemas";
 import { canonicalJson } from "./digest.js";
 
 export const ORDERED_PLANNER_PROMPT_VERSION = "eb.planner.model-input/1" as const;
 
-const MAX_SUMMARY_UNRESOLVED_IDS = 16;
-const REMAINING_DOMAIN_ORDER = ["assignment", "job", "run", "effect", "review", "candidate", "collab_board", "roster"] as const;
+const REMAINING_DOMAIN_ORDER = ["assignment", "job", "run", "effect", "action", "provider", "review", "history", "candidate", "collab_board", "roster", "action_summary", "history_summary", "provider_summary"] as const;
 
 export type OrderedPlannerPromptSnapshot = {
   header: PlannerSnapshotHeader;
   items: readonly PlannerSnapshotItem[];
-};
-
-type ActionSummary = {
-  total: number;
-  byStatus: Record<string, number>;
-  unresolvedCount: number;
-  unresolved: Array<{ actionId: string; runId: string; status: string }>;
-  unresolvedTruncated?: true;
-};
-
-type HistorySummary = { totalSessions: number; totalSegments: number; maxSequence: number; jobCount: number };
-
-type ProviderSummary = {
-  total: number;
-  byStatus: Record<string, number>;
-  unknownCount: number;
-  unknownAttemptIds: string[];
-  unknownTruncated?: true;
 };
 
 type OrderedPlannerPromptObject = {
@@ -48,7 +21,7 @@ type OrderedPlannerPromptObject = {
     budgets: PlannerSnapshotItem[];
     advisoryBrief?: PlannerSnapshotHeader["advisoryBrief"];
     scratchpad?: PlannerSnapshotHeader["scratchpad"];
-    remainingDynamicItems: { items: PlannerSnapshotItem[]; actionSummary?: ActionSummary; historySummary?: HistorySummary; providerSummary?: ProviderSummary };
+    remainingDynamicItems: PlannerSnapshotItem[];
   };
 };
 
@@ -73,69 +46,14 @@ function remainingDomainRank(domain: string): number {
   return index >= 0 ? index : REMAINING_DOMAIN_ORDER.length;
 }
 
-/** 高频 action 明细无规划价值：仅保留按状态聚合计数与未决（unknown/authorized）标识，超限时截断并声明。 */
-function summarizeActions(values: readonly PlannerSnapshotAction[]): ActionSummary | undefined {
-  if (values.length === 0) return undefined;
-  const byStatus: Record<string, number> = {};
-  const unresolved: Array<{ actionId: string; runId: string; status: string }> = [];
-  for (const action of values) {
-    byStatus[action.status] = (byStatus[action.status] ?? 0) + 1;
-    if (action.status === "unknown" || action.status === "authorized") unresolved.push({ actionId: action.actionId, runId: action.runId, status: action.status });
-  }
-  unresolved.sort((a, b) => compareText(a.actionId, b.actionId));
-  return {
-    total: values.length,
-    byStatus,
-    unresolvedCount: unresolved.length,
-    unresolved: unresolved.slice(0, MAX_SUMMARY_UNRESOLVED_IDS),
-    ...(unresolved.length > MAX_SUMMARY_UNRESOLVED_IDS ? { unresolvedTruncated: true as const } : {}),
-  };
-}
-
-/** history 会话头每轮推进且仅服务上下文回放：收敛为会话数、分段总数与最大水位。 */
-function summarizeHistories(values: readonly PlannerSnapshotHistory[]): HistorySummary | undefined {
-  if (values.length === 0) return undefined;
-  let totalSegments = 0;
-  let maxSequence = 0;
-  const jobs = new Set<string>();
-  for (const history of values) {
-    totalSegments += history.sequence;
-    if (history.sequence > maxSequence) maxSequence = history.sequence;
-    if (history.jobId !== null) jobs.add(history.jobId);
-  }
-  return { totalSessions: values.length, totalSegments, maxSequence, jobCount: jobs.size };
-}
-
-/** 在途 provider 请求仅 status=unknown 需要规划器感知：保留状态计数与未知尝试标识，超限时截断并声明。 */
-function summarizeProviders(values: readonly PlannerSnapshotProvider[]): ProviderSummary | undefined {
-  if (values.length === 0) return undefined;
-  const byStatus: Record<string, number> = {};
-  const unknownIds: string[] = [];
-  for (const provider of values) {
-    byStatus[provider.status] = (byStatus[provider.status] ?? 0) + 1;
-    if (provider.status === "unknown") unknownIds.push(provider.providerAttemptId);
-  }
-  unknownIds.sort(compareText);
-  return {
-    total: values.length,
-    byStatus,
-    unknownCount: unknownIds.length,
-    unknownAttemptIds: unknownIds.slice(0, MAX_SUMMARY_UNRESOLVED_IDS),
-    ...(unknownIds.length > MAX_SUMMARY_UNRESOLVED_IDS ? { unknownTruncated: true as const } : {}),
-  };
-}
-
 /**
  * 构建保序 Planner 模型输入对象：静态上下文（plan/scope/assets/testItems）严格前置，
- * 动态状态（headerMeta/coverage/leads/boards/budgets/advisoryBrief/scratchpad/其余动态域）严格后置；
- * 高频无决策价值的 action/history/provider 明细收敛为聚合摘要，其余字段原样保留。
+ * 动态状态（headerMeta/coverage/leads/boards/budgets/advisoryBrief/scratchpad/其余动态域与聚合摘要）严格后置。
+ * 序列化器只投影冻结快照已有条目，不再做任何裁剪或摘要（瘦身已在 Taric planner-snapshot 冻结时完成）。
  */
 function buildOrderedPlannerPromptObject(snapshot: OrderedPlannerPromptSnapshot): OrderedPlannerPromptObject {
   const staticContext: OrderedPlannerPromptObject["staticContext"] = { plan: [], scope: [], assets: [], testItems: [] };
-  const dynamicState: OrderedPlannerPromptObject["dynamicState"] = { headerMeta: {}, coverage: [], leads: [], boards: [], budgets: [], remainingDynamicItems: { items: [] } };
-  const actions: PlannerSnapshotAction[] = [];
-  const histories: PlannerSnapshotHistory[] = [];
-  const providers: PlannerSnapshotProvider[] = [];
+  const dynamicState: OrderedPlannerPromptObject["dynamicState"] = { headerMeta: {}, coverage: [], leads: [], boards: [], budgets: [], remainingDynamicItems: [] };
   for (const item of snapshot.items) {
     switch (item.domain) {
       case "plan": staticContext.plan.push(item); break;
@@ -146,13 +64,10 @@ function buildOrderedPlannerPromptObject(snapshot: OrderedPlannerPromptSnapshot)
       case "lead": dynamicState.leads.push(item); break;
       case "board": dynamicState.boards.push(item); break;
       case "budget": dynamicState.budgets.push(item); break;
-      case "action": actions.push(item.value); break;
-      case "history": histories.push(item.value); break;
-      case "provider": providers.push(item.value); break;
-      default: dynamicState.remainingDynamicItems.items.push(item); break;
+      default: dynamicState.remainingDynamicItems.push(item); break;
     }
   }
-  dynamicState.remainingDynamicItems.items.sort((a, b) => remainingDomainRank(a.domain) - remainingDomainRank(b.domain) || compareText(a.domain, b.domain) || compareText(a.id, b.id));
+  dynamicState.remainingDynamicItems.sort((a, b) => remainingDomainRank(a.domain) - remainingDomainRank(b.domain) || compareText(a.domain, b.domain) || compareText(a.id, b.id));
   const { advisoryBrief, scratchpad, ...headerMeta } = snapshot.header;
   staticContext.plan = sortById(staticContext.plan);
   staticContext.scope = sortById(staticContext.scope);
@@ -163,9 +78,6 @@ function buildOrderedPlannerPromptObject(snapshot: OrderedPlannerPromptSnapshot)
   dynamicState.leads = sortById(dynamicState.leads);
   dynamicState.boards = sortById(dynamicState.boards);
   dynamicState.budgets = sortById(dynamicState.budgets);
-  const actionSummary = summarizeActions(actions);
-  const historySummary = summarizeHistories(histories);
-  const providerSummary = summarizeProviders(providers);
   return {
     version: ORDERED_PLANNER_PROMPT_VERSION,
     staticContext,
@@ -173,12 +85,6 @@ function buildOrderedPlannerPromptObject(snapshot: OrderedPlannerPromptSnapshot)
       ...dynamicState,
       ...(advisoryBrief !== undefined ? { advisoryBrief } : {}),
       ...(scratchpad !== undefined ? { scratchpad } : {}),
-      remainingDynamicItems: {
-        items: dynamicState.remainingDynamicItems.items,
-        ...(actionSummary !== undefined ? { actionSummary } : {}),
-        ...(historySummary !== undefined ? { historySummary } : {}),
-        ...(providerSummary !== undefined ? { providerSummary } : {}),
-      },
     },
   };
 }
@@ -191,7 +97,6 @@ function buildOrderedPlannerPromptObject(snapshot: OrderedPlannerPromptSnapshot)
 export function serializeOrderedPlannerPrompt(snapshot: OrderedPlannerPromptSnapshot): string {
   const ordered = buildOrderedPlannerPromptObject(snapshot);
   const { dynamicState } = ordered;
-  const remaining = dynamicState.remainingDynamicItems;
   return serializeObject([
     ["version", JSON.stringify(ordered.version)],
     ["staticContext", serializeObject([
@@ -208,12 +113,7 @@ export function serializeOrderedPlannerPrompt(snapshot: OrderedPlannerPromptSnap
       ["budgets", canonical(dynamicState.budgets)],
       ...(dynamicState.advisoryBrief !== undefined ? [["advisoryBrief", canonical(dynamicState.advisoryBrief)] as const] : []),
       ...(dynamicState.scratchpad !== undefined ? [["scratchpad", canonical(dynamicState.scratchpad)] as const] : []),
-      ["remainingDynamicItems", serializeObject([
-        ["items", canonical(remaining.items)],
-        ...(remaining.actionSummary !== undefined ? [["actionSummary", canonical(remaining.actionSummary)] as const] : []),
-        ...(remaining.historySummary !== undefined ? [["historySummary", canonical(remaining.historySummary)] as const] : []),
-        ...(remaining.providerSummary !== undefined ? [["providerSummary", canonical(remaining.providerSummary)] as const] : []),
-      ])],
+      ["remainingDynamicItems", canonical(dynamicState.remainingDynamicItems)],
     ])],
   ]);
 }

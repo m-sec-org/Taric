@@ -389,7 +389,8 @@ test("resume_delta整体裁剪显式声明：必留区逼近上限时trim路径�
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const target = p.assets.assets[0].assetId;
     await seedClosed(f, p, 1);
-    await seedBoard(f, p, [target], 40);
+    // 聚合摘要条目（action/history/provider_summary）计入必留区后必留区上移约 300 B：看板 39 条使必留区仍逼近但不超过 48 KiB。
+    await seedBoard(f, p, [target], 39);
     const boardRow = await f.driver.get("SELECT items FROM eb_boards WHERE engagement_id=? AND scope_id=?", p.engagementId, "折叠板");
     const boardItems = JSON.parse(boardRow.items);
     boardItems[boardItems.length - 1].text += "x".repeat(650);
@@ -420,9 +421,10 @@ test("封板最终字节复核：必留区≤48KiB 但 final prompt 超限时不
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const target = p.assets.assets[0].assetId;
     await seedClosed(f, p, 1);
-    await seedBoard(f, p, [target], 41);
+    await seedBoard(f, p, [target], 40);
     await rounds(f, p, 5);
-    await injectRecordChanges(f, p.engagementId, 40);
+    // 聚合摘要条目计入必留区后，注入 80 条记录变化使必留区仍 ≤48 KiB 而最终裁剪后 prompt 仍超限，维持“最终字节复核不得 sealed”的边界意图。
+    await injectRecordChanges(f, p.engagementId, 80);
     const { queued, execution } = await claimPlanner(f, p);
     const plan = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
     const groups = [];
