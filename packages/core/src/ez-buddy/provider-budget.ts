@@ -3,6 +3,7 @@ import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
 import type { JobRow } from "./processing-authorization.js";
+import { planApprovalFor, planRatesFor } from "./processing-authorization.js";
 import { digest } from "./digest.js";
 
 export type ProviderAccount = { account_id: string; parent_id: string | null; currency: string; token_limit: number; byte_limit: number; cost_limit_micros: number; reserved_tokens: number; reserved_bytes: number; reserved_cost_micros: number; consumed_tokens: number; consumed_bytes: number; consumed_cost_micros: number; revision: number; overdrawn: number };
@@ -31,7 +32,7 @@ export async function bindProviderJob(tx: EbTransaction, principal: EbPrincipal,
   const authorization = row ? JSON.parse(row.body) : undefined;
   if (job.kind !== "solver" && !authorization?.approvalRef) return;
   const role = job.kind === "review" ? "reviewer" : job.kind;
-  if (!authorization || !authorization.roles.includes(role) || authorization.approvalRef !== plan.providerApproval.approvalRef || Date.parse(authorization.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("authorization_error", "处理授权角色、模型或期限不符");
+  if (!authorization || !authorization.roles.includes(role) || authorization.approvalRef !== planApprovalFor(plan, role).approvalRef || Date.parse(authorization.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("authorization_error", "处理授权角色、模型或期限不符");
   const root = providerLimits({ tokens: plan.budgets.tokenLimit, bytes: plan.budgets.bytesLimit, costMicros: plan.budgets.costLimitMicros, currency: plan.budgets.currency });
   const authorized = providerLimits(authorization.budget);
   const allocated = providerLimits(JSON.parse(job.budget_body));
@@ -41,7 +42,7 @@ export async function bindProviderJob(tx: EbTransaction, principal: EbPrincipal,
   await ensureAccount(tx, principal.engagementId, `authorization:${authorizationRef}`, principal.engagementId, authorized);
   await ensureAccount(tx, principal.engagementId, `job:${job.job_id}`, `authorization:${authorizationRef}`, allocated);
   const deadline = new Date(Math.min(Date.parse(plan.budgets.deadlineAt), Date.parse(authorization.expiresAt), Date.parse(JSON.parse(job.input_body).deadlineAt ?? plan.budgets.deadlineAt))).toISOString();
-  await tx.sql.run("INSERT INTO eb_provider_job_bindings(job_id,engagement_id,plan_revision,authorization_ref,approval_body,rates_body,deadline_at) VALUES(?,?,?,?,?,?,?)", job.job_id, principal.engagementId, record.plan_ref, authorizationRef, JSON.stringify(plan.providerApproval), JSON.stringify(plan.providerRates), deadline);
+  await tx.sql.run("INSERT INTO eb_provider_job_bindings(job_id,engagement_id,plan_revision,authorization_ref,approval_body,rates_body,deadline_at) VALUES(?,?,?,?,?,?,?)", job.job_id, principal.engagementId, record.plan_ref, authorizationRef, JSON.stringify(planApprovalFor(plan, role)), JSON.stringify(planRatesFor(plan, role)), deadline);
 }
 export async function providerAccounts(sql: AuthoritySqlDriver, engagementId: string, jobId: string): Promise<ProviderAccount[]> {
   const binding = await sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", engagementId, jobId);

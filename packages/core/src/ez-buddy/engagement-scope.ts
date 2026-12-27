@@ -133,9 +133,15 @@ export async function commitPlan(tx: EbTransaction, actor: EbPrincipal, input: C
   const items = await queryTestItems(tx, actor.engagementId);
   const deadline = Date.parse(input.revision.budgets.deadlineAt);
   if (deadline <= Date.parse(await tx.sql.now()) || deadline > Date.parse(scope.validUntil!)) throw new DomainError("validation_error", "计划期限超出范围有效期");
-  const approved = config?.approvedProviders?.find((provider) => provider.approvalRef === input.revision.providerApproval.approvalRef);
-  const approval = input.revision.providerApproval;
-  if (!approved || approved.modelDigest !== approval.modelDigest || approved.endpointDigest !== approval.endpointDigest || approved.rateVersion !== approval.rateVersion || approved.currency !== approval.currency || approved.contextLimit !== approval.contextLimit || approved.maxOutputTokens !== approval.maxOutputTokens || approved.thinking !== approval.thinking || input.revision.budgets.currency !== approved.currency || !Number.isSafeInteger(approved.rates.inputMicrosPerMillion) || !Number.isSafeInteger(approved.rates.outputMicrosPerMillion) || approved.rates.inputMicrosPerMillion < 0 || approved.rates.outputMicrosPerMillion < 0) throw new DomainError("authorization_error", "计划模型或费率不在可信部署批准清单中");
+  // 缺省批准与每个角色键控批准都必须与部署批准清单逐字段一致（B3-6 异构档位），并按角色持久化各自费率。
+  const planApprovals = [input.revision.providerApproval, ...Object.values(input.revision.providerApprovals ?? {})];
+  const approvedEntries = planApprovals.map((approval) => {
+    const approved = config?.approvedProviders?.find((provider) => provider.approvalRef === approval.approvalRef);
+    if (!approved || approved.modelDigest !== approval.modelDigest || approved.endpointDigest !== approval.endpointDigest || approved.rateVersion !== approval.rateVersion || approved.currency !== approval.currency || approved.contextLimit !== approval.contextLimit || approved.maxOutputTokens !== approval.maxOutputTokens || approved.thinking !== approval.thinking || input.revision.budgets.currency !== approved.currency || !Number.isSafeInteger(approved.rates.inputMicrosPerMillion) || !Number.isSafeInteger(approved.rates.outputMicrosPerMillion) || approved.rates.inputMicrosPerMillion < 0 || approved.rates.outputMicrosPerMillion < 0) throw new DomainError("authorization_error", "计划模型或费率不在可信部署批准清单中");
+    if (Object.values(approved.rates).length !== 4 || Object.values(approved.rates).some(rate => !Number.isSafeInteger(rate) || rate < 0)) throw new DomainError("authorization_error", "批准价格必须是非负安全整数");
+    return approved;
+  });
+  const approved = approvedEntries[0]!;
   if (input.revision.priorities.some(p => !input.revision.testItemIds.includes(p.testItemId))) throw new DomainError("validation_error", "优先级引用了计划外测试项");
   const assetVersions: Record<string, number> = {}, testItemVersions: Record<string, number> = {};
   for (const id of scope.assetIds) assetVersions[id] = Number((await transactionStore(tx).get(id))!.version);
@@ -144,8 +150,9 @@ export async function commitPlan(tx: EbTransaction, actor: EbPrincipal, input: C
     if (!item || item.applicableAssetIds.some(a => !scope.assetIds.includes(a)) || !scope.allowedActionCategories.includes(item.actionCategory) || scope.forbiddenActions.includes(item.actionCategory)) throw new DomainError("validation_error", "计划测试项不存在或不满足当前范围");
     testItemVersions[id] = (await tx.sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE test_item_id=?", id))!.version;
   }
-  if (Object.values(approved.rates).length !== 4 || Object.values(approved.rates).some(rate => !Number.isSafeInteger(rate) || rate < 0)) throw new DomainError("authorization_error", "批准价格必须包含四个非负整数分桶费率");
-  const plan = { ...input.revision, providerRates: { ...approved.rates }, planRevision: uuidv7(), scopeRevision: scope.scopeRevision, assetVersions, testItemVersions };
+  const keyedRoles = Object.keys(input.revision.providerApprovals ?? {});
+  const providerRatesByRole = Object.fromEntries(approvedEntries.slice(1).map((entry, index) => [keyedRoles[index], { ...entry.rates }]));
+  const plan = { ...input.revision, providerRates: { ...approved.rates }, ...(keyedRoles.length ? { providerRatesByRole } : {}), planRevision: uuidv7(), scopeRevision: scope.scopeRevision, assetVersions, testItemVersions };
   await tx.sql.run("INSERT INTO eb_test_plans(plan_revision,engagement_id,body) VALUES(?,?,?)", plan.planRevision, actor.engagementId, JSON.stringify(plan));
   metadata.currentPlanRevision = plan.planRevision;
   return { plan };

@@ -2256,6 +2256,88 @@
         "providerApproval": {
           "$ref": "#/$defs/ebProviderApproval"
         },
+        "providerApprovals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+          "planner": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "solver": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "reviewer": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "retester": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "observer": {
+            "$ref": "#/$defs/ebProviderApproval"
+          }
+        }
+        },
+        "providerRatesByRole": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+          "planner": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "solver": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "reviewer": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "retester": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "observer": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          }
+          }
+        },
         "concurrencyLimit": {
           "type": "integer",
           "minimum": 1,
@@ -2455,6 +2537,88 @@
         },
         "providerApproval": {
           "$ref": "#/$defs/ebProviderApproval"
+        },
+        "providerApprovals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+          "planner": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "solver": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "reviewer": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "retester": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "observer": {
+            "$ref": "#/$defs/ebProviderApproval"
+          }
+        }
+        },
+        "providerRatesByRole": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+          "planner": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "solver": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "reviewer": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "retester": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "observer": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          }
+          }
         },
         "providerRates": {
           "type": "object",
@@ -6395,6 +6559,88 @@
         },
         "providerApproval": {
           "$ref": "#/$defs/ebProviderApproval"
+        },
+        "providerApprovals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+          "planner": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "solver": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "reviewer": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "retester": {
+            "$ref": "#/$defs/ebProviderApproval"
+          },
+          "observer": {
+            "$ref": "#/$defs/ebProviderApproval"
+          }
+        }
+        },
+        "providerRatesByRole": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+          "planner": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "solver": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "reviewer": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "retester": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          },
+          "observer": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
+              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
+          }
+          }
         },
         "providerRates": {
           "type": "object",

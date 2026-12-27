@@ -417,7 +417,7 @@ export async function recordPlannerProgress(tx: EbTransaction, principal: EbPrin
   }
   const receipt = { version: "eb.planner.progress/1", engagementId: principal.engagementId, jobId: job.job_id, progressId: uuidv7(), observedAt: await tx.sql.now(), principalId: principal.id, attribution: "host_observed", observation };
   validateContract("plannerProgressReceipt", receipt);
-  await tx.sql.run("INSERT INTO eb_planner_progress VALUES(?,?,?,?,?)", principal.engagementId, job.job_id, receipt.progressId, receipt.observedAt, JSON.stringify(receipt));
+  await tx.sql.run("INSERT INTO eb_planner_progress(engagement_id,job_id,progress_id,observed_at,receipt_body) VALUES(?,?,?,?,?)", principal.engagementId, job.job_id, receipt.progressId, receipt.observedAt, JSON.stringify(receipt));
   return rememberRequest(tx, principal, "eb.planner.progress", json(request) as JsonObject, json(receipt) as JsonObject);
 }
 
@@ -1013,7 +1013,7 @@ export async function commitPlannerDecision(
   const receipt = { version: "eb.planner.commit/1", engagementId: principal.engagementId, jobId: job.job_id, decisionId, decisionDigest, kind: content.kind, resultRef: result.resultRef!, resultDigest: result.resultDigest!, currentControlRevision: actualControl.revision, effect };
   validateContract("plannerCommitResult", receipt);
   tx.auditMetadata = { decision_id: decisionId, decision_digest: decisionDigest, job_id: job.job_id, model_evidence: json(request.modelEvidence) };
-  await tx.sql.run("INSERT INTO eb_planner_decisions VALUES(?,?,?,?,?,?,?)", principal.engagementId, job.job_id, decisionId, request.requestId, digest(json(request)), canonicalJson(json(request.decision)), canonicalJson(receipt));
+  await tx.sql.run("INSERT INTO eb_planner_decisions(engagement_id,job_id,decision_id,request_id,request_digest,decision_body,receipt_body) VALUES(?,?,?,?,?,?,?)", principal.engagementId, job.job_id, decisionId, request.requestId, digest(json(request)), canonicalJson(json(request.decision)), canonicalJson(receipt));
   await tx.sql.run("UPDATE eb_planner_schedule SET pending_job_id=NULL,revision=revision+1 WHERE engagement_id=? AND pending_job_id=?", principal.engagementId, job.job_id);
   return rememberRequest(tx, principal, "eb.planner.commit", json(request) as JsonObject, receipt);
 }

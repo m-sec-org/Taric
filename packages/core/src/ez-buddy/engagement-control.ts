@@ -7,7 +7,7 @@ import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import type { JobRow } from "./processing-authorization.js";
 import { transactionStore } from "./transaction.js";
 import { productEngagement, updateEngagement } from "./engagement.js";
-import { priorRequest, rememberRequest, requireControl, selectPlannerAuthorization } from "./processing-authorization.js";
+import { priorRequest, rememberRequest, requireControl, selectPlannerAuthorization, planRatesFor } from "./processing-authorization.js";
 import { plannerAuthorizationContext, plannerBudgetItems, plannerCoverage } from "./planner-snapshot.js";
 import { currentRecoveryBlockers } from "./manager-snapshot.js";
 import { canonicalJson, digest } from "./digest.js";
@@ -25,10 +25,15 @@ async function resumeAdmission(tx: EbTransaction, actor: EbPrincipal, request: E
   const context = await plannerAuthorizationContext(tx, actor, request.processingAuthorizationRef, request.policyDigest);
   const now = Date.parse(await tx.sql.now());
   if (now < Date.parse(context.product.testWindow.startsAt) || now >= Date.parse(context.product.testWindow.endsAt)) throw new DomainError("authorization_error", "当前产品测试时间窗无效");
-  const approved = config.approvedProviders?.find(value => value.approvalRef === context.plan.providerApproval.approvalRef);
-  if (!approved) throw new DomainError("unapproved_build", "计划模型不在当前部署批准中");
-  const { rates, ...approval } = approved;
-  if (canonicalJson(approval as unknown as JsonValue) !== canonicalJson(context.plan.providerApproval as unknown as JsonValue) || canonicalJson(rates) !== canonicalJson(context.plan.providerRates)) throw new DomainError("authorization_error", "当前模型批准或费率已经改变");
+  // 缺省批准与全部角色键控批准都必须仍在部署批准清单内且逐字节一致（含各自费率）。
+  const planApprovals = [context.plan.providerApproval, ...Object.values(context.plan.providerApprovals ?? {})];
+  const planRateBodies = [context.plan.providerRates, ...Object.keys(context.plan.providerApprovals ?? {}).map(role => planRatesFor(context.plan, role))];
+  for (const [index, planApproval] of planApprovals.entries()) {
+    const approved = config.approvedProviders?.find(value => value.approvalRef === planApproval.approvalRef);
+    if (!approved) throw new DomainError("unapproved_build", "计划模型不在当前部署批准中");
+    const { rates, ...snapshot } = approved;
+    if (canonicalJson(snapshot as unknown as JsonValue) !== canonicalJson(planApproval as unknown as JsonValue) || canonicalJson(rates) !== canonicalJson(planRateBodies[index] as unknown as JsonValue)) throw new DomainError("authorization_error", "当前模型批准或费率已经改变");
+  }
   const seq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   await plannerCoverage(tx, actor.engagementId, context, seq);
   const jobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=?", actor.engagementId);
