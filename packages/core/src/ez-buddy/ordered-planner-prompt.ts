@@ -14,7 +14,6 @@ type OrderedPlannerPromptObject = {
   version: typeof ORDERED_PLANNER_PROMPT_VERSION;
   staticContext: { plan: PlannerSnapshotItem[]; scope: PlannerSnapshotItem[]; assets: PlannerSnapshotItem[]; testItems: PlannerSnapshotItem[] };
   dynamicState: {
-    headerMeta: Record<string, JsonValue>;
     coverage: PlannerSnapshotItem[];
     leads: PlannerSnapshotItem[];
     boards: PlannerSnapshotItem[];
@@ -22,6 +21,7 @@ type OrderedPlannerPromptObject = {
     advisoryBrief?: PlannerSnapshotHeader["advisoryBrief"];
     scratchpad?: PlannerSnapshotHeader["scratchpad"];
     remainingDynamicItems: PlannerSnapshotItem[];
+    headerMeta: Record<string, JsonValue>;
   };
 };
 
@@ -48,12 +48,12 @@ function remainingDomainRank(domain: string): number {
 
 /**
  * 构建保序 Planner 模型输入对象：静态上下文（plan/scope/assets/testItems）严格前置，
- * 动态状态（headerMeta/coverage/leads/boards/budgets/advisoryBrief/scratchpad/其余动态域与聚合摘要）严格后置。
+ * 动态状态（coverage/leads/boards/budgets/advisoryBrief/scratchpad/其余动态域与聚合摘要）后置，逐轮易变的 headerMeta 严格排在最后。
  * 序列化器只投影冻结快照已有条目，不再做任何裁剪或摘要（瘦身已在 Taric planner-snapshot 冻结时完成）。
  */
 function buildOrderedPlannerPromptObject(snapshot: OrderedPlannerPromptSnapshot): OrderedPlannerPromptObject {
   const staticContext: OrderedPlannerPromptObject["staticContext"] = { plan: [], scope: [], assets: [], testItems: [] };
-  const dynamicState: OrderedPlannerPromptObject["dynamicState"] = { headerMeta: {}, coverage: [], leads: [], boards: [], budgets: [], remainingDynamicItems: [] };
+  const dynamicState: OrderedPlannerPromptObject["dynamicState"] = { coverage: [], leads: [], boards: [], budgets: [], remainingDynamicItems: [], headerMeta: {} };
   for (const item of snapshot.items) {
     switch (item.domain) {
       case "plan": staticContext.plan.push(item); break;
@@ -91,7 +91,9 @@ function buildOrderedPlannerPromptObject(snapshot: OrderedPlannerPromptSnapshot)
 
 /**
  * 确定性保序序列化 Planner 模型输入（单一权威源）：顶层键序固定为
- * version -> staticContext(plan, scope, assets, testItems) -> dynamicState(headerMeta, coverage, leads, boards, budgets, advisoryBrief?, scratchpad?, remainingDynamicItems)。
+ * version -> staticContext(plan, scope, assets, testItems)
+ * -> dynamicState(coverage, leads, boards, budgets, advisoryBrief?, scratchpad?, remainingDynamicItems, headerMeta)。
+ * 逐轮易变的 headerMeta（authoritySeq/createdAt/totals/修订号/摘要）严格后置，使跨轮公共前缀能越过稳定的覆盖/线索/看板段。
  * 段内叶对象使用 canonicalJson 保证跨进程逐字节一致，但绝不依赖其对顶层键的字母序重排。
  */
 export function serializeOrderedPlannerPrompt(snapshot: OrderedPlannerPromptSnapshot): string {
@@ -106,7 +108,6 @@ export function serializeOrderedPlannerPrompt(snapshot: OrderedPlannerPromptSnap
       ["testItems", canonical(ordered.staticContext.testItems)],
     ])],
     ["dynamicState", serializeObject([
-      ["headerMeta", canonical(dynamicState.headerMeta)],
       ["coverage", canonical(dynamicState.coverage)],
       ["leads", canonical(dynamicState.leads)],
       ["boards", canonical(dynamicState.boards)],
@@ -114,6 +115,7 @@ export function serializeOrderedPlannerPrompt(snapshot: OrderedPlannerPromptSnap
       ...(dynamicState.advisoryBrief !== undefined ? [["advisoryBrief", canonical(dynamicState.advisoryBrief)] as const] : []),
       ...(dynamicState.scratchpad !== undefined ? [["scratchpad", canonical(dynamicState.scratchpad)] as const] : []),
       ["remainingDynamicItems", canonical(dynamicState.remainingDynamicItems)],
+      ["headerMeta", canonical(dynamicState.headerMeta)],
     ])],
   ]);
 }
