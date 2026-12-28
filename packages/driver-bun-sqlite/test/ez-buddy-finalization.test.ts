@@ -313,3 +313,80 @@ test("成功Solver final与Reviewer Job自然清空执行指针后可以封板",
     expect(await f.driver.get("SELECT active_run_ref FROM eb_jobs WHERE job_id=?", execution.jobId)).toEqual({ active_run_ref: null });
   });
 }, 60_000);
+
+test("manual_review unknown Reviewer 残余处置后可封板且封板来源清单排除未审核 review/report", async () => {
+  await withEbAuthority(async f => {
+    const ready = await prepareSuccessfulReview(f);
+    const { p, local, report, accepted, query, snapshot, input, execution } = ready;
+    const begun = await local.dispatch("eb.review.execution.begin", local.host, {
+      engagementId: p.engagementId, requestId: uuidv7(), executionId: input.executionId, execution,
+    });
+    await local.dispatch("eb.review.execution.unknown", local.host, {
+      engagementId: p.engagementId, requestId: uuidv7(), executionId: input.executionId,
+      expectedRevision: begun.revision, reason: "Reviewer 输出缺少 JSON",
+    });
+    const reviewerStop = await claimEbStop(local, { execution });
+    await local.dispatch("eb.execution.reconcile", local.host, signEbPhysical("eb.execution.reconcile", {
+      ...await currentEbManager(local),
+      requestId: uuidv7(),
+      fence: execution.fence,
+      effectId: reviewerStop.target.effectId,
+      claimRef: reviewerStop.claim.claimRef,
+      observation: await physicalProof(local, { state: "unbound" }, "absent"),
+      outcome: "cancelled",
+    }));
+    const manager = await currentEbManager(local);
+    const solverTarget = { ...manager, effectId: String(accepted.stopEffectId), runId: report.execution.fence.runId, kind: "stop" as const, fence: report.execution.fence };
+    const solverClaim = await local.dispatch("eb.effect.claim", local.host, { ...solverTarget, requestId: uuidv7() });
+    const proof = await physicalProof(local);
+    await local.dispatch("eb.effect.ack", local.host, signEbPhysical("eb.effect.ack", {
+      ...solverTarget, requestId: uuidv7(), claimRef: solverClaim.claimRef, physicalIdentity: { state: "unbound" }, status: "applied" as const, proof,
+    }));
+
+    const planner = await prepareDecisionFor(f, p, "seal_ready");
+    const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
+    const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
+    await ackEbEffect(local, plannerStop.target, plannerStop.claim);
+
+    let control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const preBefore = await local.dispatch("eb.finalization.preflight", p.host, {
+      engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration,
+    });
+    expect(preBefore.blockers.some((b: string) => b.includes(`独立审核执行尚未收敛：${input.executionId}`))).toBe(true);
+
+    for (const residual of preBefore.residuals.filter((x: { kind: string; dispositionStatus: string }) => x.kind === "terminal" && x.dispositionStatus === "not_disposed")) {
+      control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+      await local.dispatch("eb.residual.disposition", f.operator, {
+        engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: control.revision,
+        kind: residual.kind, subjectId: residual.subjectId, subjectRevision: residual.subjectRevision,
+        reason: "Reviewer 输出无效进入 manual_review，操作员保留限制披露",
+        evidenceRefs: [snapshot.reportArtifactRef],
+        limitations: ["该分派未经完整独立审核，不纳入已验证主体"],
+        approvedPolicyDigest: digest({ policy: "manual-review-seal-test" }), expiresAt: null,
+      });
+    }
+
+    control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const preAfter = await local.dispatch("eb.finalization.preflight", p.host, {
+      engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration,
+    });
+    expect(preAfter.blockers).toEqual([]);
+
+    const sealed = await local.dispatch("eb.finalization.seal", p.host, {
+      requestId: "封板请求:manual_review残余处置", expectedRevision: control.revision, engagementId: p.engagementId,
+      executionGeneration: control.executionGeneration, scopeRevision: planner.request.decision.scopeRevision,
+      taskManifestRevision: planner.request.decision.planRevision,
+      candidateIntakeWatermark: preAfter.candidateIntakeWatermark,
+      dispositionWatermark: preAfter.dispositionWatermark,
+      residualManifestDigest: preAfter.residualManifestDigest,
+      plannerDecisionRef: plannerReceipt.decisionId,
+    });
+    expect(sealed).toMatchObject({ phase: "source_set_frozen", launchGate: "closed" });
+
+    const source = await local.dispatch("eb.source.query", p.host, { engagementId: p.engagementId, executionGeneration: control.executionGeneration });
+    const reviewEntry = source.entries.find((e: { kind: string; sourceId: string }) => e.kind === "review" && e.sourceId === query.reviewCaseId);
+    const reportEntry = source.entries.find((e: { kind: string; sourceId: string }) => e.kind === "report" && e.sourceId === `${snapshot.reportId}@${snapshot.reportRevision}`);
+    expect(reviewEntry?.inclusion).toBe("excluded");
+    expect(reportEntry?.inclusion).toBe("excluded");
+  });
+}, 60_000);

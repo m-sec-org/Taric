@@ -203,11 +203,20 @@ async function validatePhysicalAndSpool(tx: EbTransaction, engagementId: string,
     engagementId,
   );
   if (unfinishedAssignment) throw new DomainError("conflict", `分工尚未完成审核决策：${unfinishedAssignment.assignment_id}`);
-  const unfinishedReviewer = await tx.sql.get<{ execution_id: string }>(
-    "SELECT execution_id FROM eb_reviewer_executions WHERE engagement_id=? AND status IN ('begun','unknown') LIMIT 1",
+  const unfinishedReviewers = await tx.sql.all<{ execution_id: string; review_case_id: string; status: string; case_phase: string | null }>(
+    "SELECT r.execution_id,r.review_case_id,r.status,c.phase AS case_phase FROM eb_reviewer_executions r LEFT JOIN eb_review_cases c ON c.engagement_id=r.engagement_id AND c.review_case_id=r.review_case_id WHERE r.engagement_id=? AND r.status IN ('begun','unknown') ORDER BY r.execution_id",
     engagementId,
   );
-  if (unfinishedReviewer) throw new DomainError("conflict", `独立审核执行尚未收敛：${unfinishedReviewer.execution_id}`);
+  for (const reviewer of unfinishedReviewers) {
+    if (
+      reviewer.status === "unknown"
+      && (reviewer.case_phase === "manual_review" || reviewer.case_phase === "cancelled")
+      && disposed.has(reviewer.review_case_id)
+    ) {
+      continue;
+    }
+    throw new DomainError("conflict", `独立审核执行尚未收敛：${reviewer.execution_id}`);
+  }
 }
 
 async function sourceWatermarks(tx: EbTransaction, engagementId: string): Promise<EbSourceWatermarks> {
@@ -283,12 +292,41 @@ async function buildSourceEntries(tx: EbTransaction, engagementId: string, gener
   for (const row of await tx.sql.all<{ session_id: string; sequence: number; content_hash: string }>("SELECT session_id,sequence,content_hash FROM eb_history_segments WHERE engagement_id=? AND branch_id='main' ORDER BY session_id,sequence", engagementId)) {
     push(`${row.session_id}:main:${row.sequence}`, "history", String(row.sequence), row.content_hash, [], "included", "连续历史原文");
   }
-  for (const subject of await residualState(tx, engagementId, now)) if (subject.kind === "action" && subject.originalStatus === "unknown") {
-    const target = entries.find(entry => entry.sourceId === subject.subjectId && entry.kind === "admission");
-    if (target && subject.disposition !== null) {
-      target.inclusion = "excluded";
-      target.reason = "操作员保留未知事实并披露限制";
-      target.evidenceRefs = subject.disposition.evidenceRefs;
+  const excludedReviewCaseIds = new Set<string>();
+  const excludedAssignmentIds = new Set<string>();
+  for (const subject of await residualState(tx, engagementId, now)) {
+    if (subject.disposition === null) continue;
+    if (subject.kind === "action" && subject.originalStatus === "unknown") {
+      const target = entries.find(entry => entry.sourceId === subject.subjectId && entry.kind === "admission");
+      if (target) {
+        target.inclusion = "excluded";
+        target.reason = "操作员保留未知事实并披露限制";
+        target.evidenceRefs = subject.disposition.evidenceRefs;
+      }
+    } else if (subject.kind === "terminal" && (subject.originalStatus === "manual_review" || subject.originalStatus === "cancelled")) {
+      const reviewTarget = entries.find(entry => entry.sourceId === subject.subjectId && entry.kind === "review" && entry.inclusion === "included");
+      if (reviewTarget) {
+        reviewTarget.inclusion = "excluded";
+        reviewTarget.reason = "操作员已显式处置未收敛审核并披露限制";
+        reviewTarget.evidenceRefs = subject.disposition.evidenceRefs;
+        excludedReviewCaseIds.add(subject.subjectId);
+      }
+      if (entries.some(entry => entry.sourceId === subject.subjectId && entry.kind === "assignment")) {
+        excludedAssignmentIds.add(subject.subjectId);
+      }
+    }
+  }
+  if (excludedReviewCaseIds.size > 0 || excludedAssignmentIds.size > 0) {
+    for (const reviewCase of await tx.sql.all<{ review_case_id: string; assignment_id: string; report_id: string; report_revision: number }>(
+      "SELECT review_case_id,assignment_id,report_id,report_revision FROM eb_review_cases WHERE engagement_id=?",
+      engagementId,
+    )) {
+      if (!excludedReviewCaseIds.has(reviewCase.review_case_id) && !excludedAssignmentIds.has(reviewCase.assignment_id)) continue;
+      const reportTarget = entries.find(entry => entry.kind === "report" && entry.sourceId === `${reviewCase.report_id}@${reviewCase.report_revision}` && entry.inclusion === "included");
+      if (reportTarget) {
+        reportTarget.inclusion = "excluded";
+        reportTarget.reason = "所属分派进入人工复核或取消且已显式处置，报告不纳入已验证主体而保留于限制披露";
+      }
     }
   }
   entries.sort((left, right) => JSON.stringify([left.kind, left.sourceId, left.revision]) < JSON.stringify([right.kind, right.sourceId, right.revision]) ? -1 : 1);

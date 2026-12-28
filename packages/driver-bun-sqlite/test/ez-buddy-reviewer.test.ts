@@ -474,3 +474,109 @@ test("reconcile 释放 retester 与 board 任务行", async () => {
     }
   });
 }, 30_000);
+
+test("manual_review 残余显式处置后解除 unknown Reviewer 封板死锁并排除未审核报告，begun 仍阻断", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const r = await ready(f);
+    const begun = await f.dispatch("eb.review.execution.begin", f.host, {
+      engagementId: f.engagementId,
+      requestId: uuidv7(),
+      executionId: r.input.executionId,
+      execution: r.execution,
+    });
+    await f.dispatch("eb.review.execution.unknown", f.host, {
+      engagementId: f.engagementId,
+      requestId: uuidv7(),
+      executionId: r.input.executionId,
+      expectedRevision: begun.revision,
+      reason: "模型缺少 JSON 结果",
+    });
+    const { claimEbStop, physicalProof, signEbPhysical } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const stop = await claimEbStop(f, { execution: r.execution });
+    const reconcile = signEbPhysical("eb.execution.reconcile", {
+      ...await currentEbManager(f),
+      requestId: uuidv7(),
+      fence: r.execution.fence,
+      effectId: stop.target.effectId,
+      claimRef: stop.claim.claimRef,
+      observation: await physicalProof(f, { state: "unbound" }, "absent"),
+      outcome: "cancelled",
+    });
+    await f.dispatch("eb.execution.reconcile", f.host, reconcile);
+    // 确认 Solver 原执行也已物理停止（与真实场景一致：report.accept 后宿主已停止 Solver 容器）
+    const solverFence = r.snapshot.solverFence;
+    const solverLaunch = await f.driver.get(
+      "SELECT fence_body,manager_epoch,identity_body,identity_hash FROM eb_runtime_effects WHERE engagement_id=? AND run_id=? AND kind='launch'",
+      f.engagementId, solverFence.runId,
+    );
+    if (solverLaunch) {
+      const updatedStop = await f.driver.run(
+        "UPDATE eb_runtime_effects SET status='applied',receipt_ref=?,applied_at=? WHERE engagement_id=? AND run_id=? AND attempt_id=? AND kind='stop'",
+        `receipt:${uuidv7()}`, new Date().toISOString(), f.engagementId, solverFence.runId, solverFence.attemptId,
+      );
+      if (updatedStop.changes === 0) {
+        await f.driver.run(
+          "INSERT INTO eb_runtime_effects(effect_id,engagement_id,assignment_id,run_id,attempt_id,fence_body,kind,status,manager_epoch,request_revision,identity_body,identity_hash,idempotency_key,receipt_ref,applied_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          uuidv7(), f.engagementId, r.snapshot.assignmentId, solverFence.runId, solverFence.attemptId, solverLaunch.fence_body,
+          "stop", "applied", solverLaunch.manager_epoch, 1, solverLaunch.identity_body, solverLaunch.identity_hash,
+          `stop:${solverFence.attemptId}`, `receipt:${uuidv7()}`, new Date().toISOString(),
+        );
+      }
+    }
+
+    // 1) 未处置 manual_review 残余前，preflight 必须继续阻断（fail-closed）
+    let control = await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId });
+    const preBefore = await f.dispatch("eb.finalization.preflight", f.host, {
+      engagementId: f.engagementId,
+      expectedRevision: control.revision,
+      executionGeneration: control.executionGeneration,
+    });
+    expect(preBefore.blockers).toContain(`conflict:独立审核执行尚未收敛：${r.input.executionId}`);
+
+    // 2) 显式处置 assignment 与 review_case 两个 terminal 残余
+    for (const residual of preBefore.residuals.filter((x: { kind: string; dispositionStatus: string }) => x.kind === "terminal" && x.dispositionStatus === "not_disposed")) {
+      control = await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId });
+      await f.dispatch("eb.residual.disposition", f.operator, {
+        engagementId: f.engagementId,
+        requestId: uuidv7(),
+        expectedRevision: control.revision,
+        kind: residual.kind,
+        subjectId: residual.subjectId,
+        subjectRevision: residual.subjectRevision,
+        reason: "Reviewer 输出无效进入 manual_review，操作员保留限制披露",
+        evidenceRefs: [r.snapshot.reportArtifactRef],
+        limitations: ["该分派未经完整独立审核，不纳入已验证主体"],
+        approvedPolicyDigest: sha({ policy: "manual-review-unblock-test" }),
+        expiresAt: null,
+      });
+    }
+
+    // 3) 处置后 preflight 不再因该 unknown Reviewer 阻断
+    control = await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId });
+    const preAfter = await f.dispatch("eb.finalization.preflight", f.host, {
+      engagementId: f.engagementId,
+      expectedRevision: control.revision,
+      executionGeneration: control.executionGeneration,
+    });
+    expect(preAfter.blockers.some((b: string) => b.includes("独立审核执行尚未收敛"))).toBe(false);
+    expect(preAfter.blockers.some((b: string) => b.startsWith("residual_incomplete:"))).toBe(false);
+
+    // 4) 若存在 status='begun' 的 Reviewer 执行，即使 review_case 已处置仍必须阻断
+    await f.driver.run(
+      "UPDATE eb_reviewer_executions SET status='begun' WHERE engagement_id=? AND execution_id=?",
+      f.engagementId,
+      r.input.executionId,
+    );
+    const preBegun = await f.dispatch("eb.finalization.preflight", f.host, {
+      engagementId: f.engagementId,
+      expectedRevision: control.revision,
+      executionGeneration: control.executionGeneration,
+    });
+    expect(preBegun.blockers.some((b: string) => b.includes(`独立审核执行尚未收敛：${r.input.executionId}`))).toBe(true);
+    await f.driver.run(
+      "UPDATE eb_reviewer_executions SET status='unknown' WHERE engagement_id=? AND execution_id=?",
+      f.engagementId,
+      r.input.executionId,
+    );
+  });
+}, 30_000);
