@@ -221,6 +221,30 @@ export async function reconcileExecution(tx: EbTransaction, principal: EbPrincip
       if (cancelled) await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
     }
   }
+  // Review 物理确认后的收口：
+  // - 若尚未开始审核执行（无 eb_reviewer_executions 且无 eb_provider_requests 记录），安全重入队以便下一轮重新 claim；
+  // - 若已开始审核执行或已发起 Provider 请求，fail-closed 标记 failed/unknown 并转入 manual_review，严禁重放 Provider。
+  const reviewJob = await tx.sql.get<{ job_id: string; status: string }>("SELECT job_id,status FROM eb_jobs WHERE engagement_id=? AND active_run_ref=? AND kind='review'", principal.engagementId, request.fence.runId);
+  if (reviewJob && reviewJob.status !== "completed") {
+    const reviewerRows = await tx.sql.all<{ execution_id: string; review_case_id: string; assignment_id: string; status: string }>("SELECT execution_id,review_case_id,assignment_id,status FROM eb_reviewer_executions WHERE engagement_id=? AND job_id=?", principal.engagementId, reviewJob.job_id);
+    const hasProviderRequest = await tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND job_id=? LIMIT 1", principal.engagementId, reviewJob.job_id);
+    if (reviewerRows.length === 0 && !hasProviderRequest) {
+      await tx.sql.run("UPDATE eb_jobs SET status='queued',active_run_ref=NULL,next_attempt_at=NULL WHERE job_id=? AND status<>'completed'", reviewJob.job_id);
+    } else {
+      await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL,next_attempt_at=NULL WHERE job_id=? AND status<>'completed'", reviewJob.job_id);
+      for (const rev of reviewerRows) {
+        if (rev.status === "begun") {
+          await tx.sql.run("UPDATE eb_reviewer_executions SET status='unknown',revision=revision+1,updated_at=? WHERE engagement_id=? AND execution_id=? AND status='begun'", now, principal.engagementId, rev.execution_id);
+        }
+        await tx.sql.run("UPDATE eb_review_cases SET phase='manual_review' WHERE review_case_id=? AND engagement_id=?", rev.review_case_id, principal.engagementId);
+        await tx.sql.run("UPDATE eb_assignments SET phase='manual_review',revision=revision+1 WHERE assignment_id=? AND engagement_id=?", rev.assignment_id, principal.engagementId);
+      }
+    }
+  }
+  const otherJob = await tx.sql.get<{ job_id: string; status: string }>("SELECT job_id,status FROM eb_jobs WHERE engagement_id=? AND active_run_ref=? AND kind IN ('retester','board')", principal.engagementId, request.fence.runId);
+  if (otherJob && otherJob.status !== "completed") {
+    await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL,next_attempt_at=NULL WHERE job_id=? AND status<>'completed'", otherJob.job_id);
+  }
   return rememberRequest(tx, principal, op, request, { executionTerminal: true, launchAllowed: false, receiptRef: row.receipt_ref!, runStatus });
 }
 async function hasCleanupReceipt(sql: AuthoritySqlDriver, row: EffectRow): Promise<boolean> {

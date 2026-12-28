@@ -375,3 +375,102 @@ test("requireCurrentPhysicalStop 接受合法 inherit_readonly 证明并拒绝�
   await expect(requireCurrentPhysicalStop(tx, principal, assignmentId, fence, { ...validStop, processGroupExited: false })).rejects.toMatchObject({ code: "invalid_receipt" });
   await expect(requireCurrentPhysicalStop(tx, principal, assignmentId, fence, { ...validStop, treeExited: false })).rejects.toMatchObject({ code: "invalid_receipt" });
 });
+
+test("reconcile 对未开始执行的 review 任务安全重入队并允许重新 claim", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const r = await ready(f);
+    const { claimEbStop, physicalProof, signEbPhysical } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const stop = await claimEbStop(f, { execution: r.execution });
+    const reconcile = signEbPhysical("eb.execution.reconcile", {
+      ...await currentEbManager(f),
+      requestId: uuidv7(),
+      fence: r.execution.fence,
+      effectId: stop.target.effectId,
+      claimRef: stop.claim.claimRef,
+      observation: await physicalProof(f, { state: "unbound" }, "absent"),
+      outcome: "cancelled",
+    });
+    expect(await f.dispatch("eb.execution.reconcile", f.host, reconcile)).toMatchObject({ executionTerminal: true, runStatus: "cancelled" });
+    const jobRow = await f.driver.get("SELECT status,active_run_ref,next_attempt_at FROM eb_jobs WHERE job_id=?", r.execution.jobId);
+    expect(jobRow).toEqual({ status: "queued", active_run_ref: null, next_attempt_at: null });
+    const caseRow = await f.driver.get("SELECT phase FROM eb_review_cases WHERE review_case_id=?", r.query.reviewCaseId);
+    expect(caseRow.phase).toBe("awaiting_audit");
+    // 重新 claim 必须成功并生成新的 Run
+    const nextExecution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: r.execution.jobId });
+    expect(nextExecution.fence.runId).not.toBe(r.execution.fence.runId);
+    expect((await f.driver.get("SELECT status,active_run_ref FROM eb_jobs WHERE job_id=?", r.execution.jobId))).toEqual({ status: "running", active_run_ref: nextExecution.fence.runId });
+  });
+}, 30_000);
+
+test("reconcile 对已开始执行的 review 任务 fail-closed 标记 unknown 与 manual_review 禁止重放", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const r = await ready(f);
+    await f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.input.executionId, execution: r.execution });
+    const { claimEbStop, physicalProof, signEbPhysical } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const stop = await claimEbStop(f, { execution: r.execution });
+    const reconcile = signEbPhysical("eb.execution.reconcile", {
+      ...await currentEbManager(f),
+      requestId: uuidv7(),
+      fence: r.execution.fence,
+      effectId: stop.target.effectId,
+      claimRef: stop.claim.claimRef,
+      observation: await physicalProof(f, { state: "unbound" }, "absent"),
+      outcome: "cancelled",
+    });
+    expect(await f.dispatch("eb.execution.reconcile", f.host, reconcile)).toMatchObject({ executionTerminal: true, runStatus: "cancelled" });
+    const jobRow = await f.driver.get("SELECT status,active_run_ref,next_attempt_at FROM eb_jobs WHERE job_id=?", r.execution.jobId);
+    expect(jobRow).toEqual({ status: "failed", active_run_ref: null, next_attempt_at: null });
+    const revRow = await f.driver.get("SELECT status FROM eb_reviewer_executions WHERE engagement_id=? AND execution_id=?", f.engagementId, r.input.executionId);
+    expect(revRow.status).toBe("unknown");
+    const caseRow = await f.driver.get("SELECT phase FROM eb_review_cases WHERE review_case_id=?", r.query.reviewCaseId);
+    expect(caseRow.phase).toBe("manual_review");
+    const assignRow = await f.driver.get("SELECT phase FROM eb_assignments WHERE assignment_id=?", r.snapshot.assignmentId);
+    expect(assignRow.phase).toBe("manual_review");
+  });
+}, 30_000);
+
+test("reconcile 释放 retester 与 board 任务行", async () => {
+  await withEbAuthority(async (f: Fixture) => {
+    const { claimEbStop, physicalProof, readyEbAuthority, signEbPhysical } = await import("../../core/test/helpers/ez-buddy.mjs");
+    await readyEbAuthority(f);
+    for (const [kind, role, extra, needsApproval] of [
+      ["retester", "retester", { isolation: { isolationProfile: "clean_verify", inheritCookies: false, inheritSession: false, inheritFilesystem: false } }, true],
+      ["board", "board", {}, false],
+    ] as const) {
+      const auth = await f.dispatch("eb.processing.authorize", f.operator, {
+        engagementId: f.engagementId,
+        requestId: uuidv7(),
+        roles: [role],
+        sourceRefs: [],
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        budget: { tokens: 1000, bytes: 10000, costMicros: 1000, currency: "USD" },
+        policyDigest: policyDigest,
+        ...(needsApproval ? { approvalRef: "测试批准模型" } : {}),
+      });
+      const input = { source: `reconcile-${kind}`, ...extra };
+      const job = await f.dispatch("eb.job.enqueue", f.host, {
+        engagementId: f.engagementId,
+        requestId: uuidv7(),
+        kind,
+        input,
+        inputDigest: sha(input),
+        processingAuthorizationRef: auth.processingAuthorizationRef,
+        budget: { tokens: 1000, bytes: 10000, costMicros: 1000, currency: "USD" },
+      });
+      const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: job.jobId });
+      const stop = await claimEbStop(f, { execution });
+      const reconcile = signEbPhysical("eb.execution.reconcile", {
+        ...await currentEbManager(f),
+        requestId: uuidv7(),
+        fence: execution.fence,
+        effectId: stop.target.effectId,
+        claimRef: stop.claim.claimRef,
+        observation: await physicalProof(f, { state: "unbound" }, "absent"),
+        outcome: "cancelled",
+      });
+      expect(await f.dispatch("eb.execution.reconcile", f.host, reconcile)).toMatchObject({ executionTerminal: true, runStatus: "cancelled" });
+      const jobRow = await f.driver.get("SELECT status,active_run_ref,next_attempt_at FROM eb_jobs WHERE job_id=?", job.jobId);
+      expect(jobRow).toEqual({ status: "failed", active_run_ref: null, next_attempt_at: null });
+    }
+  });
+}, 30_000);
