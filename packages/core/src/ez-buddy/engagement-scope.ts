@@ -150,9 +150,11 @@ export async function commitPlan(tx: EbTransaction, actor: EbPrincipal, input: C
     if (!item || item.applicableAssetIds.some(a => !scope.assetIds.includes(a)) || !scope.allowedActionCategories.includes(item.actionCategory) || scope.forbiddenActions.includes(item.actionCategory)) throw new DomainError("validation_error", "计划测试项不存在或不满足当前范围");
     testItemVersions[id] = (await tx.sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE test_item_id=?", id))!.version;
   }
+  // 费率只能来自部署批准清单：丢弃输入携带的 providerRates / providerRatesByRole，按角色批准逐个写入已批准费率。
   const keyedRoles = Object.keys(input.revision.providerApprovals ?? {});
-  const providerRatesByRole = Object.fromEntries(approvedEntries.slice(1).map((entry, index) => [keyedRoles[index], { ...entry.rates }]));
-  const plan = { ...input.revision, providerRates: { ...approved.rates }, ...(keyedRoles.length ? { providerRatesByRole } : {}), planRevision: uuidv7(), scopeRevision: scope.scopeRevision, assetVersions, testItemVersions };
+  const { providerRates: _inputRates, providerRatesByRole: _inputRatesByRole, ...revision } = input.revision as CommitTestPlanInput["revision"] & Partial<Pick<TestPlanRevision, "providerRates" | "providerRatesByRole">>;
+  const providerRatesByRole = Object.fromEntries(approvedEntries.slice(1).map((entry, index) => [keyedRoles[index]!, { ...entry.rates }]));
+  const plan = { ...revision, providerRates: { ...approved.rates }, providerRatesByRole, planRevision: uuidv7(), scopeRevision: scope.scopeRevision, assetVersions, testItemVersions };
   await tx.sql.run("INSERT INTO eb_test_plans(plan_revision,engagement_id,body) VALUES(?,?,?)", plan.planRevision, actor.engagementId, JSON.stringify(plan));
   metadata.currentPlanRevision = plan.planRevision;
   return { plan };

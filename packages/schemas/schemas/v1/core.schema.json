@@ -2256,6 +2256,12 @@
         "providerApproval": {
           "$ref": "#/$defs/ebProviderApproval"
         },
+        "providerRatesByRole": {
+          "type": "object",
+          "additionalProperties": false,
+          "maxProperties": 0,
+          "description": "输入不得携带费率：仅允许空占位（存量计划回传），费率一律取自部署批准清单。"
+        },
         "providerApprovals": {
           "type": "object",
           "additionalProperties": false,
@@ -2276,67 +2282,6 @@
             "$ref": "#/$defs/ebProviderApproval"
           }
         }
-        },
-        "providerRatesByRole": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-          "planner": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
-            },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "solver": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
-            },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "reviewer": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
-            },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "retester": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
-            },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "observer": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
-            },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          }
-          }
         },
         "concurrencyLimit": {
           "type": "integer",

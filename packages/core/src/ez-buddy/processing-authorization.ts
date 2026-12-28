@@ -92,7 +92,7 @@ export async function validatePlannerPolicy(tx: EbTransaction, engagementId: str
   const limits = { tokens: plan.budgets.tokenLimit, bytes: plan.budgets.bytesLimit, costMicros: plan.budgets.costLimitMicros, currency: plan.budgets.currency };
   const check = (value: EbProcessingAuthorizeRequest, role: string) => {
     providerLimits(value.budget);
-    if (Date.parse(value.expiresAt) <= now || Date.parse(value.expiresAt) > Math.min(Date.parse(plan.budgets.deadlineAt), Date.parse(scope.validUntil!)) || value.approvalRef !== plan.providerApproval.approvalRef || !budgetWithin(value.budget, limits)) throw new DomainError("authorization_error", "Planner 关联授权的模型、期限或预算无效");
+    if (Date.parse(value.expiresAt) <= now || Date.parse(value.expiresAt) > Math.min(Date.parse(plan.budgets.deadlineAt), Date.parse(scope.validUntil!)) || value.approvalRef !== planApprovalFor(plan, role).approvalRef || !budgetWithin(value.budget, limits)) throw new DomainError("authorization_error", "Planner 关联授权的模型、期限或预算无效");
   };
   check(authorization, "planner");
   const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, policy.solverProcessingAuthorizationRef);
