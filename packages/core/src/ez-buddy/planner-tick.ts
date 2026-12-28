@@ -5,7 +5,7 @@ import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { priorRequest, rememberRequest, assertActiveEngagement, type JobRow } from "./processing-authorization.js";
-import { countOccupiedSolverJobs } from "./planner-capacity.js";
+import { countOccupiedSolverJobs, promoteDeferredSolverJobs } from "./planner-capacity.js";
 import { plannerSnapshot, plannerAuthorizationContext, plannerBudgetItems, validateAdvisoryBrief, validatePlannerScratchpad } from "./planner-snapshot.js";
 import { productEngagement } from "./engagement.js";
 import { queryPlan, queryScope } from "./engagement-scope.js";
@@ -244,6 +244,7 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
       state.pending_job_id = null;
     }
   }
+  await promoteDeferredSolverJobs(tx.sql, principal.engagementId, plan.concurrencyLimit, jobs);
   if (!due) return hold("not_due");
   if (state && sameIdentity && now < state.lease_until) return hold("lease_busy");
   if (!state) {
@@ -269,6 +270,7 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     const cancelled = await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_assignments WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
     if (cancelled) await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
   }
+  await promoteDeferredSolverJobs(tx.sql, principal.engagementId, plan.concurrencyLimit, jobs);
   const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200, ...(request.advisoryBrief !== undefined ? { advisoryBrief: request.advisoryBrief } : {}), ...(request.scratchpad !== undefined ? { scratchpad: request.scratchpad } : {}) }, config);
   const header = snapshot.header as unknown as PlannerSnapshotHeader;
   let retryRoot: string | null = null;

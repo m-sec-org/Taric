@@ -347,3 +347,152 @@ test("I4: switch_model_profile 拒绝与花名册成员当前绑定不一致的 
     expect(member).toEqual({ model_profile_ref: "solver-fast", revision: 1 });
   });
 });
+
+test("deferred_queued 在并发槽位空闲时按 FIFO 提升为 queued/executing（含 not_due、due 与 dead-solver 同 tick 清理）", async () => {
+  await withEbAuthority(async (f: any) => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 3, assetCount: 1 });
+    const assetId = p.assets.assets[0].assetId;
+    const shards = Array.from({ length: 5 }, (_, i) => makeShard(assetId, i, { workGroupId: "wg-promote" }));
+    let seededJobId = "";
+    const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive_batch", {
+      content: {
+        kind: "dispatch_adaptive_batch",
+        targets: [],
+        reason: "批量下发 5 片验证 deferred_queued FIFO 提升",
+        workGroupId: "wg-promote",
+        shards,
+      },
+      afterClaim: async (_f: any, pp: any) => {
+        seededJobId = await seedOccupiedSolver(_f, pp);
+      },
+    }, queued);
+    const receipt = await f.dispatch("eb.planner.commit", p.host, request);
+    expect(receipt.effect.readyCount).toBe(2);
+    expect(receipt.effect.deferredCount).toBe(3);
+
+    const shardRows = receipt.effect.shards as Array<{ shardIndex: number; jobId: string; assignmentId: string; dispatchState: string }>;
+    const ready0 = shardRows[0]!;
+    const ready1 = shardRows[1]!;
+    const deferredSorted = [...shardRows.slice(2)].sort((a, b) => a.jobId.localeCompare(b.jobId));
+    const [d0, d1, d2] = deferredSorted as [typeof shardRows[number], typeof shardRows[number], typeof shardRows[number]];
+
+    const beforeD0 = await f.driver.get<{ phase: string; revision: number }>(
+      "SELECT phase,revision FROM eb_assignments WHERE assignment_id=?",
+      d0.assignmentId,
+    );
+    expect(beforeD0?.phase).toBe("queued");
+
+    // 停掉原 planner run 但保留 next_tick_at 在未来（触发 not_due）
+    const plannerLaunch = await f.driver.get(
+      "SELECT fence_body,manager_epoch,identity_body,identity_hash FROM eb_runtime_effects WHERE engagement_id=? AND run_id=? AND kind='launch'",
+      p.engagementId,
+      request.execution.fence.runId,
+    );
+    await f.driver.run(
+      "INSERT INTO eb_runtime_effects(effect_id,engagement_id,assignment_id,run_id,attempt_id,fence_body,kind,status,manager_epoch,request_revision,identity_body,identity_hash,idempotency_key,receipt_ref,applied_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      uuidv7(), p.engagementId, null, request.execution.fence.runId, request.execution.fence.attemptId, plannerLaunch.fence_body,
+      "stop", "applied", plannerLaunch.manager_epoch, receipt.currentControlRevision, plannerLaunch.identity_body, plannerLaunch.identity_hash,
+      `stop:${request.execution.fence.attemptId}`, `receipt:${uuidv7()}`, new Date().toISOString(),
+    );
+    await f.driver.run(
+      "UPDATE eb_planner_schedule SET pending_job_id=NULL WHERE engagement_id=?",
+      p.engagementId,
+    );
+
+    // 释放 1 个并发槽位（seeded solver 终态），occupied 降至 2 < 3
+    await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", seededJobId);
+
+    // 1) 在 not_due 时调用 eb.planner.tick：仍应返回 hold(not_due)，且只按 FIFO 提升 1 个 deferred_queued（d0）
+    const ctrl1 = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const auth1 = await p.call("eb.processing.authorize", p.authorizationInput);
+    const tickNotDue = await f.dispatch("eb.planner.tick", p.host, {
+      version: "eb.planner.tick/1",
+      engagementId: p.engagementId,
+      requestId: uuidv7(),
+      managerEpoch: ctrl1.managerEpoch,
+      recoveryIncarnation: ctrl1.recoveryIncarnation,
+      executionGeneration: ctrl1.executionGeneration,
+      processingAuthorizationRef: auth1.processingAuthorizationRef,
+      policyDigest: p.authorizationInput.policyDigest,
+    });
+    expect(tickNotDue).toMatchObject({ outcome: "hold", reason: "not_due" });
+
+    const jobD0 = await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", d0.jobId);
+    const jobD1 = await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", d1.jobId);
+    const jobD2 = await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", d2.jobId);
+    expect(jobD0?.status).toBe("queued");
+    expect(jobD1?.status).toBe("deferred_queued");
+    expect(jobD2?.status).toBe("deferred_queued");
+
+    const afterD0 = await f.driver.get<{ phase: string; revision: number }>(
+      "SELECT phase,revision FROM eb_assignments WHERE assignment_id=?",
+      d0.assignmentId,
+    );
+    expect(afterD0).toEqual({ phase: "executing", revision: beforeD0!.revision + 1 });
+
+    const occupiedAfter1 = await f.driver.get<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='solver' AND status IN ('queued','running')",
+      p.engagementId,
+    );
+    expect(occupiedAfter1?.count).toBe(3);
+
+    // 被提升的 d0 现在可以被 eb.job.claim 正常领取
+    const claimedD0 = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: d0.jobId });
+    expect(claimedD0.jobId).toBe(d0.jobId);
+
+    // 2) 推进时钟至 due，释放 1 个槽位（ready0 完成），再把 running 的 d0 标为 dead work_run + stop=applied，
+    //    验证同 tick 内 dead-solver 清理 + 剩余 2 个 deferred_queued（d1、d2）同时提升并触发 capacity_full
+    await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", ready0.jobId);
+    await f.driver.run("UPDATE eb_assignments SET phase='verified_complete' WHERE assignment_id=?", ready0.assignmentId);
+
+    const d0Launch = await f.driver.get(
+      "SELECT fence_body,manager_epoch,identity_body,identity_hash FROM eb_runtime_effects WHERE engagement_id=? AND run_id=? AND kind='launch'",
+      p.engagementId,
+      claimedD0.fence.runId,
+    );
+    await f.driver.run(
+      "UPDATE work_runs SET status='failed' WHERE run_id=?",
+      claimedD0.fence.runId,
+    );
+    await f.driver.run(
+      "INSERT INTO eb_runtime_effects(effect_id,engagement_id,assignment_id,run_id,attempt_id,fence_body,kind,status,manager_epoch,request_revision,identity_body,identity_hash,idempotency_key,receipt_ref,applied_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      uuidv7(), p.engagementId, d0.assignmentId, claimedD0.fence.runId, claimedD0.fence.attemptId, d0Launch.fence_body,
+      "stop", "applied", d0Launch.manager_epoch, ctrl1.controlRevision, d0Launch.identity_body, d0Launch.identity_hash,
+      `stop:${claimedD0.fence.attemptId}`, `receipt:${uuidv7()}`, new Date().toISOString(),
+    );
+
+    // 再确认 ready1 也存在（当前活跃仅 ready1 = 1，释放出 2 个槽位刚好提升 d1 和 d2）
+    expect((await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", ready1.jobId))?.status).toBe("queued");
+
+    f.setClock(new Date(Date.parse(queued.nextTickAt) + 1000).toISOString());
+    const auth2 = await p.call("eb.processing.authorize", p.authorizationInput);
+    const ctrl2 = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const tickDue = await f.dispatch("eb.planner.tick", p.host, {
+      version: "eb.planner.tick/1",
+      engagementId: p.engagementId,
+      requestId: uuidv7(),
+      managerEpoch: ctrl2.managerEpoch,
+      recoveryIncarnation: ctrl2.recoveryIncarnation,
+      executionGeneration: ctrl2.executionGeneration,
+      processingAuthorizationRef: auth2.processingAuthorizationRef,
+      policyDigest: p.authorizationInput.policyDigest,
+    });
+    expect(tickDue).toMatchObject({ outcome: "hold", reason: "capacity_full" });
+
+    // d0 已被 dead-solver 清理
+    expect((await f.driver.get<{ status: string; active_run_ref: string | null }>("SELECT status,active_run_ref FROM eb_jobs WHERE job_id=?", d0.jobId))).toEqual({ status: "failed", active_run_ref: null });
+    expect((await f.driver.get<{ phase: string }>("SELECT phase FROM eb_assignments WHERE assignment_id=?", d0.assignmentId))?.phase).toBe("cancelled");
+
+    // d1 与 d2 已被同时 FIFO 提升为 queued / executing
+    expect((await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", d1.jobId))?.status).toBe("queued");
+    expect((await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", d2.jobId))?.status).toBe("queued");
+    expect((await f.driver.get<{ phase: string }>("SELECT phase FROM eb_assignments WHERE assignment_id=?", d1.assignmentId))?.phase).toBe("executing");
+    expect((await f.driver.get<{ phase: string }>("SELECT phase FROM eb_assignments WHERE assignment_id=?", d2.assignmentId))?.phase).toBe("executing");
+
+    const occupiedAfter2 = await f.driver.get<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='solver' AND status IN ('queued','running')",
+      p.engagementId,
+    );
+    expect(occupiedAfter2?.count).toBe(3);
+  });
+});
