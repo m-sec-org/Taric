@@ -429,3 +429,35 @@ test("流中断隔离的 unknown Provider 在运行终态且停止证明满足�
     expect(await f.driver.get("SELECT status FROM eb_provider_requests WHERE job_id=?", first.jobId)).toEqual({ status: "unknown" });
   });
 });
+
+for (const closed of [false, true]) test(`恢复隔离：已隔离 unknown Provider 在${closed ? "运行终态且停止证明满足后不再是阻断" : "live 运行上仍然是阻断"}`, async () => {
+  await withEbAuthority(async f => {
+    const { claimEbStop, ackEbEffect, physicalProof, signEbPhysical, currentEbManager } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const { createPrincipal, digest } = await import("../../core/dist/index.js");
+    const p = await preparePlannerWorkbench(f);
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["work", "provider_request", "provider_settle", "provider_read"]);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const request = { version: "eb.planner.tick/1", engagementId: p.engagementId, requestId: uuidv7(), managerEpoch: control.managerEpoch, recoveryIncarnation: control.recoveryIncarnation, executionGeneration: control.executionGeneration, processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest };
+    const first = await f.dispatch("eb.planner.tick", p.host, request);
+    if (first.outcome !== "queued") throw new Error("首个规划任务必须排队");
+    const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: first.jobId });
+    await f.dispatch("eb.provider.begin", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: uuidv7(), jobId: first.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest({ purpose: "流中断模型请求" }), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 100, bytes: 100, costMicros: 100 } });
+    const attemptId = (await f.driver.get("SELECT provider_attempt_id FROM eb_provider_requests WHERE job_id=?", first.jobId)).provider_attempt_id;
+    await f.dispatch("eb.provider.unknown", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: attemptId, expectedRevision: 0, reason: "Worker 通道在请求完成前 EOF" });
+    if (closed) {
+      // rerun3 形态：运行 cancelled 且同 (run, attempt) 已有 stop=applied 物理停止证明。
+      await f.driver.run("UPDATE work_runs SET status='cancelled' WHERE run_id=?", execution.fence.runId);
+      const scoped = { ...f, engagementId: p.engagementId, host: p.host };
+      const stop = await claimEbStop(scoped, { execution });
+      await ackEbEffect(scoped, stop.target, stop.claim);
+      await f.dispatch("eb.execution.reconcile", p.host, signEbPhysical("eb.execution.reconcile", { ...await currentEbManager(scoped), requestId: uuidv7(), fence: execution.fence, effectId: stop.target.effectId, claimRef: stop.claim.claimRef, observation: await physicalProof(scoped), outcome: "cancelled" }));
+    }
+    const current = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const snapshot = await f.dispatch("eb.manager.recovery.query", p.host, { engagementId: p.engagementId, limit: 100 });
+    const commit = f.dispatch("eb.manager.recovery.commit", p.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: current.revision, managerEpoch: current.managerEpoch, recoveryIncarnation: current.recoveryIncarnation, snapshotId: snapshot.snapshotId, disposition: "quarantine" });
+    if (closed) await expect(commit).rejects.toMatchObject({ code: "conflict", message: "没有真实未决记录或签名物理缺口可供隔离" });
+    else expect((await commit).unresolvedIds).toContain(`provider:${attemptId}`);
+    expect(await f.driver.get("SELECT status FROM eb_provider_requests WHERE job_id=?", first.jobId)).toEqual({ status: "unknown" });
+  });
+});

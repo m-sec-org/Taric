@@ -282,8 +282,12 @@ test("暂停拒绝新启动和Provider发送且保留原请求与未知事实", 
     const stop = await claimEbStop(local, { execution });
     const reconciled = signEbPhysical("eb.execution.reconcile", { ...current, requestId: uuidv7(), fence: execution.fence, effectId: stop.target.effectId, claimRef: stop.claim.claimRef, observation: await physicalProof(local), outcome: "cancelled" });
     expect((await f.dispatch("eb.execution.reconcile", p.host, reconciled)).runStatus).toBe("cancelled");
-    await expect(f.dispatch("eb.engagement.resume", p.actor, await signed(f, p, await request(f, p, true)))).rejects.toMatchObject({ code: "engagement_not_quiescent" });
+    // 运行已 cancelled 且同 (run, attempt) 有 stop=applied 证明：已隔离的 unknown 请求不再是恢复阻断（与 planner-tick 的 unresolvedExecution
+    // 同一口径），暂停后的项目可以恢复；请求本身与其预留的未知事实原样保留，不改写也不结算。
+    await f.dispatch("eb.engagement.resume", p.actor, await signed(f, p, await request(f, p, true)));
+    expect((await p.query()).status).toBe("running");
     expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_provider_requests")).toEqual({ count: 1 });
+    expect((await f.driver.get("SELECT status FROM eb_provider_requests")).status).toBe("unknown");
     expect((await f.driver.get("SELECT reserved_tokens FROM eb_provider_budget_accounts WHERE account_id=?", p.engagementId)).reserved_tokens).toBe(100);
   });
 });

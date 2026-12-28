@@ -138,7 +138,10 @@ export async function currentRecoveryBlockers(tx: EbTransaction, engagementId: s
     ["run", "SELECT run_id AS id FROM work_runs WHERE engagement_id=? AND status NOT IN ('completed','failed','cancelled','lost')"],
     ["effect", "SELECT effect_id AS id FROM eb_runtime_effects e WHERE engagement_id=? AND ((kind='stop' AND status<>'applied') OR (kind='launch' AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied')))"],
     ["action", "SELECT a.action_id AS id FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status IN ('unknown','authorized')"],
-    ["provider", "SELECT provider_attempt_id AS id FROM eb_provider_requests WHERE engagement_id=? AND status IN ('begun','unknown')"],
+    // 已隔离（unknown）的 Provider 请求与 planner-tick 的 unresolvedExecution 同一口径：运行终态且同 (run, attempt) 已有 stop=applied
+    // 证明时不再是恢复/封板阻断（请求本身保持隔离不改写）；live 运行上的 unknown 仍然 fail-closed。
+    ["provider", `SELECT p.provider_attempt_id AS id FROM eb_provider_requests p WHERE p.engagement_id=? AND p.status IN ('begun','unknown')
+      AND NOT (p.status='unknown' AND EXISTS (SELECT 1 FROM work_runs w JOIN eb_runtime_effects s ON s.run_id=w.run_id AND s.attempt_id=p.attempt_id AND s.kind='stop' AND s.status='applied' WHERE w.run_id=p.run_id AND w.status IN ('completed','failed','cancelled','lost')))`],
     ["delivery", "SELECT delivery_id AS id FROM eb_recovery_deliveries WHERE engagement_id=? AND result_body IS NULL"],
     ["publication", "SELECT upload_id AS id FROM artifact_publications WHERE engagement_id=? AND phase<>'committed'"],
   ];
