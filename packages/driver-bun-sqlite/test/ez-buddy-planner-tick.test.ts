@@ -392,3 +392,40 @@ for (const corruption of ["binding", "binding_and_accounts", "root", "authorizat
     await expect(tick()).rejects.toMatchObject({ code: "conflict" });
   });
 });
+
+test("流中断隔离的 unknown Provider 在运行终态且停止证明满足后不再钉住 tick 并释放 pending Planner 任务", async () => {
+  await withEbAuthority(async f => {
+    const { claimEbStop, ackEbEffect, physicalProof, signEbPhysical, currentEbManager } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const { createPrincipal, digest } = await import("../../core/dist/index.js");
+    const p = await preparePlannerWorkbench(f);
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["work", "provider_request", "provider_settle", "provider_read"]);
+    const auth = await p.call("eb.processing.authorize", p.authorizationInput);
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const request = { version: "eb.planner.tick/1", engagementId: p.engagementId, requestId: uuidv7(), managerEpoch: control.managerEpoch, recoveryIncarnation: control.recoveryIncarnation, executionGeneration: control.executionGeneration, processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest };
+    const tickNow = async () => {
+      const current = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+      return f.dispatch("eb.planner.tick", p.host, { ...request, requestId: uuidv7(), managerEpoch: current.managerEpoch, recoveryIncarnation: current.recoveryIncarnation, executionGeneration: current.executionGeneration });
+    };
+    const first = await tickNow();
+    if (first.outcome !== "queued") throw new Error("首个规划任务必须排队");
+    const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: first.jobId });
+    await f.dispatch("eb.provider.begin", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: uuidv7(), jobId: first.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: digest({ purpose: "流中断模型请求" }), modelDigest: p.policy.modelRef, approvalRef: "测试批准模型", rateVersion: "测试费率一", currency: "USD", deadlineAt: p.authorizationInput.expiresAt, reserve: { tokens: 100, bytes: 100, costMicros: 100 } });
+    const attemptId = (await f.driver.get("SELECT provider_attempt_id FROM eb_provider_requests WHERE job_id=?", first.jobId)).provider_attempt_id;
+    // Worker 通道 EOF：宿主把在途请求隔离为 unknown。运行仍 live、无停止证明时 tick 必须继续 hold（fail-closed）。
+    await f.dispatch("eb.provider.unknown", p.host, { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: attemptId, expectedRevision: 0, reason: "Worker 通道在请求完成前 EOF" });
+    expect(await tickNow()).toMatchObject({ outcome: "hold", reason: "unresolved_execution" });
+    expect((await f.driver.get("SELECT pending_job_id FROM eb_planner_schedule WHERE engagement_id=?", p.engagementId)).pending_job_id).toBe(first.jobId);
+    // 运行终态且同 (run, attempt) 的 stop=applied 物理停止证明已满足：隔离请求已收敛，tick 不得再 hold unresolved_execution，
+    // 并按既有 1 次重试释放 pending 任务；unknown 请求本身保持隔离不被改写。
+    await f.driver.run("UPDATE work_runs SET status='lost' WHERE run_id=?", execution.fence.runId);
+    const scoped = { ...f, engagementId: p.engagementId, host: p.host };
+    const stop = await claimEbStop(scoped, { execution });
+    await ackEbEffect(scoped, stop.target, stop.claim);
+    await f.dispatch("eb.execution.reconcile", p.host, signEbPhysical("eb.execution.reconcile", { ...await currentEbManager(scoped), requestId: uuidv7(), fence: execution.fence, effectId: stop.target.effectId, claimRef: stop.claim.claimRef, observation: await physicalProof(scoped), outcome: "cancelled" }));
+    expect(await tickNow()).toMatchObject({ outcome: "hold", reason: "not_due" });
+    expect(await f.driver.get("SELECT status,active_run_ref FROM eb_jobs WHERE job_id=?", first.jobId)).toEqual({ status: "failed", active_run_ref: null });
+    expect((await f.driver.get("SELECT pending_job_id FROM eb_planner_schedule WHERE engagement_id=?", p.engagementId)).pending_job_id).toBeNull();
+    expect(await f.driver.get("SELECT root_job_id,retry_ordinal FROM eb_planner_retries WHERE root_job_id=?", first.jobId)).toEqual({ root_job_id: first.jobId, retry_ordinal: 1 });
+    expect(await f.driver.get("SELECT status FROM eb_provider_requests WHERE job_id=?", first.jobId)).toEqual({ status: "unknown" });
+  });
+});

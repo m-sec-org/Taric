@@ -30,7 +30,17 @@ export async function unresolvedExecution(
   const sql = tx.sql;
   const allowSiblingStopping = options?.allowSiblingStopping === true;
   const selfRunId = options?.selfRunId ?? "";
-  if (await sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND status='unknown' LIMIT 1", engagementId)) return true;
+  // 已隔离（unknown）的 Provider 请求只在实时风险仍存续时阻断：运行行缺失、运行未终态、或缺少同 (run, attempt) 的 stop=applied
+  // 物理停止证明（与下方 effect 判定同一证明口径）。终态运行且停止证明已满足的 unknown 请求对 tick 已收敛，
+  // 否则一次 Solver/Planner 流中断（执行准入已经关闭）会把 Planner 永久钉在 unresolved_execution hold。
+  if (await sql.get(
+    `SELECT 1 FROM eb_provider_requests p LEFT JOIN work_runs w ON w.run_id=p.run_id
+     WHERE p.engagement_id=? AND p.status='unknown'
+       AND (w.run_id IS NULL OR w.status NOT IN ('completed','failed','cancelled','lost')
+         OR NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=p.run_id AND s.attempt_id=p.attempt_id AND s.kind='stop' AND s.status='applied'))
+     LIMIT 1`,
+    engagementId,
+  )) return true;
   if (await sql.get("SELECT 1 FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='unknown' LIMIT 1", engagementId)) return true;
   // 当同一 (run_id, attempt_id) 已取得 stop=applied 物理停止证明且 run 已终态时，过期的 launch=applying 不再视为未决执行（P0-2）。
   // 在流式并发 Planner 在途续租/启动（allowSiblingStopping=true）期间，同宿主同代际且租约未过期的兄弟 Solver/Reviewer 正常 100ms 停容器过渡
@@ -133,7 +143,8 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
     const stop = await tx.sql.get<{ status: string }>("SELECT e.status FROM eb_runtime_effects e JOIN work_runs w ON e.run_id=w.run_id AND e.attempt_id=json_extract(w.body,'$.attempt_ref') WHERE e.engagement_id=? AND e.run_id=? AND e.kind='stop'", principal.engagementId, job.active_run_ref);
     const providers = await tx.sql.all<{ status: string }>("SELECT status FROM eb_provider_requests WHERE job_id=?", job.job_id);
-    // Provider 为 error 或已落盘宿主核验的 output_invalid 观察且全部终态结算（无 begun/unknown）时允许释放 pending_job_id 进入既有 1 次重试（P0-1）；
+    // Provider 为 error、已隔离的 unknown（本分支已断言运行终态且 stop=applied，流中断的请求不会再结算）或已落盘宿主核验的
+    // output_invalid 观察且全部终态结算（无 begun）时允许释放 pending_job_id 进入既有 1 次重试（P0-1）；
     // 仍未结算时经 earlyHold 推进 nextTickAt 防 0ms 热循环（P0-3）。
     const retryableProgress = providers.some(provider => provider.status === "completed")
       ? await tx.sql.get<{ progress_id: string; reason: string | null; stage: string | null }>(
@@ -143,8 +154,8 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
       )
       : undefined;
     const settledFailure = providers.length > 0 && (
-      providers.every(provider => provider.status === "error")
-      || Boolean(retryableProgress) && providers.every(provider => provider.status === "error" || provider.status === "completed")
+      providers.every(provider => provider.status === "error" || provider.status === "unknown")
+      || Boolean(retryableProgress) && providers.every(provider => provider.status === "error" || provider.status === "unknown" || provider.status === "completed")
     );
     if (!run || !["failed", "cancelled", "lost"].includes(run.status) || stop?.status !== "applied" || providers.length !== 0 && !settledFailure) return earlyHold("unresolved_execution");
     // 流式并发规划优化：若原规划因并发 Solver/Review 推进 controlRevision 导致 commit 阶段 CAS 失配（已实证非模型故障），
