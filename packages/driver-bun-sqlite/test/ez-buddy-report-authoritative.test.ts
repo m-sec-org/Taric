@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
-import { operationContract } from "@taric/schemas";
+import { EZ_BUDDY_WORKBENCH_VERSION, operationContract } from "@taric/schemas";
 
 test("报告权威合同移除低层直写并强制Writer与QA Job事务", () => {
   expect(operationContract("eb.report.writer.commit")).toMatchObject({
     operation: "eb.report.writer.commit",
-    extension_contract_version: "ez-buddy-workbench/38",
+    extension_contract_version: EZ_BUDDY_WORKBENCH_VERSION,
     roles: ["host"],
     mutates_authority: true,
   });
   expect(operationContract("eb.report.qa.commit")).toMatchObject({
     operation: "eb.report.qa.commit",
-    extension_contract_version: "ez-buddy-workbench/38",
+    extension_contract_version: EZ_BUDDY_WORKBENCH_VERSION,
     roles: ["host"],
     mutates_authority: true,
   });

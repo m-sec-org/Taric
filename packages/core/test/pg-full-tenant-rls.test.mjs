@@ -123,7 +123,12 @@ async function tenantSession(connectionString, tenantId) {
 }
 
 test("PG 全表（含非 eb_ 核心表与补齐 eb_ 表）RLS 隔离：租户 A 会话读不到也改不了租户 B 行，注册表受保护，无租户上下文 fail-closed，owner 运行时角色被就绪检查拒绝", async (t) => {
-  if (!pgModule || !databaseUrl) return t.skip("set TARIC_TEST_PG_URL and install pg to run real PostgreSQL RLS isolation");
+  if (process.env.TARIC_REQUIRE_PG === "1") {
+    assert.ok(pgModule, "TARIC_REQUIRE_PG=1 时必须已安装 pg 模块");
+    assert.ok(databaseUrl, "TARIC_REQUIRE_PG=1 时必须设置 TARIC_TEST_PG_URL");
+  } else if (!pgModule || !databaseUrl) {
+    return t.skip("set TARIC_TEST_PG_URL and install pg to run real PostgreSQL RLS isolation");
+  }
 
   const suffix = randomBytes(4).toString("hex");
   const schema = `taric_rls_${suffix}`;

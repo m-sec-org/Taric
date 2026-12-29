@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 
-const { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION, SCHEMA_VERSION, coreSchema, contractNames, contractRegistry, operationContracts, unsupportedContracts, followUpChanges, isValidOperationName, supportedProfile } =
+const { ADAPTER_CONTRACT_VERSION, API_CONTRACT_VERSION, EZ_BUDDY_WORKBENCH_VERSION, SCHEMA_VERSION, coreSchema, contractNames, contractRegistry, operationContracts, unsupportedContracts, followUpChanges, isValidOperationName, supportedProfile } =
   await import("@taric/schemas");
 
 const fixtures = JSON.parse(
@@ -67,7 +67,7 @@ test("Planner 快照仅注册已定义的创建和分页合同", () => {
   assert.equal(contract.response, "ebPlannerSnapshotResult");
   assert.equal(contract.idempotent, true);
   assert.equal(contract.mutates_authority, true);
-  assert.equal(contract.extension_contract_version, "ez-buddy-workbench/38");
+  assert.equal(contract.extension_contract_version, EZ_BUDDY_WORKBENCH_VERSION);
   for (const name of [contract.request, contract.response]) {
     assert.ok(contractNames.includes(name), `${name} 必须进入唯一合同清单`);
     assert.equal(coreSchema.$defs[name]?.additionalProperties, false, `${name} 必须拒绝额外字段`);

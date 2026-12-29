@@ -3,7 +3,7 @@ import type { PostgresQueryable } from "./sql-driver.js";
 import { ContractValidationError } from "./validation.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/35";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/36";
 /** 本地单租户 SQLite 模式的缺省租户；企业模式必须显式绑定。 */
 export const EZ_DEFAULT_TENANT_ID = "local-single-tenant";
 /** PostgreSQL 会话租户设置名：RLS 策略与 assertTenantBinding 共用；未设置时策略过滤全部行（fail-closed）。 */

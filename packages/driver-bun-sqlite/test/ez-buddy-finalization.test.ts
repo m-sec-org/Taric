@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { operationContract } from "@taric/schemas";
+import { EZ_BUDDY_WORKBENCH_VERSION, operationContract } from "@taric/schemas";
 import { validateContract } from "@taric/core";
 import { createHash } from "node:crypto";
 import { digest, uuidv7 } from "../../core/dist/index.js";
@@ -72,7 +72,7 @@ test("最终化、来源与残余操作注册为当前严格合同", () => {
   for (const operation of REPORTING_OPERATIONS) {
     expect(operationContract(operation)).toMatchObject({
       operation,
-      extension_contract_version: "ez-buddy-workbench/38",
+      extension_contract_version: EZ_BUDDY_WORKBENCH_VERSION,
     });
   }
   expect(operationContract("eb.finalization.seal")).toMatchObject({ roles: ["host"], mutates_authority: true });

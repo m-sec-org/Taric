@@ -177,7 +177,38 @@ export async function verifyToolEvidence(prepared: ToolResultPreparation, readBy
     const headers = response?.customResponseHeaders;
     if (!object(headers) || !Object.keys(headers).length || Object.values(headers).some(value => typeof value !== "string" || !value || (value as string).length > 2048)) throw new DomainError("authorization_error", "HTTP 白名单自定义响应头缺失或无效");
   }
-  if (!object(request) || Object.keys(request).sort().join(",") !== "bodyHash,byteLength,method,url" || request.method !== permit.scopeInput.method || request.url !== permit.scopeInput.target || request.byteLength !== receipt.usage.requestBytes || typeof request.bodyHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(request.bodyHash) || !object(response) || !(Object.keys(response).sort().join(",") === "bodyHash,byteLength,charset,location,mediaType,status,text" || (capturedHeaders && Object.keys(response).sort().join(",") === "bodyHash,byteLength,charset,customResponseHeaders,location,mediaType,status,text")) || response.status !== receipt.result.status || response.location !== receipt.result.location || response.byteLength !== receipt.usage.responseBytes || response.byteLength !== body.byteLength || response.mediaType !== body.mediaType || response.charset !== body.charset || typeof response.text !== "string" || !response.text.startsWith(String(body.text)) || typeof response.bodyHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(response.bodyHash)) throw new DomainError("authorization_error", "HTTP 实体计数、原始摘要或脱敏预览与持久证据不符");
+  const requestKeys = object(request) ? Object.keys(request) : [];
+  const allowedRequestKeys = new Set(["bodyHash", "byteLength", "method", "url", "rawRequestTarget"]);
+  const validRawRequestTarget = request?.rawRequestTarget === undefined || (typeof request.rawRequestTarget === "string" && Buffer.byteLength(request.rawRequestTarget, "utf8") <= 8192);
+  const requestValid = object(request)
+    && ["bodyHash", "byteLength", "method", "url"].every(k => Object.hasOwn(request, k))
+    && requestKeys.every(k => allowedRequestKeys.has(k))
+    && validRawRequestTarget
+    && request.method === permit.scopeInput.method
+    && request.url === permit.scopeInput.target
+    && request.byteLength === receipt.usage.requestBytes
+    && typeof request.bodyHash === "string"
+    && /^sha256:[0-9a-f]{64}$/.test(request.bodyHash);
+  const responseKeys = object(response) ? Object.keys(response) : [];
+  const allowedResponseKeys = new Set(["bodyHash", "byteLength", "charset", "location", "mediaType", "status", "text", "elapsedMs", "passiveSignals", ...(capturedHeaders ? ["customResponseHeaders"] : [])]);
+  const validElapsedMs = response?.elapsedMs === undefined || (typeof response.elapsedMs === "number" && Number.isFinite(response.elapsedMs) && response.elapsedMs >= 0);
+  const validPassiveSignals = response?.passiveSignals === undefined || object(response.passiveSignals) || Array.isArray(response.passiveSignals);
+  const responseValid = object(response)
+    && ["bodyHash", "byteLength", "charset", "location", "mediaType", "status", "text"].every(k => Object.hasOwn(response, k))
+    && responseKeys.every(k => allowedResponseKeys.has(k))
+    && validElapsedMs
+    && validPassiveSignals
+    && response.status === receipt.result.status
+    && response.location === receipt.result.location
+    && response.byteLength === receipt.usage.responseBytes
+    && response.byteLength === body.byteLength
+    && response.mediaType === body.mediaType
+    && response.charset === body.charset
+    && typeof response.text === "string"
+    && response.text.startsWith(String(body.text))
+    && typeof response.bodyHash === "string"
+    && /^sha256:[0-9a-f]{64}$/.test(response.bodyHash);
+  if (!requestValid || !responseValid) throw new DomainError("authorization_error", "HTTP 实体计数、原始摘要或脱敏预览与持久证据不符");
   if (!object(network) || Object.keys(network).sort().join(",") !== "address,connectedAt,family,port,resolvedAt" || typeof network.address !== "string" || isIP(network.address) !== network.family || network.port !== permit.scopeInput.port || typeof network.resolvedAt !== "string" || !network.resolvedAt.endsWith("Z") || !Number.isFinite(Date.parse(network.resolvedAt)) || typeof network.connectedAt !== "string" || !network.connectedAt.endsWith("Z") || !Number.isFinite(Date.parse(network.connectedAt))) throw new DomainError("authorization_error", "HTTP 真实对端或连接时间出处无效");
   return prepared;
 }

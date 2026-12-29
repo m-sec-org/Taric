@@ -7,7 +7,7 @@ import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
 import { requireControl, priorRequest, rememberRequest, requireProcessingSource, validatePlannerPolicy, planApprovalFor, planRatesFor } from "./processing-authorization.js";
 import type { JobRow } from "./processing-authorization.js";
-import { providerLimits } from "./provider-budget.js";
+import { approvalRoleForJobKind, authorizationRoleForJobKind, providerLimits } from "./provider-budget.js";
 import type { ProviderAccount, ProviderBinding, ProviderLimits } from "./provider-budget.js";
 import { queryTestItems, queryPlan } from "./engagement-scope.js";
 import { encodeCursor, decodeCursor } from "./manager-snapshot.js";
@@ -100,13 +100,14 @@ export async function plannerBudgetItems(tx: EbTransaction, engagementId: string
       continue;
     }
     const historicalPlan = await queryPlan(tx, engagementId, binding.plan_revision);
-    if (canonicalJson(JSON.parse(binding.approval_body)) !== canonicalJson(planApprovalFor(historicalPlan, "planner")) || canonicalJson(JSON.parse(binding.rates_body)) !== canonicalJson(planRatesFor(historicalPlan, "planner"))) throw new DomainError("conflict", "Planner 任务历史模型或费率绑定损坏");
+    const approvalRole = approvalRoleForJobKind(job.kind);
+    const authRole = authorizationRoleForJobKind(job.kind);
+    if (canonicalJson(JSON.parse(binding.approval_body)) !== canonicalJson(planApprovalFor(historicalPlan, approvalRole)) || canonicalJson(JSON.parse(binding.rates_body)) !== canonicalJson(planRatesFor(historicalPlan, approvalRole))) throw new DomainError("conflict", "Planner 任务历史模型或费率绑定损坏");
     const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, binding.authorization_ref);
     if (!row) throw new DomainError("conflict", "Planner 任务预算授权祖先丢失");
     const authorization = JSON.parse(row.body) as EbProcessingAuthorizeRequest;
     const authorized = providerLimits(authorization.budget), allocated = providerLimits(JSON.parse(job.budget_body));
-    const role = job.kind === "review" ? "reviewer" : job.kind;
-    if (!authorization.roles.includes(role as EbProcessingAuthorizeRequest["roles"][number]) || authorization.approvalRef !== planApprovalFor(historicalPlan, role).approvalRef || authorized.currency !== historicalPlan.budgets.currency || allocated.currency !== authorized.currency || authorized.tokens > historicalPlan.budgets.tokenLimit || authorized.bytes > historicalPlan.budgets.bytesLimit || authorized.costMicros > historicalPlan.budgets.costLimitMicros || allocated.tokens > authorized.tokens || allocated.bytes > authorized.bytes || allocated.costMicros > authorized.costMicros) throw new DomainError("conflict", "Planner 任务历史授权或预算分配损坏");
+    if (!authorization.roles.includes(authRole as EbProcessingAuthorizeRequest["roles"][number]) || authorization.approvalRef !== planApprovalFor(historicalPlan, approvalRole).approvalRef || authorized.currency !== historicalPlan.budgets.currency || allocated.currency !== authorized.currency || authorized.tokens > historicalPlan.budgets.tokenLimit || authorized.bytes > historicalPlan.budgets.bytesLimit || authorized.costMicros > historicalPlan.budgets.costLimitMicros || allocated.tokens > authorized.tokens || allocated.bytes > authorized.bytes || allocated.costMicros > authorized.costMicros) throw new DomainError("conflict", "Planner 任务历史授权或预算分配损坏");
     expected.set(`authorization:${binding.authorization_ref}`, { parent: engagementId, limits: authorized, required: true });
     expected.set(`job:${job.job_id}`, { parent: `authorization:${binding.authorization_ref}`, limits: allocated, required: true });
     expected.get(engagementId)!.required = true;

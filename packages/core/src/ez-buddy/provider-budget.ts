@@ -1,4 +1,4 @@
-import type { EbPrincipal, JsonObject } from "@taric/schemas";
+import type { EbPrincipal, JsonObject, ProviderApprovalRole } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
@@ -21,6 +21,16 @@ async function ensureAccount(tx: EbTransaction, engagementId: string, id: string
   if (!row || row.parent_id !== parent || row.currency !== limits.currency || row.token_limit !== limits.tokens || row.byte_limit !== limits.bytes || row.cost_limit_micros !== limits.costMicros) throw new DomainError("conflict", "预算根已经固定，不能通过计划或授权修订清零或替换");
 }
 
+export function approvalRoleForJobKind(kind: string): ProviderApprovalRole {
+  if (kind === "review") return "reviewer";
+  if (kind === "board") return "observer";
+  return kind as ProviderApprovalRole;
+}
+
+export function authorizationRoleForJobKind(kind: string): string {
+  return kind === "review" ? "reviewer" : kind;
+}
+
 /** 只有绑定工作台计划的模型任务建立账户，普通原生任务不能借此取得 Provider 权限。 */
 export async function bindProviderJob(tx: EbTransaction, principal: EbPrincipal, job: JobRow, authorizationRef?: string): Promise<void> {
   const record = await tx.sql.get<{ plan_ref: string | null }>("SELECT json_extract(body,'$.eb_workbench.currentPlanRevision') AS plan_ref FROM records WHERE id=?", principal.engagementId);
@@ -31,8 +41,9 @@ export async function bindProviderJob(tx: EbTransaction, principal: EbPrincipal,
   const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", principal.engagementId, authorizationRef);
   const authorization = row ? JSON.parse(row.body) : undefined;
   if (job.kind !== "solver" && !authorization?.approvalRef) return;
-  const role = job.kind === "review" ? "reviewer" : job.kind;
-  if (!authorization || !authorization.roles.includes(role) || authorization.approvalRef !== planApprovalFor(plan, role).approvalRef || Date.parse(authorization.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("authorization_error", "处理授权角色、模型或期限不符");
+  const authRole = authorizationRoleForJobKind(job.kind);
+  const approvalRole = approvalRoleForJobKind(job.kind);
+  if (!authorization || !authorization.roles.includes(authRole) || authorization.approvalRef !== planApprovalFor(plan, approvalRole).approvalRef || Date.parse(authorization.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("authorization_error", "处理授权角色、模型或期限不符");
   const root = providerLimits({ tokens: plan.budgets.tokenLimit, bytes: plan.budgets.bytesLimit, costMicros: plan.budgets.costLimitMicros, currency: plan.budgets.currency });
   const authorized = providerLimits(authorization.budget);
   const allocated = providerLimits(JSON.parse(job.budget_body));
@@ -42,7 +53,7 @@ export async function bindProviderJob(tx: EbTransaction, principal: EbPrincipal,
   await ensureAccount(tx, principal.engagementId, `authorization:${authorizationRef}`, principal.engagementId, authorized);
   await ensureAccount(tx, principal.engagementId, `job:${job.job_id}`, `authorization:${authorizationRef}`, allocated);
   const deadline = new Date(Math.min(Date.parse(plan.budgets.deadlineAt), Date.parse(authorization.expiresAt), Date.parse(JSON.parse(job.input_body).deadlineAt ?? plan.budgets.deadlineAt))).toISOString();
-  await tx.sql.run("INSERT INTO eb_provider_job_bindings(job_id,engagement_id,plan_revision,authorization_ref,approval_body,rates_body,deadline_at) VALUES(?,?,?,?,?,?,?)", job.job_id, principal.engagementId, record.plan_ref, authorizationRef, JSON.stringify(planApprovalFor(plan, role)), JSON.stringify(planRatesFor(plan, role)), deadline);
+  await tx.sql.run("INSERT INTO eb_provider_job_bindings(job_id,engagement_id,plan_revision,authorization_ref,approval_body,rates_body,deadline_at) VALUES(?,?,?,?,?,?,?)", job.job_id, principal.engagementId, record.plan_ref, authorizationRef, JSON.stringify(planApprovalFor(plan, approvalRole)), JSON.stringify(planRatesFor(plan, approvalRole)), deadline);
 }
 export async function providerAccounts(sql: AuthoritySqlDriver, engagementId: string, jobId: string): Promise<ProviderAccount[]> {
   const binding = await sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", engagementId, jobId);
