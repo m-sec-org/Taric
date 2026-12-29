@@ -106,7 +106,7 @@ for (const kind of ["hold", "dispatch"] as const) {
   });
 }
 
-test("Planner 运行窗口内 Solver 执行 final eb.report.accept 后，hold 放行而 dispatch 仍因未收敛停止效果被拒绝", async () => {
+test("Planner 运行窗口内 Solver 执行 final eb.report.accept 后，hold 与 dispatch 放行兄弟正常停止过渡态而 pause_project 仍拒绝", async () => {
   await withEbAuthority(async (f: any) => {
     const p = await preparePlannerWorkbench(f, 2, 2, { promptDigest: digest(PLANNER_SYSTEM) });
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
@@ -134,11 +134,22 @@ test("Planner 运行窗口内 Solver 执行 final eb.report.accept 后，hold �
     });
 
     await submitSolverReport(f, p, solver, "final");
+    const receipt = await f.dispatch("eb.planner.commit", p.host, request);
+    expect(receipt).toMatchObject({ kind: "dispatch", jobId: request.execution.jobId });
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 2 });
+  });
+
+  await withEbAuthority(async (f: any) => {
+    const p = await preparePlannerWorkbench(f, 2, 2, { promptDigest: digest(PLANNER_SYSTEM) });
+    p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
+    const solver = await prepareRunningSolver(f, p, 0);
+    const { request } = await prepareDecisionFor(f, p, "pause_project");
+
+    await submitSolverReport(f, p, solver, "final");
     await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({
       code: "conflict",
       message: expect.stringContaining("unresolved_execution_blocking"),
     });
-    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 1 });
     expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_planner_decisions")).toEqual({ count: 0 });
   });
 });
@@ -267,7 +278,7 @@ for (const [label, mutate, expectedCode, expectedMessage] of [
   });
 }
 
-for (const kind of ["dispatch", "pause_project", "seal_ready"] as const) {
+for (const kind of ["pause_project", "seal_ready"] as const) {
   test(`${kind} 仍要求严格 control.revision 一致`, async () => {
     await withEbAuthority(async (f: any) => {
       const { p, request } = await prepareDecision(f, kind);

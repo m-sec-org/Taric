@@ -23,7 +23,7 @@ for (const [assetCount, count] of [[1, 1], [2, 1], [10, 10]]) test(`真实${asse
     expect(receipt.effect.assignments).toHaveLength(n);
     const cells = receipt.effect.assignments.map(a => `${a.assetId}/${a.testItemId}/${a.cellId}`);
     expect(cells).toEqual([...cells].sort());
-    expect(receipt.currentControlRevision).toBe(request.decision.expectedRevision + n);
+    expect(receipt.currentControlRevision).toBe(request.decision.expectedRevision);
     for (const a of receipt.effect.assignments) {
       expect(await f.driver.get("SELECT assignment_id,job_id FROM eb_assignments WHERE assignment_id=?", a.assignmentId)).toEqual({ assignment_id: a.assignmentId, job_id: a.jobId });
       const j = await f.driver.get("SELECT * FROM eb_jobs WHERE job_id=?", a.jobId);

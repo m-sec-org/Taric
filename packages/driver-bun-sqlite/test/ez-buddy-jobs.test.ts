@@ -204,7 +204,7 @@ test("授权拒绝 Solver、未批准角色、过期预算变更、跨项目和�
 test("创建分派和 claim 均检查当前范围与启动门并原子回滚启动意图", async () => {
   await withEbAuthority(async (f: Fixture) => {
     const assignment = await createEbAssignment(f);
-    await expect(f.dispatch("eb.assignment.create", f.host, { ...assignment.request, requestId: uuidv7() })).rejects.toMatchObject({ code: "stale_version" });
+    await expect(f.dispatch("eb.assignment.create", f.host, { ...assignment.request, requestId: uuidv7(), expectedRevision: assignment.revision + 1 })).rejects.toMatchObject({ code: "stale_version" });
     await f.driver.exec("CREATE TRIGGER eb_launch_failure BEFORE INSERT ON eb_runtime_effects BEGIN SELECT RAISE(ABORT,'启动意图故障'); END");
     await expect(f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: assignment.jobId })).rejects.toMatchObject({ code: "internal_error" });
     expect(await f.driver.all("SELECT run_id FROM work_runs WHERE work_item_id=?", assignment.workItemId)).toHaveLength(0);

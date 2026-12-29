@@ -407,7 +407,6 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   }
   // 防死循环自动回退：派生分派终态结案的同一事务内，无果派生达上限的线索自动受限 deferred。
   if (phase === "verified_complete" || phase === "verified_blocked") await autoDeferExhaustedLeads(tx, principal, decision.assignmentId);
-  await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=?", principal.engagementId);
   await tx.sql.run("UPDATE eb_review_cases SET phase='awaiting_planner' WHERE review_case_id=? AND engagement_id=?", decision.reviewCaseId, principal.engagementId);
   const receipt = { engagementId: principal.engagementId, assignmentId: decision.assignmentId, decisionId: decision.decisionId, decisionDigest, phase, assignmentRevision: request.expectedAssignmentRevision + 1 };
   await tx.sql.run("INSERT INTO eb_assignment_decisions(engagement_id,assignment_id,decision_id,decision_revision,decision_digest,decision_body,physical_stop_body,phase,assignment_revision,request_id,receipt_body,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",

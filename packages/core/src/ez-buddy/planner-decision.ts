@@ -478,14 +478,14 @@ export async function commitPlannerDecision(
   if (!semantic) {
     reject("规划决定的原快照语义索引已失效（semantic_mismatch）");
   }
-  if (content.kind !== "hold" && control.revision !== input.controlRevision) {
+  if ((content.kind === "pause_project" || content.kind === "seal_ready") && control.revision !== input.controlRevision) {
     reject(`规划决定的控制面修订已过期（control_revision_conflict）：当前=${control.revision}，快照=${input.controlRevision}`);
   }
   if (context.product.revision !== input.productRevision) {
     reject(`规划决定的产品修订已过期（product_revision_conflict）：当前=${context.product.revision}，快照=${input.productRevision}`);
   }
   if (await unresolvedExecution(tx, principal.engagementId, control, await tx.sql.now(), {
-    allowSiblingStopping: content.kind === "hold" || content.kind === "stop_assignment" || content.kind === "stop_work_group",
+    allowSiblingStopping: content.kind !== "pause_project" && content.kind !== "seal_ready",
     selfRunId: job.active_run_ref,
   })) {
     reject("规划执行存在真实未知或未收敛占用（unresolved_execution_blocking）");
@@ -698,6 +698,7 @@ export async function commitPlannerDecision(
     for (const [idx, entry] of validatedShards.entries()) {
       const effectiveWorkGroupId = entry.shard.workGroupId ?? content.workGroupId;
       const taskManifest = buildAdaptiveTaskManifest(entry.sortedAssetScope, entry.shard, coverage.manifestRef, credentialRefs, content.workGroupId);
+      const dispatchState: "queued_ready" | "deferred_queued" = idx < availableSlots ? "queued_ready" : "deferred_queued";
       const assignment = await createAssignment(tx, principal, {
         engagementId: principal.engagementId,
         requestId: `planner:adaptive-batch:${job.job_id}:${idx}`,
@@ -707,9 +708,8 @@ export async function commitPlannerDecision(
         deadlineAt,
         budget: entry.budget,
         taskManifest,
-      });
+      }, { skipConcurrencyCheck: dispatchState === "deferred_queued" });
       currentRevision = Number(assignment.revision);
-      const dispatchState: "queued_ready" | "deferred_queued" = idx < availableSlots ? "queued_ready" : "deferred_queued";
       if (dispatchState === "queued_ready") {
         readyCount += 1;
       } else {
@@ -776,13 +776,6 @@ export async function commitPlannerDecision(
       target.revision,
     );
     if (updated.changes !== 1) reject("stop_assignment 分派修订 CAS 失败");
-    const advanced = await tx.sql.run(
-      "UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'",
-      principal.engagementId,
-      control.revision,
-      control.manager_epoch,
-    );
-    if (advanced.changes !== 1) reject("stop_assignment 控制修订 CAS 失败");
     effect = {
       kind: "assignment_stop_requested",
       assignmentId: target.assignment_id,
@@ -842,20 +835,13 @@ export async function commitPlannerDecision(
     }
     cancelledAssignmentIds.sort();
     settlingAssignmentIds.sort();
-    const advanced = await tx.sql.run(
-      "UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'",
-      principal.engagementId,
-      control.revision,
-      control.manager_epoch,
-    );
-    if (advanced.changes !== 1) reject("stop_work_group 控制修订 CAS 失败");
     effect = {
       kind: "work_group_stop_requested",
       workGroupId: content.workGroupId,
       settlementRounds,
       cancelledAssignmentIds,
       settlingAssignmentIds,
-      revision: control.revision + 1,
+      revision: control.revision,
     };
   } else if (content.kind === "switch_model_profile") {
     if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
@@ -910,13 +896,6 @@ export async function commitPlannerDecision(
         checkpointRef: content.checkpointRef,
       },
     });
-    const advanced = await tx.sql.run(
-      "UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'",
-      principal.engagementId,
-      control.revision,
-      control.manager_epoch,
-    );
-    if (advanced.changes !== 1) reject("switch_model_profile 控制修订 CAS 失败");
     effect = {
       kind: "model_profile_switched",
       rosterName: member.name,
@@ -982,8 +961,6 @@ export async function commitPlannerDecision(
     const handedOff = await tx.sql.run("UPDATE eb_assignments SET phase='handed_off',revision=revision+1 WHERE engagement_id=? AND assignment_id=? AND revision=? AND phase='awaiting_planner'", principal.engagementId, predecessor.assignment_id, predecessor.revision);
     if (handedOff.changes !== 1) reject("continuation前身分派移交CAS失败");
     await autoDeferExhaustedLeads(tx, principal, predecessor.assignment_id);
-    const controlAdvanced = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'", principal.engagementId, Number(successor.revision), control.manager_epoch);
-    if (controlAdvanced.changes !== 1) reject("continuation控制修订CAS失败");
     await tx.sql.run("INSERT INTO eb_assignment_continuations(engagement_id,predecessor_assignment_id,predecessor_job_id,predecessor_run_id,successor_assignment_id,successor_job_id,review_case_id,snapshot_hash,decision_id,missing_item_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", principal.engagementId, predecessor.assignment_id, predecessor.job_id, fence.runId, successor.assignmentId, successor.jobId, content.reviewCaseId, review.snapshot_hash, decisionId, canonicalJson(json(content.missingItemIds)), await tx.sql.now());
     effect = { kind: "assignment_continuation", predecessorAssignmentId: predecessor.assignment_id, successorAssignmentId: successor.assignmentId!, jobId: successor.jobId!, workItemId: successor.workItemId!, reviewCaseId: content.reviewCaseId, missingItemIds: [...content.missingItemIds].sort() };
   } else if (content.kind === "pause_project") {
@@ -997,18 +974,7 @@ export async function commitPlannerDecision(
     if (!equal(effect, { kind: "project_paused", ...state })) reject("规划暂停实际修订与结果效果不符");
   }
   const actualControl = await requireControl(tx.sql, principal.engagementId, principal.id);
-  const expectedRevision = control.revision + (
-    effect.kind === "assignments" ? (effect.assignments as JsonValue[]).length
-    : effect.kind === "adaptive_batch_assignments" ? (effect.shards as JsonValue[]).length
-    : effect.kind === "assignment_continuation" ? 2
-    : Number(
-        effect.kind === "project_paused"
-        || effect.kind === "adaptive_assignment"
-        || effect.kind === "assignment_stop_requested"
-        || effect.kind === "work_group_stop_requested"
-        || effect.kind === "model_profile_switched",
-      )
-  );
+  const expectedRevision = control.revision + Number(effect.kind === "project_paused");
   if (actualControl.revision !== expectedRevision) reject("规划批次实际控制修订与效果不符");
   const receipt = { version: "eb.planner.commit/1", engagementId: principal.engagementId, jobId: job.job_id, decisionId, decisionDigest, kind: content.kind, resultRef: result.resultRef!, resultDigest: result.resultDigest!, currentControlRevision: actualControl.revision, effect };
   validateContract("plannerCommitResult", receipt);

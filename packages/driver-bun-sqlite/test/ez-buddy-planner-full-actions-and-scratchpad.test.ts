@@ -77,7 +77,7 @@ test("dispatch_adaptive_batch 逐片原子槽位预留与排队且不超卖并�
     }, queued);
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
     expect(receipt.kind).toBe("dispatch_adaptive_batch");
-    expect(receipt.currentControlRevision).toBe(request.decision.expectedRevision + 5);
+    expect(receipt.currentControlRevision).toBe(request.decision.expectedRevision);
     expect(receipt.effect.kind).toBe("adaptive_batch_assignments");
     expect(receipt.effect.readyCount).toBe(2);
     expect(receipt.effect.deferredCount).toBe(3);
@@ -119,7 +119,7 @@ test("stop_assignment、stop_work_group 与 switch_model_profile 合同与检查
     });
     const stopQReceipt = await f.dispatch("eb.planner.commit", p.host, stopQ.request);
     expect(stopQReceipt.effect).toMatchObject({ kind: "assignment_stop_requested", nextPhase: "cancelled", settlementRounds: 2 });
-    expect(stopQReceipt.currentControlRevision).toBe(stopQ.request.decision.expectedRevision + 1);
+    expect(stopQReceipt.currentControlRevision).toBe(stopQ.request.decision.expectedRevision);
     await expect(f.dispatch("eb.job.claim", p.host, {
       engagementId: p.engagementId,
       jobId: s1.jobId,

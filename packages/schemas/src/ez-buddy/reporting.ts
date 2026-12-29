@@ -110,7 +110,8 @@ export type EbFinalReportRevision = {
 
 export type EbResidualDisposition = {
   requestId: string;
-  expectedRevision: number;
+  expectedRevision?: number;
+  expectedResidualWatermark?: number;
   engagementId: string;
   subjectId: string;
   subjectRevision: string;
@@ -130,6 +131,7 @@ export type EbResidualQueryResult = {
   originalStatus: string;
   dispositionStatus: "accepted_with_limitations" | "not_disposed";
   disposition: EbResidualDisposition | null;
+  residualWatermark: number;
 };
 
 export type EbFinding = {
@@ -255,7 +257,7 @@ export type EbFinalizationPreflightResult = {
   engagementId: string; revision: number; executionGeneration: number;
   scopeRevision: string | null; taskManifestRevision: string | null;
   plannerJobId: string | null; plannerDecisionRef: string | null;
-  candidateIntakeWatermark: number; dispositionWatermark: number; residualManifestDigest: string;
+  candidateIntakeWatermark: number; dispositionWatermark: number; residualWatermark: number; residualManifestDigest: string;
   residuals: EbResidualQueryResult[]; blockers: string[];
 };
 export type EbReportInputsQueryRequest = { engagementId: string; executionGeneration: number; sourceManifestDigest: string };

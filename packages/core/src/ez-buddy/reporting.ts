@@ -542,12 +542,38 @@ export async function querySource(tx: EbTransaction, principal: EbPrincipal, inp
   return JSON.parse(row.body) as EbSourceManifest;
 }
 
+async function currentResidualWatermark(tx: EbTransaction, engagementId: string): Promise<number> {
+  const row = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_residual_watermarks WHERE engagement_id=?", engagementId);
+  return Number(row?.revision ?? 0);
+}
+
+async function advanceResidualWatermark(tx: EbTransaction, engagementId: string, now: string, expected?: number): Promise<number> {
+  await tx.sql.run(
+    "INSERT INTO eb_residual_watermarks(engagement_id,revision,updated_at) VALUES(?,0,?) ON CONFLICT(engagement_id) DO NOTHING",
+    engagementId, now,
+  );
+  if (expected !== undefined) {
+    const changed = await tx.sql.run(
+      "UPDATE eb_residual_watermarks SET revision=revision+1,updated_at=? WHERE engagement_id=? AND revision=?",
+      now, engagementId, expected,
+    );
+    if (changed.changes !== 1) throw new DomainError("stale_version", "残余处置域水位并发冲突");
+    return expected + 1;
+  }
+  await tx.sql.run(
+    "UPDATE eb_residual_watermarks SET revision=revision+1,updated_at=? WHERE engagement_id=?",
+    now, engagementId,
+  );
+  return currentResidualWatermark(tx, engagementId);
+}
+
 export async function recordResidualDisposition(tx: EbTransaction, principal: EbPrincipal, input: EbResidualDisposition): Promise<EbResidualQueryResult> {
   if (principal.role !== "operator" || principal.engagementId !== input.engagementId) throw new DomainError("authorization_error", "残余处置只允许同项目操作员");
+  if (input.expectedResidualWatermark === undefined && input.expectedRevision === undefined) throw new DomainError("validation_error", "残余处置必须提供 expectedResidualWatermark 或 expectedRevision");
   const prior = await priorRequest(tx, principal, "eb.residual.disposition", input as unknown as JsonObject);
   if (prior) return prior as unknown as EbResidualQueryResult;
   const control = await requireControl(tx.sql, input.engagementId);
-  if (control.revision !== input.expectedRevision) throw new DomainError("stale_version", "残余处置控制修订已过期");
+  if (input.expectedResidualWatermark === undefined && control.revision !== input.expectedRevision) throw new DomainError("stale_version", "残余处置控制修订已过期");
   const subjects = await residualSubjects(tx, input.engagementId);
   const subject = subjects.find(item => item.subjectId === input.subjectId && subjectRevisionMatches(item, input.subjectRevision));
   if (!subject || subject.kind !== input.kind) throw new DomainError("residual_incomplete", "残余对象不存在或修订不符");
@@ -564,16 +590,12 @@ export async function recordResidualDisposition(tx: EbTransaction, principal: Eb
     const body = artifact ? JSON.parse(artifact.body) as { content_status?: unknown; integrity_status?: unknown } : undefined;
     if (!body || body.content_status !== "available" || body.integrity_status !== "verified") throw new DomainError("residual_incomplete", "残余处置证据原文不可复核");
   }
-  const changed = await tx.sql.run(
-    "UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=?",
-    input.engagementId, input.expectedRevision,
-  );
-  if (changed.changes !== 1) throw new DomainError("stale_version", "残余处置控制面并发冲突");
+  const residualWatermark = await advanceResidualWatermark(tx, input.engagementId, now, input.expectedResidualWatermark);
   await tx.sql.run(
     "INSERT INTO eb_residual_dispositions(disposition_id,engagement_id,subject_id,subject_revision,operator_id,request_id,body) VALUES(?,?,?,?,?,?,?)",
     uuidv7(), input.engagementId, input.subjectId, input.subjectRevision, principal.id, input.requestId, JSON.stringify(input),
   );
-  return rememberRequest(tx, principal, "eb.residual.disposition", input as unknown as JsonObject, { subjectId: input.subjectId, subjectRevision: input.subjectRevision, kind: input.kind, originalStatus: subject.originalStatus, dispositionStatus: "accepted_with_limitations", disposition: input } as unknown as JsonObject) as unknown as EbResidualQueryResult;
+  return rememberRequest(tx, principal, "eb.residual.disposition", input as unknown as JsonObject, { subjectId: input.subjectId, subjectRevision: input.subjectRevision, kind: input.kind, originalStatus: subject.originalStatus, dispositionStatus: "accepted_with_limitations", disposition: input, residualWatermark } as unknown as JsonObject) as unknown as EbResidualQueryResult;
 }
 
 function subjectRevisionMatches(subject: Subject, expected: string): boolean { return subject.subjectRevision === expected; }
@@ -583,7 +605,8 @@ export async function queryResidual(tx: EbTransaction, principal: EbPrincipal, i
   const subject = (await residualSubjects(tx, input.engagementId)).find(item => item.subjectId === input.subjectId);
   if (!subject) throw new DomainError("residual_incomplete", "残余对象不存在");
   const disposition = await effectiveResidual(tx, input.engagementId, subject, await tx.sql.now());
-  return { ...subject, dispositionStatus: disposition === null ? "not_disposed" : "accepted_with_limitations", disposition };
+  const residualWatermark = await currentResidualWatermark(tx, input.engagementId);
+  return { ...subject, dispositionStatus: disposition === null ? "not_disposed" : "accepted_with_limitations", disposition, residualWatermark };
 }
 
 function reportRevision(row: { execution_generation: number; source_manifest_digest: string; ir_body: string; status: string; artifact_ref: string | null; artifact_digest: string | null }, engagementId: string, reportRevisionNumber: number): EbFinalReportRevision {
@@ -1001,7 +1024,8 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   const watermark = await tx.sql.get<{ value: number }>("SELECT COALESCE(MAX(intake_sequence),0) AS value FROM eb_candidates WHERE engagement_id=? AND execution_generation=?", input.engagementId, input.executionGeneration);
   const barrier = await readCandidateBarrier(tx, principal, { engagementId: input.engagementId, executionGeneration: input.executionGeneration, expectedIntakeWatermark: Number(watermark?.value ?? 0) });
   const now = await tx.sql.now();
-  const residuals = (await residualState(tx, input.engagementId, now)).map(subject => ({ ...subject, dispositionStatus: subject.disposition === null ? "not_disposed" as const : "accepted_with_limitations" as const }));
+  const residualWatermark = await currentResidualWatermark(tx, input.engagementId);
+  const residuals = (await residualState(tx, input.engagementId, now)).map(subject => ({ ...subject, dispositionStatus: subject.disposition === null ? "not_disposed" as const : "accepted_with_limitations" as const, residualWatermark }));
   const blockers: string[] = [];
   if (!validIntent) blockers.push("finalization_intent_required");
   if (!pointer?.scope_revision || !pointer.plan_revision) blockers.push("source_snapshot_changed");
@@ -1017,7 +1041,7 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   if (auditBarrier.auditLaneActive && auditBarrier.observerWatermark < auditBarrier.finalEventWatermark) {
     blockers.push("observer_watermark_lag");
   }
-  return { engagementId: input.engagementId, revision: state.revision, executionGeneration: state.execution_generation, scopeRevision: pointer?.scope_revision ?? null, taskManifestRevision: pointer?.plan_revision ?? null, plannerJobId: validIntent ? intent!.job_id : null, plannerDecisionRef: validIntent ? receipt!.decisionId! : null, candidateIntakeWatermark: barrier.intakeWatermark, dispositionWatermark: barrier.dispositionWatermark, residualManifestDigest: await residualManifestDigest(tx, input.engagementId, now), residuals, blockers: [...new Set(blockers)].sort() };
+  return { engagementId: input.engagementId, revision: state.revision, executionGeneration: state.execution_generation, scopeRevision: pointer?.scope_revision ?? null, taskManifestRevision: pointer?.plan_revision ?? null, plannerJobId: validIntent ? intent!.job_id : null, plannerDecisionRef: validIntent ? receipt!.decisionId! : null, candidateIntakeWatermark: barrier.intakeWatermark, dispositionWatermark: barrier.dispositionWatermark, residualWatermark, residualManifestDigest: await residualManifestDigest(tx, input.engagementId, now), residuals, blockers: [...new Set(blockers)].sort() };
 }
 
 export async function prepareReportInputs(tx: EbTransaction, principal: EbPrincipal, input: EbReportInputsQueryRequest): Promise<EbReportInputs> {

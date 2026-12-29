@@ -14,6 +14,7 @@ import { historicalExecution, insertEffect, requireReclaimCleanup } from "./effe
 import { digest } from "./digest.js";
 import { PROCESSING_ROLES, requireNewExecution, requireControl, requireProcessingSource, validateJobProcessingBinding, validateProcessingBinding, priorRequest, rememberRequest } from "./processing-authorization.js";
 import type { JobRow } from "./processing-authorization.js";
+import { countOccupiedSolverJobs } from "./planner-capacity.js";
 
 export const inputDigest = (value: JsonObject): string => digest(value);
 export async function readCurrentJob(sql: AuthoritySqlDriver, jobId: string): Promise<JobRow> {
@@ -117,20 +118,36 @@ export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: 
   }
   return revision;
 }
-export async function createAssignment(tx: EbTransaction, principal: EbPrincipal, request: EbAssignmentCreateRequest): Promise<JsonObject> {
+export async function createAssignment(
+  tx: EbTransaction,
+  principal: EbPrincipal,
+  request: EbAssignmentCreateRequest,
+  options?: { skipConcurrencyCheck?: boolean },
+): Promise<JsonObject> {
   const prior = await priorRequest(tx, principal, "eb.assignment.create", request);
   if (prior) return prior;
   const control = await requireNewExecution(tx.sql, principal.engagementId, principal.id, true);
   if (control.revision !== request.expectedRevision) throw new DomainError("stale_version", "分派控制面修订已过期");
   const revision = await validateAssignment(tx.sql, principal.engagementId, request.scopeRevision, request.taskManifest, request.deadlineAt);
+  if (!options?.skipConcurrencyCheck) {
+    const engagementRow = await tx.sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=?", principal.engagementId, principal.engagementId);
+    const planRevision = engagementRow ? (JSON.parse(engagementRow.body) as { eb_workbench?: { currentPlanRevision?: string } }).eb_workbench?.currentPlanRevision : undefined;
+    if (planRevision) {
+      const planRow = await tx.sql.get<{ body: string }>("SELECT body FROM eb_test_plans WHERE engagement_id=? AND plan_revision=?", principal.engagementId, planRevision);
+      const limit = planRow ? Number((JSON.parse(planRow.body) as { concurrencyLimit?: unknown }).concurrencyLimit) : NaN;
+      if (Number.isSafeInteger(limit) && limit > 0) {
+        const solverJobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=? AND kind='solver'", principal.engagementId);
+        const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, solverJobs);
+        if (occupied + 1 > limit) throw new DomainError("conflict", "分派并发容量不足");
+      }
+    }
+  }
   const input: JsonObject = { taskManifest: request.taskManifest, scopeRevision: request.scopeRevision, deadlineAt: request.deadlineAt };
   const job = await insertJob(tx, principal, "solver", input, request.budget, { title: request.taskManifest.title, goal: request.taskManifest.objective, acceptance_criteria: request.taskManifest.acceptanceCriteria, scope_ref: revision.scope_ref, scope_revision_ref: request.scopeRevision, policy_digest: revision.policy_digest });
   await bindProviderJob(tx, principal, job, request.processingAuthorizationRef);
   const assignmentId = uuidv7();
-  await tx.sql.run("INSERT INTO eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision,revision) VALUES(?,?,?,?,?,?,?,?)", assignmentId, job.job_id, principal.engagementId, request.scopeRevision, request.deadlineAt, JSON.stringify(request.taskManifest), control.revision + 1, control.revision + 1);
-  const changed = await tx.sql.run("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=? AND manager_epoch=? AND launch_gate='open'", principal.engagementId, request.expectedRevision, control.manager_epoch);
-  if (changed.changes !== 1) throw new DomainError("stale_version", "分派控制面修订已过期");
-  return rememberRequest(tx, principal, "eb.assignment.create", request, { assignmentId, jobId: job.job_id, workItemId: job.work_item_id, revision: control.revision + 1 });
+  await tx.sql.run("INSERT INTO eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision,revision) VALUES(?,?,?,?,?,?,?,?)", assignmentId, job.job_id, principal.engagementId, request.scopeRevision, request.deadlineAt, JSON.stringify(request.taskManifest), control.revision, control.revision);
+  return rememberRequest(tx, principal, "eb.assignment.create", request, { assignmentId, jobId: job.job_id, workItemId: job.work_item_id, revision: control.revision });
 }
 export async function validateSolverJob(sql: AuthoritySqlDriver, job: JobRow): Promise<AssignmentRow> {
   const assignment = await sql.get<AssignmentRow>("SELECT * FROM eb_assignments WHERE job_id=? AND engagement_id=?", job.job_id, job.engagement_id);

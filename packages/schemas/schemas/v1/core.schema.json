@@ -25788,6 +25788,11 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "expectedResidualWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "engagementId": {
           "$ref": "#/$defs/uuidV7"
         },
@@ -25848,7 +25853,6 @@
       },
       "required": [
         "requestId",
-        "expectedRevision",
         "engagementId",
         "subjectId",
         "subjectRevision",
@@ -25918,6 +25922,11 @@
               "type": "null"
             }
           ]
+        },
+        "residualWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -25926,7 +25935,8 @@
         "kind",
         "originalStatus",
         "dispositionStatus",
-        "disposition"
+        "disposition",
+        "residualWatermark"
       ]
     },
     "ebFinding": {
@@ -26997,6 +27007,11 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "residualWatermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "residualManifestDigest": {
           "type": "string",
           "minLength": 1,
@@ -27027,6 +27042,7 @@
         "plannerDecisionRef",
         "candidateIntakeWatermark",
         "dispositionWatermark",
+        "residualWatermark",
         "residualManifestDigest",
         "residuals",
         "blockers"

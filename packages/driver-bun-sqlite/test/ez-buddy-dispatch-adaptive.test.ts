@@ -78,7 +78,7 @@ test("dispatch_adaptive 合法派发创建 adaptive 分派与作业且不要求�
         modelProfileRef: "profile:adaptive",
       },
     });
-    expect(receipt.currentControlRevision).toBe(request.decision.expectedRevision + 1);
+    expect(receipt.currentControlRevision).toBe(request.decision.expectedRevision);
 
     const assignmentRow = await f.driver.get<{ task_manifest: string; phase: string }>(
       "SELECT task_manifest,phase FROM eb_assignments WHERE assignment_id=?",

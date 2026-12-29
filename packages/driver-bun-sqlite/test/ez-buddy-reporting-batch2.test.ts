@@ -295,7 +295,7 @@ test("eb.residual.disposition 在控制面 UPDATE changes !== 1 时抛出 stale_
 
     const origRun = f.driver.run.bind(f.driver);
     f.driver.run = async (sql, ...args) => {
-      if (sql.includes("UPDATE eb_engagement_control SET revision=revision+1 WHERE engagement_id=? AND revision=?")) {
+      if (sql.includes("UPDATE eb_residual_watermarks SET revision=revision+1,updated_at=? WHERE engagement_id=? AND revision=?")) {
         return { changes: 0 };
       }
       return origRun(sql, ...args);
@@ -304,7 +304,7 @@ test("eb.residual.disposition 在控制面 UPDATE changes !== 1 时抛出 stale_
       await expect(local.dispatch("eb.residual.disposition", p.actor, {
         engagementId: p.engagementId,
         requestId: uuidv7(),
-        expectedRevision: control.revision,
+        expectedResidualWatermark: preflight.residualWatermark,
         kind: residual.kind,
         subjectId: residual.subjectId,
         subjectRevision: residual.subjectRevision,
