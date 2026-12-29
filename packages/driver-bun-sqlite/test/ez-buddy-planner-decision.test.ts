@@ -176,7 +176,7 @@ for (const [名称, 修改] of [
   ["超支账户", "UPDATE eb_provider_budget_accounts SET overdrawn=1"],
 ]) test(`模型完成后${名称}变化拒绝旧决定`, async () => {
   await withEbAuthority(async f => {
-    const { p, request } = await prepareDecision(f);
+    const { p, request } = await prepareDecision(f, 名称 === "控制CAS" ? "pause_project" : "dispatch");
     await f.driver.exec(修改);
     await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toBeDefined();
     expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 0 });
