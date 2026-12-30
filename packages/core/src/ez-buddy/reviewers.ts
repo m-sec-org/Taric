@@ -106,13 +106,19 @@ async function quarantine(tx: EbTransaction, row: ReviewerRow, phase: "manual_re
 type ReviewItem = { itemId: string; verdict: string; positiveFinding?: boolean; evidenceRefs?: string[] };
 type StopEffectRow = { effect_id: string; assignment_id: string | null; run_id: string; attempt_id: string; fence_body: string; kind: string; status: string; identity_body: string; identity_hash: string; claim_ref: string | null; receipt_ref: string | null };
 
+const TIER2_EVIDENCE_CATEGORIES = new Set(["command-evidence", "tty-evidence"]);
+
 /**
- * 仅当审核结论包含经校准的漏洞阳性证据引用时才允许将覆盖单元写为 positive：
+ * 仅当审核结论包含经校准的漏洞阳性 Tier 1 证据引用时才允许将覆盖单元写为 positive：
  * - verdict === "verified"
  * - positiveFinding === true（与只读取证验收显式分离）
- * - evidenceRefs 非空且每一项均为冻结 snapshot.evidence 中的真实引用
+ * - evidenceRefs 非空且排除 Tier 2（command-evidence / tty-evidence）后仍存在冻结 snapshot.evidence 中的真实引用
  */
-export function calibratedPositiveEvidenceRefs(items: readonly ReviewItem[], snapshot: Pick<EbReviewSnapshot, "evidence">): string[] {
+export function calibratedPositiveEvidenceRefs(
+  items: readonly ReviewItem[],
+  snapshot: Pick<EbReviewSnapshot, "evidence">,
+  excludedTier2Refs?: ReadonlySet<string>,
+): string[] {
   const allowedEvidence = new Set(snapshot.evidence.map(item => item.ref));
   const refs: string[] = [];
   for (const item of items) {
@@ -120,13 +126,20 @@ export function calibratedPositiveEvidenceRefs(items: readonly ReviewItem[], sna
     if (!Array.isArray(item.evidenceRefs) || item.evidenceRefs.length === 0) continue;
     const valid = item.evidenceRefs.every(ref => typeof ref === "string" && ref.trim().length > 0 && allowedEvidence.has(ref));
     if (!valid) continue;
-    for (const ref of item.evidenceRefs) refs.push(ref);
+    for (const ref of item.evidenceRefs) {
+      if (excludedTier2Refs?.has(ref)) continue;
+      refs.push(ref);
+    }
   }
   return [...new Set(refs)];
 }
 
-export function hasCalibratedPositiveEvidence(items: readonly ReviewItem[], snapshot: Pick<EbReviewSnapshot, "evidence">): boolean {
-  return calibratedPositiveEvidenceRefs(items, snapshot).length > 0;
+export function hasCalibratedPositiveEvidence(
+  items: readonly ReviewItem[],
+  snapshot: Pick<EbReviewSnapshot, "evidence">,
+  excludedTier2Refs?: ReadonlySet<string>,
+): boolean {
+  return calibratedPositiveEvidenceRefs(items, snapshot, excludedTier2Refs).length > 0;
 }
 
 function aggregateReviewerRows(snapshot: EbReviewSnapshot, rows: ReviewerRow[]): { complete: boolean; items: ReviewItem[] } | null {
@@ -366,8 +379,20 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   if (changed.changes !== 1) throw new DomainError("stale_version", "Assignment 修订或阶段已过期");
   if (decision.kind === "stop") {
     const store = transactionStore(tx);
+    const tier2EvidenceRefs = new Set<string>();
+    if (phase === "verified_complete") {
+      for (const entry of snapshot.evidence) {
+        const catalogRow = await tx.sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", principal.engagementId, entry.ref);
+        if (catalogRow) {
+          const parsed = JSON.parse(catalogRow.body) as JsonObject;
+          if (typeof parsed.category === "string" && TIER2_EVIDENCE_CATEGORIES.has(parsed.category)) {
+            tier2EvidenceRefs.add(entry.ref);
+          }
+        }
+      }
+    }
     const positiveSourceRefs = phase === "verified_complete"
-      ? calibratedPositiveEvidenceRefs(reviewerItems, snapshot)
+      ? calibratedPositiveEvidenceRefs(reviewerItems, snapshot, tier2EvidenceRefs)
       : [];
     const isCalibratedPositive = positiveSourceRefs.length > 0;
     let evidenceRefs: string[] | undefined;

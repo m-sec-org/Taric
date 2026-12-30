@@ -86,14 +86,55 @@ export async function verifyReportBytes(preparation: ReportPreparation, request:
   if (digest({ ...content, reportBytesBase64 }) !== payloadHash) throw new DomainError("validation_error", "报告内容摘要与完整原始字节或受理字段不符");
   return { ...preparation, reportBytesBase64 };
 }
+const TIER2_EVIDENCE_CATEGORIES = new Set(["command-evidence", "tty-evidence"]);
+
+function extractFindingEvidenceRefs(reportBytesBase64: string): string[] {
+  const text = Buffer.from(reportBytesBase64, "base64").toString("utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.trim().match(/^```json\s*\n([\s\S]*?)\n```$/)?.[1] ?? text);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+  const draft = parsed as JsonObject;
+  if (draft.version !== "eb.solver.findings/1" || !Array.isArray(draft.findings)) return [];
+  const refs = new Set<string>();
+  for (const raw of draft.findings) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const list = (raw as JsonObject).evidenceRefs;
+    if (!Array.isArray(list)) continue;
+    for (const ref of list) {
+      if (typeof ref === "string" && ref.trim()) refs.add(ref);
+    }
+  }
+  return [...refs];
+}
+
 export async function acceptReport(tx: EbTransaction, principal: EbPrincipal, request: EbReportAcceptRequest, verified: VerifiedReport, hooks?: ReportTestHooks, recoveryExecution?: EbJobExecution): Promise<JsonObject> {
   tx.auditMetadata = { work_item_id: request.fence.workItemId, work_run_id: request.fence.runId, attempt_id: request.fence.attemptId, generation: request.fence.generation, input_hash: request.payloadHash, idempotency_key: request.requestId, report_id: request.reportId, report_artifact_ref: request.reportArtifactRef };
   const prior = await priorRequest(tx, principal, "eb.report.accept", request);
   if (prior) return prior;
   const execution = recoveryExecution ?? await executionForReport(tx, principal, request);
+  const categoryByRef = new Map<string, string>();
   for (const source of verified.sources!) {
     const current = await catalogSource(tx, principal, source.ref);
     if (!current || current.catalogDigest !== source.catalogDigest) throw new DomainError("stale_version", "正文目录在受理前已变化");
+    if (typeof current.row.category === "string") categoryByRef.set(source.ref, current.row.category);
+  }
+  // 12-08 不变量 #6（Finding 100% Tier 1）：禁止将 command-evidence / tty-evidence 作为任何 Finding 的证据引用，同时允许作为非 Finding 报告辅助证据。
+  for (const findingRef of extractFindingEvidenceRefs(verified.reportBytesBase64)) {
+    let category = categoryByRef.get(findingRef);
+    if (category === undefined) {
+      const row = await tx.sql.get<{ body: string }>("SELECT body FROM artifact_catalog WHERE engagement_id=? AND content_ref=?", principal.engagementId, findingRef);
+      if (row) {
+        const parsed = JSON.parse(row.body) as JsonObject;
+        if (typeof parsed.category === "string") category = parsed.category;
+      }
+    }
+    if (category && TIER2_EVIDENCE_CATEGORIES.has(category)) {
+      throw new DomainError("authorization_error", `Finding 证据必须 100% 为 Tier 1，禁止引用 ${category}: ${findingRef}`);
+    }
   }
   const previous = await tx.sql.get<{ revision: number }>("SELECT COALESCE(MAX(report_revision),0) AS revision FROM eb_reports WHERE assignment_id=? AND engagement_id=?", request.assignmentId, principal.engagementId);
   const reportRevision = previous!.revision + 1;
