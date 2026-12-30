@@ -3,7 +3,7 @@ import type { PostgresQueryable } from "./sql-driver.js";
 import { ContractValidationError } from "./validation.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/37";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/38";
 /** 本地单租户 SQLite 模式的缺省租户；企业模式必须显式绑定。 */
 export const EZ_DEFAULT_TENANT_ID = "local-single-tenant";
 /** PostgreSQL 会话租户设置名：RLS 策略与 assertTenantBinding 共用；未设置时策略过滤全部行（fail-closed）。 */
@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS eb_provider_requests (engagement_id TEXT NOT NULL, pr
 CREATE TABLE IF NOT EXISTS eb_coverage_projections (plan_revision TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, scope_revision TEXT NOT NULL, manifest_ref TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_active_engagement (singleton INTEGER PRIMARY KEY CHECK(singleton=1), active_engagement_id TEXT, revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_bootstrap_requests (request_id TEXT PRIMARY KEY, operation TEXT NOT NULL, principal TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS eb_manager_recovery_snapshots (snapshot_seq INTEGER PRIMARY KEY AUTOINCREMENT, snapshot_id TEXT NOT NULL UNIQUE, engagement_id TEXT NOT NULL, principal_id TEXT NOT NULL, manager_epoch INTEGER NOT NULL, recovery_incarnation TEXT NOT NULL, read_seq INTEGER NOT NULL, control_revision INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, fingerprint TEXT);
+CREATE TABLE IF NOT EXISTS eb_manager_recovery_snapshots (snapshot_seq INTEGER PRIMARY KEY AUTOINCREMENT, snapshot_id TEXT NOT NULL UNIQUE, engagement_id TEXT NOT NULL, principal_id TEXT NOT NULL, manager_epoch INTEGER NOT NULL, recovery_incarnation TEXT NOT NULL, read_seq INTEGER NOT NULL, control_revision INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, fingerprint TEXT, change_token TEXT NULL, items_pruned INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS eb_manager_recovery_items (snapshot_id TEXT NOT NULL, domain TEXT NOT NULL, item_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(snapshot_id,domain,item_id));
 CREATE TABLE IF NOT EXISTS eb_manager_recoveries (engagement_id TEXT NOT NULL, request_id TEXT NOT NULL, snapshot_id TEXT NOT NULL, manager_epoch INTEGER NOT NULL, disposition TEXT NOT NULL, unresolved_ids TEXT NOT NULL, physical_ids TEXT NOT NULL, PRIMARY KEY(engagement_id,request_id));
 CREATE TABLE IF NOT EXISTS eb_engagement_control (engagement_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, launch_gate TEXT NOT NULL CHECK(launch_gate IN ('open','closed')), execution_generation INTEGER NOT NULL, manager_epoch INTEGER NOT NULL, supervisor_incarnation TEXT NOT NULL, recovery_incarnation TEXT NOT NULL, owner_host TEXT NOT NULL, approved_build_digest TEXT NOT NULL, approval_version TEXT NOT NULL, reconciliation_receipt TEXT);

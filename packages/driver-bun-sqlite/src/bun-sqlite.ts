@@ -69,6 +69,7 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
         if (missing.length) throw new ContractValidationError("unsupported_schema_version", "authority proposal identity format is incompatible", compatibilityDiagnosticDetails({ backend: "sqlite", expected: { proposal_identity: "v1" }, observed: { proposal_identity: "legacy" }, failed_marker: "proposals.identity", missing }));
       }
       if (this.readonlyMode) return;
+      if (!hasMetadata && !hasRecords) this.db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
       this.db.exec("BEGIN IMMEDIATE");
       try {
@@ -78,6 +79,8 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
         if (!columns.some((column) => column.name === "media_type")) this.db.exec("ALTER TABLE artifact_catalog ADD COLUMN media_type TEXT");
         const recoveryColumns = this.db.prepare("PRAGMA table_info(eb_manager_recovery_snapshots)").all() as Array<{ name: string }>;
         if (!recoveryColumns.some((column) => column.name === "fingerprint")) this.db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN fingerprint TEXT");
+        if (!recoveryColumns.some((column) => column.name === "change_token")) this.db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN change_token TEXT NULL");
+        if (!recoveryColumns.some((column) => column.name === "items_pruned")) this.db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN items_pruned INTEGER NOT NULL DEFAULT 0");
         const contextRevisionColumns = this.db.prepare("PRAGMA table_info(eb_context_revisions)").all() as Array<{ name: string }>;
         if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) this.db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
         if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) this.db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
@@ -151,5 +154,15 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
   jsonValue(column: string, field: string): string { return `json_extract(${column},'$.${field}')`; }
   dateValue(expression: string): string { return `julianday(${expression})`; }
   metrics(): SqlMetricsSnapshot { return { ...this.sqlMetrics }; }
-  async close(): Promise<void> { await this.queue.run(() => { if (!this.closed) { this.db.close(); this.closed = true; } }); }
+  async close(): Promise<void> {
+    await this.queue.run(() => {
+      if (!this.closed) {
+        if (!this.readonlyMode) {
+          try { this.db.exec("PRAGMA incremental_vacuum(64);"); } catch { /* 事务外尽力增量回收，不阻断关闭 */ }
+        }
+        this.db.close();
+        this.closed = true;
+      }
+    });
+  }
 }

@@ -288,7 +288,8 @@ test("非 control.revision 域变更使恢复快照指纹失效并重建快照�
     const runItem = snap3.items.find((item: { domain: string; record: Record<string, unknown> }) => item.domain === "work_run" && item.record.run_id === exec.fence.runId);
     expect(runItem?.record.status).toBe("lost");
 
-    // 4) 仅推进 events（eb.processing.authorize 写入审计与非投影表，不推进 control.revision 也不改动 11 域表）也必须生成新快照
+    // 4) 稳态（launch_gate='open'）下仅推进 events（eb.processing.authorize 写入非投影表，不改动 11 域）复用 snap3 消除写放大
+    expect(control0.launchGate).toBe("open");
     await f.dispatch("eb.processing.authorize", f.operator, {
       engagementId: f.engagementId,
       requestId: uuidv7(),
@@ -301,11 +302,11 @@ test("非 control.revision 域变更使恢复快照指纹失效并重建快照�
     const control4 = await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId });
     expect(control4.revision).toBe(control0.revision);
     const snap4 = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
-    expect(snap4.snapshotId).not.toBe(snap3.snapshotId);
-    expect(snap4.readSeq).toBeGreaterThan(snap3.readSeq);
-    // 无变更再次查询应复用 snap4
+    expect(snap4.snapshotId).toBe(snap3.snapshotId);
+    expect(snap4.readSeq).toBe(snap3.readSeq);
+    // 无变更再次查询继续复用 snap3
     const snap4Again = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
-    expect(snap4Again.snapshotId).toBe(snap4.snapshotId);
+    expect(snap4Again.snapshotId).toBe(snap3.snapshotId);
   });
 });
 

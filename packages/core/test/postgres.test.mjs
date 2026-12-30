@@ -152,7 +152,7 @@ test("PostgreSQL 禁用迁移且缺少授权选择布局时在执行前拒绝", 
     await assert.rejects(store.migrate(), (error) => {
       assert.equal(error.code, "unsupported_schema_version");
       assert.equal(error.details.failed_marker, "authority.layout");
-      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding", "<redacted>", "<redacted>", "<redacted>", ...AUDIT_OBS_MISSING, ...TENANT_MISSING.slice(0, DIAGNOSTIC_MISSING_LIMIT - 22).map((item) => /authorization/i.test(item) ? "<redacted>" : item)]);
+      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "<redacted>", "eb_manager_recovery_snapshots.items_pruned", "eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding", "<redacted>", "<redacted>", "<redacted>", ...AUDIT_OBS_MISSING, ...TENANT_MISSING.slice(0, DIAGNOSTIC_MISSING_LIMIT - 24).map((item) => /authorization/i.test(item) ? "<redacted>" : item)]);
       return true;
     });
     assert.equal(statements.at(-1), "ROLLBACK");
@@ -170,6 +170,8 @@ for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectio
         { table_name: "metadata", column_name: "value", data_type: "text" },
         { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
         { table_name: "eb_manager_recovery_snapshots", column_name: "fingerprint", data_type: "text" },
+      { table_name: "eb_manager_recovery_snapshots", column_name: "change_token", data_type: "text" },
+      { table_name: "eb_manager_recovery_snapshots", column_name: "items_pruned", data_type: "integer" },
         { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
         { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
         ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
@@ -229,7 +231,7 @@ test("PostgreSQL 禁用迁移且缺少恢复快照 fingerprint 列时在执行�
     await assert.rejects(store.migrate(), (error) => {
       assert.equal(error.code, "unsupported_schema_version");
       assert.equal(error.details.failed_marker, "authority.layout");
-      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint"]);
+      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "<redacted>", "eb_manager_recovery_snapshots.items_pruned"]);
       return true;
     });
     assert.equal(statements.at(-1), "ROLLBACK");
@@ -246,6 +248,8 @@ test("PostgreSQL 禁用迁移且缺少 eb_context_revisions 压缩列时在执�
       { table_name: "metadata", column_name: "value", data_type: "text" },
       { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
       { table_name: "eb_manager_recovery_snapshots", column_name: "fingerprint", data_type: "text" },
+      { table_name: "eb_manager_recovery_snapshots", column_name: "change_token", data_type: "text" },
+      { table_name: "eb_manager_recovery_snapshots", column_name: "items_pruned", data_type: "integer" },
       ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
       ...TENANT_COLUMNS,
     ] };
@@ -276,6 +280,8 @@ test("PostgreSQL 禁用迁移且缺少 eb_audit_observations 表时在执行前�
       { table_name: "metadata", column_name: "value", data_type: "text" },
       { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
       { table_name: "eb_manager_recovery_snapshots", column_name: "fingerprint", data_type: "text" },
+      { table_name: "eb_manager_recovery_snapshots", column_name: "change_token", data_type: "text" },
+      { table_name: "eb_manager_recovery_snapshots", column_name: "items_pruned", data_type: "integer" },
       { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
       { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
       ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),

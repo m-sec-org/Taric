@@ -109,6 +109,8 @@ export class SqliteAuthorityDriver implements AuthoritySqlDriver {
           if (!columns.some((column) => column.name === "media_type")) db.exec("ALTER TABLE artifact_catalog ADD COLUMN media_type TEXT");
           const recoveryColumns = db.prepare("PRAGMA table_info(eb_manager_recovery_snapshots)").all() as Array<{ name: string }>;
           if (!recoveryColumns.some((column) => column.name === "fingerprint")) db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN fingerprint TEXT");
+          if (!recoveryColumns.some((column) => column.name === "change_token")) db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN change_token TEXT NULL");
+          if (!recoveryColumns.some((column) => column.name === "items_pruned")) db.exec("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN items_pruned INTEGER NOT NULL DEFAULT 0");
           const contextRevisionColumns = db.prepare("PRAGMA table_info(eb_context_revisions)").all() as Array<{ name: string }>;
           if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
           if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
@@ -262,6 +264,8 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         await client.query(`SET LOCAL search_path TO ${this.quotedSchema},pg_catalog`);
         await client.query(AUTHORITY_SQL_TABLES.replace("commit_seq INTEGER PRIMARY KEY AUTOINCREMENT", "commit_seq BIGINT PRIMARY KEY").replace("id INTEGER PRIMARY KEY AUTOINCREMENT", "id BIGSERIAL PRIMARY KEY").replace("snapshot_seq INTEGER PRIMARY KEY AUTOINCREMENT", "snapshot_seq BIGSERIAL PRIMARY KEY").replace("body_compressed BLOB NULL", "body_compressed BYTEA NULL"));
         await client.query("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN IF NOT EXISTS fingerprint TEXT");
+        await client.query("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN IF NOT EXISTS change_token TEXT NULL");
+        await client.query("ALTER TABLE eb_manager_recovery_snapshots ADD COLUMN IF NOT EXISTS items_pruned INTEGER NOT NULL DEFAULT 0");
         await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS body_compressed BYTEA NULL");
         await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS storage_encoding TEXT NOT NULL DEFAULT 'identity'");
         await client.query("ALTER TABLE eb_audit_observations ADD COLUMN IF NOT EXISTS model_profile_ref TEXT");
@@ -276,12 +280,16 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         const metadata = prior.rows.some((row) => row.table_name === "metadata" && row.column_name === "value" && row.data_type === "text");
         const proposals = prior.rows.some((row) => row.table_name === "proposals" && row.column_name === "expected_version");
         const recoveryFingerprint = prior.rows.some((row) => row.table_name === "eb_manager_recovery_snapshots" && row.column_name === "fingerprint" && row.data_type === "text");
+        const recoveryChangeToken = prior.rows.some((row) => row.table_name === "eb_manager_recovery_snapshots" && row.column_name === "change_token" && row.data_type === "text");
+        const recoveryItemsPruned = prior.rows.some((row) => row.table_name === "eb_manager_recovery_snapshots" && row.column_name === "items_pruned" && (row.data_type === "integer" || row.data_type === "bigint"));
         const contextBodyCompressed = prior.rows.some((row) => row.table_name === "eb_context_revisions" && row.column_name === "body_compressed" && row.data_type === "bytea");
         const contextStorageEncoding = prior.rows.some((row) => row.table_name === "eb_context_revisions" && row.column_name === "storage_encoding" && row.data_type === "text");
         const missing = [
           ...(metadata ? [] : ["metadata.value"]),
           ...(proposals ? [] : ["proposals.expected_version"]),
           ...(recoveryFingerprint ? [] : ["eb_manager_recovery_snapshots.fingerprint"]),
+          ...(recoveryChangeToken ? [] : ["eb_manager_recovery_snapshots.change_token"]),
+          ...(recoveryItemsPruned ? [] : ["eb_manager_recovery_snapshots.items_pruned"]),
           ...(contextBodyCompressed ? [] : ["eb_context_revisions.body_compressed"]),
           ...(contextStorageEncoding ? [] : ["eb_context_revisions.storage_encoding"]),
           ...await missingPlannerAuthorizationSelectionLayout(client, this.schema, prior.rows),

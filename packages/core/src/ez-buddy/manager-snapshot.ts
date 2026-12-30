@@ -1,12 +1,13 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { EbPrincipal, JsonObject, JsonValue } from "@taric/schemas";
+import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { uuidv7 } from "../identity.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { canonicalJson } from "./digest.js";
 
-export type RecoverySnapshot = { snapshot_id: string; engagement_id: string; principal_id: string; manager_epoch: number; recovery_incarnation: string; read_seq: number; control_revision: number; completed: number; fingerprint: string | null };
+export type RecoverySnapshot = { snapshot_id: string; engagement_id: string; principal_id: string; manager_epoch: number; recovery_incarnation: string; read_seq: number; control_revision: number; completed: number; fingerprint: string | null; change_token: string | null; items_pruned: number };
 export type RecoverySnapshotState = { readSeq: number; fingerprint: string };
 export function encodeCursor(body: JsonObject, config: EzBuddyConfiguration): string {
   const signature = createHmac("sha256", config.reconciliationKey).update(canonicalJson(body)).digest("hex");
@@ -48,7 +49,37 @@ function normalizeScalar(value: unknown): JsonValue {
   return value as JsonValue;
 }
 
-/** 计算当前 11 域投影与控制域/events 水位的精确只读指纹；兼容 SQLite 与 PostgreSQL，任一投影列或 read_seq 变化即失效。 */
+function normalizeRow(row: Record<string, unknown> | undefined): JsonObject {
+  const out: JsonObject = {};
+  if (!row) return out;
+  for (const key of Object.keys(row).sort()) out[key] = normalizeScalar(row[key]);
+  return out;
+}
+
+/** O(1) 轻量变更探针：跨 11 个恢复域聚合计数、状态校验和与最大键（SQLite/PG 双兼容，零全表物化，不含全局 events）。 */
+export async function computeRecoveryChangeToken(sql: AuthoritySqlDriver, engagementId: string): Promise<string> {
+  const probes: ReadonlyArray<readonly [string, string]> = [
+    ["job", "SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN status='queued' THEN 1 WHEN status='deferred_queued' THEN 3 WHEN status='running' THEN 7 WHEN status='completed' THEN 15 WHEN status='cancelled' THEN 31 ELSE 63 END),0) AS s, COALESCE(SUM(CASE WHEN active_run_ref IS NOT NULL THEN 1 ELSE 0 END),0) AS a, MAX(job_id) AS m1, MAX(COALESCE(active_run_ref,'')) AS m2, MAX(COALESCE(result_ref,'')) AS m3, MAX(COALESCE(next_attempt_at,'')) AS m4 FROM eb_jobs WHERE engagement_id=?"],
+    ["work_run", "SELECT COUNT(*) AS c, COALESCE(SUM(generation),0) AS g, COALESCE(SUM(COALESCE(read_seq,0)),0) AS r, COALESCE(SUM(CASE WHEN status='claimed' THEN 1 WHEN status='running' THEN 3 WHEN status='completed' THEN 7 WHEN status='failed' THEN 15 WHEN status='cancelled' THEN 31 WHEN status='lost' THEN 63 ELSE 127 END),0) AS s, MAX(run_id) AS m1, MAX(COALESCE(lease_expires_at,'')) AS m2, MAX(COALESCE(checkpoint_id,'')) AS m3 FROM work_runs WHERE engagement_id=?"],
+    ["attempt", "SELECT COUNT(*) AS c, COALESCE(SUM(generation),0) AS g, COALESCE(SUM(CASE WHEN status='claimed' THEN 1 WHEN status='running' THEN 3 WHEN status='completed' THEN 7 WHEN status='failed' THEN 15 WHEN status='cancelled' THEN 31 ELSE 63 END),0) AS s, MAX(attempt_id) AS m1, MAX(COALESCE(lease_expires_at,'')) AS m2 FROM attempts WHERE engagement_id=?"],
+    ["effect", "SELECT COUNT(*) AS c, COALESCE(SUM(request_revision),0) AS r, COALESCE(SUM(CASE WHEN status='requested' THEN 1 WHEN status='applying' THEN 3 WHEN status='applied' THEN 7 WHEN status='unknown' THEN 15 ELSE 31 END),0) AS s, MAX(effect_id) AS m1, MAX(COALESCE(claim_ref,'')) AS m2, MAX(COALESCE(receipt_ref,'')) AS m3, MAX(COALESCE(applied_at,'')) AS m4, MAX(COALESCE(identity_hash,'')) AS m5 FROM eb_runtime_effects WHERE engagement_id=?"],
+    ["action", "SELECT COUNT(*) AS c, COALESCE(SUM(generation),0) AS g, COALESCE(SUM(CASE WHEN status='recommended' THEN 1 WHEN status='authorized' THEN 3 WHEN status='executed' THEN 7 WHEN status='denied' THEN 15 WHEN status='unknown' THEN 31 ELSE 63 END),0) AS s, MAX(action_id) AS m1, MAX(COALESCE(updated_at,'')) AS m2 FROM action_intents WHERE run_id IN (SELECT run_id FROM work_runs WHERE engagement_id=?)"],
+    ["delivery", "SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN recovery_ref IS NOT NULL THEN 1 ELSE 0 END),0) AS r, MAX(delivery_id) AS m1, MAX(COALESCE(recovery_ref,'')) AS m2 FROM eb_recovery_deliveries WHERE engagement_id=?"],
+    ["publication", "SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN phase='committed' THEN 1 ELSE 0 END),0) AS p, MAX(upload_id) AS m1, MAX(COALESCE(phase,'')) AS m2, MAX(COALESCE(content_ref,'')) AS m3 FROM artifact_publications WHERE engagement_id=?"],
+    ["session", "SELECT COUNT(*) AS c, COALESCE(SUM(COALESCE(generation,0)),0) AS g, MAX(session_id) AS m1, MAX(COALESCE(work_run_id,'')) AS m2, MAX(COALESCE(attempt_id,'')) AS m3 FROM artifact_sessions WHERE engagement_id=?"],
+    ["history", "SELECT COUNT(*) AS c, COALESCE(SUM(sequence),0) AS s, COALESCE(SUM(revision),0) AS r, MAX(session_id) AS m1, MAX(COALESCE(head_hash,'')) AS m2 FROM eb_history_heads WHERE engagement_id=?"],
+    ["context", "SELECT COUNT(*) AS c, COALESCE(SUM(revision),0) AS r, MAX(session_id) AS m1 FROM eb_context_heads WHERE engagement_id=?"],
+    ["planner_schedule", "SELECT COUNT(*) AS c, COALESCE(MAX(revision),0) AS r, MAX(COALESCE(next_tick_at,'')) AS m1, MAX(COALESCE(lease_until,'')) AS m2, MAX(COALESCE(pending_job_id,'')) AS m3, MAX(COALESCE(last_tick_id,'')) AS m4 FROM eb_planner_schedule WHERE engagement_id=?"],
+  ];
+  const hasher = createHash("sha256");
+  for (const [name, query] of probes) {
+    const row = await sql.get<Record<string, unknown>>(query, engagementId);
+    hasher.update(`\n${name}:${canonicalJson(normalizeRow(row))}`);
+  }
+  return `sha256:${hasher.digest("hex")}`;
+}
+
+/** 计算当前 11 域投影的精确只读指纹（不含全局 events.readSeq 与 control.revision，供稳态复用；冷启动门由调用方额外核对 readSeq 与 control_revision）。 */
 export async function computeRecoverySnapshotState(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow): Promise<RecoverySnapshotState> {
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
   const hasher = createHash("sha256");
@@ -57,8 +88,6 @@ export async function computeRecoverySnapshotState(tx: EbTransaction, principal:
     principalId: principal.id,
     managerEpoch: control.manager_epoch,
     recoveryIncarnation: control.recovery_incarnation,
-    controlRevision: control.revision,
-    readSeq,
   }));
   for (const domain of domains) {
     const selectColumns = "body" in domain ? [...domain.columns, "body"] : domain.columns;
@@ -91,7 +120,15 @@ export async function computeRecoverySnapshotState(tx: EbTransaction, principal:
   return { readSeq, fingerprint: `sha256:${hasher.digest("hex")}` };
 }
 
-/** 仅当最新快照的控制身份、control_revision、read_seq 与 11 域精确指纹全部一致时才允许复用。 */
+/** 读取当前控制器最新未裁剪恢复快照（供 launch_gate='open' O(1) change_token 快路径与 fingerprint 慢路径复用）。 */
+export async function findLatestUnprunedRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow): Promise<RecoverySnapshot | undefined> {
+  return tx.sql.get<RecoverySnapshot>(
+    "SELECT * FROM eb_manager_recovery_snapshots WHERE engagement_id=? AND principal_id=? AND manager_epoch=? AND recovery_incarnation=? AND items_pruned=0 ORDER BY snapshot_seq DESC LIMIT 1",
+    principal.engagementId, principal.id, control.manager_epoch, control.recovery_incarnation,
+  );
+}
+
+/** launch_gate='closed' 冷恢复严格复用：要求控制身份、control_revision、read_seq、未裁剪标记与 11 域精确指纹全部一致。 */
 export async function findReusableRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow, state: RecoverySnapshotState): Promise<RecoverySnapshot | undefined> {
   const latest = await tx.sql.get<RecoverySnapshot>(
     "SELECT * FROM eb_manager_recovery_snapshots WHERE engagement_id=? AND principal_id=? ORDER BY snapshot_seq DESC LIMIT 1",
@@ -99,7 +136,8 @@ export async function findReusableRecoverySnapshot(tx: EbTransaction, principal:
   );
   if (!latest) return undefined;
   if (
-    latest.manager_epoch !== control.manager_epoch
+    latest.items_pruned !== 0
+    || latest.manager_epoch !== control.manager_epoch
     || latest.recovery_incarnation !== control.recovery_incarnation
     || latest.control_revision !== control.revision
     || latest.read_seq !== state.readSeq
@@ -108,27 +146,35 @@ export async function findReusableRecoverySnapshot(tx: EbTransaction, principal:
   return latest;
 }
 
-export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow, precomputed?: RecoverySnapshotState): Promise<RecoverySnapshot> {
+export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow, precomputed?: RecoverySnapshotState, precomputedChangeToken?: string): Promise<RecoverySnapshot> {
   const state = precomputed ?? await computeRecoverySnapshotState(tx, principal, control);
-  const snapshot: RecoverySnapshot = { snapshot_id: uuidv7(), engagement_id: principal.engagementId, principal_id: principal.id, manager_epoch: control.manager_epoch, recovery_incarnation: control.recovery_incarnation, read_seq: state.readSeq, control_revision: control.revision, completed: 0, fingerprint: state.fingerprint };
-  await tx.sql.run("INSERT INTO eb_manager_recovery_snapshots(snapshot_id,engagement_id,principal_id,manager_epoch,recovery_incarnation,read_seq,control_revision,completed,fingerprint) VALUES(?,?,?,?,?,?,?,0,?)", snapshot.snapshot_id, snapshot.engagement_id, snapshot.principal_id, snapshot.manager_epoch, snapshot.recovery_incarnation, snapshot.read_seq, snapshot.control_revision, snapshot.fingerprint);
+  const changeToken = precomputedChangeToken ?? await computeRecoveryChangeToken(tx.sql, principal.engagementId);
+  const snapshot: RecoverySnapshot = { snapshot_id: uuidv7(), engagement_id: principal.engagementId, principal_id: principal.id, manager_epoch: control.manager_epoch, recovery_incarnation: control.recovery_incarnation, read_seq: state.readSeq, control_revision: control.revision, completed: 0, fingerprint: state.fingerprint, change_token: changeToken, items_pruned: 0 };
+  await tx.sql.run("INSERT INTO eb_manager_recovery_snapshots(snapshot_id,engagement_id,principal_id,manager_epoch,recovery_incarnation,read_seq,control_revision,completed,fingerprint,change_token,items_pruned) VALUES(?,?,?,?,?,?,?,0,?,?,0)", snapshot.snapshot_id, snapshot.engagement_id, snapshot.principal_id, snapshot.manager_epoch, snapshot.recovery_incarnation, snapshot.read_seq, snapshot.control_revision, snapshot.fingerprint, snapshot.change_token);
   for (const domain of domains) {
     const fields = domain.columns.map(column => `'${column}',${column}`);
     if ("body" in domain) for (const key of domain.body) fields.push(`'${key}',json_extract(body,'$.${key}')`);
     await tx.sql.run(`INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) SELECT ?,?,${domain.id},json_object(${fields.join(",")}) FROM ${domain.table} WHERE ${"where" in domain ? domain.where : "engagement_id=?"}`, snapshot.snapshot_id, domain.domain, principal.engagementId);
   }
   await tx.sql.run("INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) SELECT ?,'planner_schedule',engagement_id,json_object('engagementId',engagement_id,'ownerHost',owner_host,'managerEpoch',manager_epoch,'recoveryIncarnation',recovery_incarnation,'executionGeneration',execution_generation,'leaseUntil',lease_until,'nextTickAt',next_tick_at,'pendingJobId',pending_job_id,'lastTickId',last_tick_id) FROM eb_planner_schedule WHERE engagement_id=?", snapshot.snapshot_id, principal.engagementId);
-  // 滚动裁剪历史恢复快照（每项目每主体保留最近 8 份且永不删除已被 eb_manager_recoveries 引用的快照），防止长周期运行导致 SQLite 无限膨胀。
-  const stale = await tx.sql.all<{ snapshot_id: string }>(
-    `SELECT s.snapshot_id FROM eb_manager_recovery_snapshots s
-     WHERE s.engagement_id=? AND s.principal_id=? AND s.snapshot_id<>?
-       AND NOT EXISTS (SELECT 1 FROM eb_manager_recoveries r WHERE r.engagement_id=s.engagement_id AND r.snapshot_id=s.snapshot_id)
+  // 滚动裁剪历史恢复快照（每项目每主体保留最近 8 份）：
+  // 1) 未被 eb_manager_recoveries 引用的超限旧快照直接删除明细与头行；
+  // 2) 已被 eb_manager_recoveries 引用的超限旧快照仅裁剪明细并置 items_pruned=1（保护外键审计记录同时防止明细滞留）。
+  const stale = await tx.sql.all<{ snapshot_id: string; referenced: number }>(
+    `SELECT s.snapshot_id,
+            CASE WHEN EXISTS (SELECT 1 FROM eb_manager_recoveries r WHERE r.engagement_id=s.engagement_id AND r.snapshot_id=s.snapshot_id) THEN 1 ELSE 0 END AS referenced
+     FROM eb_manager_recovery_snapshots s
+     WHERE s.engagement_id=? AND s.principal_id=? AND s.snapshot_id<>? AND s.items_pruned=0
      ORDER BY s.snapshot_seq DESC LIMIT 100 OFFSET ?`,
     principal.engagementId, principal.id, snapshot.snapshot_id, MAX_RETAINED_RECOVERY_SNAPSHOTS - 1,
   );
   for (const row of stale) {
     await tx.sql.run("DELETE FROM eb_manager_recovery_items WHERE snapshot_id=?", row.snapshot_id);
-    await tx.sql.run("DELETE FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", row.snapshot_id);
+    if (row.referenced === 1) {
+      await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET items_pruned=1 WHERE snapshot_id=?", row.snapshot_id);
+    } else {
+      await tx.sql.run("DELETE FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", row.snapshot_id);
+    }
   }
   return snapshot;
 }

@@ -5,7 +5,7 @@ import type { EbTransaction } from "./transaction.js";
 import type { EzBuddyConfiguration } from "./types.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { canonicalJson } from "./digest.js";
-import { computeRecoverySnapshotState, createRecoverySnapshot, currentRecoveryBlockers, decodeCursor, encodeCursor, findReusableRecoverySnapshot, type RecoverySnapshot } from "./manager-snapshot.js";
+import { computeRecoveryChangeToken, computeRecoverySnapshotState, createRecoverySnapshot, currentRecoveryBlockers, decodeCursor, encodeCursor, findLatestUnprunedRecoverySnapshot, findReusableRecoverySnapshot, type RecoverySnapshot } from "./manager-snapshot.js";
 
 export async function queryAuthority(tx: EbTransaction, principal: EbPrincipal): Promise<JsonObject> {
   const control = await tx.sql.get<Record<string, unknown>>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
@@ -40,25 +40,41 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
   if (input.cursor) {
     const cursor = decodeCursor(input.cursor, "eb.manager.recovery.query", principal, config);
     const saved = await tx.sql.get<RecoverySnapshot>("SELECT * FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", String(cursor.snapshotId));
-    if (!saved || saved.engagement_id !== principal.engagementId || saved.principal_id !== principal.id || saved.manager_epoch !== control.manager_epoch || saved.recovery_incarnation !== control.recovery_incarnation || saved.read_seq !== cursor.readSeq || typeof cursor.domain !== "string" || typeof cursor.after !== "string") throw new DomainError("invalid_cursor", "恢复快照不属于当前控制器");
+    if (!saved || saved.items_pruned === 1 || saved.engagement_id !== principal.engagementId || saved.principal_id !== principal.id || saved.manager_epoch !== control.manager_epoch || saved.recovery_incarnation !== control.recovery_incarnation || saved.read_seq !== cursor.readSeq || typeof cursor.domain !== "string" || typeof cursor.after !== "string") throw new DomainError("invalid_cursor", "恢复快照不属于当前控制器或已被裁剪");
     snapshot = saved; domain = cursor.domain; after = cursor.after;
     rows = await loadRows(snapshot.snapshot_id);
+  } else if (control.launch_gate === "open") {
+    // 稳态（launch_gate='open'）：先走 O(1) change_token 探针；未命中再算 11 域投影指纹；零写放大且不影响冷恢复屏障。
+    const changeToken = await computeRecoveryChangeToken(tx.sql, principal.engagementId);
+    const latest = await findLatestUnprunedRecoverySnapshot(tx, principal, control);
+    if (latest && latest.change_token === changeToken) {
+      snapshot = latest;
+    } else {
+      const state = await computeRecoverySnapshotState(tx, principal, control);
+      if (latest && latest.fingerprint === state.fingerprint) {
+        await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET change_token=? WHERE snapshot_id=?", changeToken, latest.snapshot_id);
+        snapshot = { ...latest, change_token: changeToken };
+      } else {
+        snapshot = await createRecoverySnapshot(tx, principal, control, state, changeToken);
+      }
+    }
+    rows = await loadRows(snapshot.snapshot_id);
   } else {
+    // 冷恢复期（launch_gate='closed'）：严格校验 read_seq === MAX(commit_seq)、control_revision 与单调 completed（0 -> 1）。
     const state = await computeRecoverySnapshotState(tx, principal, control);
+    const changeToken = await computeRecoveryChangeToken(tx.sql, principal.engagementId);
     const reusable = await findReusableRecoverySnapshot(tx, principal, control, state);
     if (reusable) {
       const candidateRows = await loadRows(reusable.snapshot_id);
-      // launch_gate='closed'（盘点开门前）保持 completed 单调（0 -> 1）：若旧快照已耗尽且本次无游标查询仍为部分页，则新建未耗尽快照而非回退旧快照状态。
-      // launch_gate='open' 稳态下允许复用已耗尽的同指纹快照进行多页轮询，避免 >100 项时每轮重复物化；completeness/cursor 仍由 hasMore 计算。
-      if (control.launch_gate === "open" || reusable.completed === 0 || candidateRows.length <= limit) {
+      if (reusable.completed === 0 || candidateRows.length <= limit) {
         snapshot = reusable;
         rows = candidateRows;
       } else {
-        snapshot = await createRecoverySnapshot(tx, principal, control, state);
+        snapshot = await createRecoverySnapshot(tx, principal, control, state, changeToken);
         rows = await loadRows(snapshot.snapshot_id);
       }
     } else {
-      snapshot = await createRecoverySnapshot(tx, principal, control, state);
+      snapshot = await createRecoverySnapshot(tx, principal, control, state, changeToken);
       rows = await loadRows(snapshot.snapshot_id);
     }
   }
