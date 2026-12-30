@@ -12930,6 +12930,9 @@
         },
         "forkSource": {
           "$ref": "#/$defs/plannerContextForkSource"
+        },
+        "capabilityProfile": {
+          "const": "solver_bash"
         }
       },
       "required": [
