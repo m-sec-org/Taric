@@ -4,7 +4,7 @@ import { validateContract } from "@taric/core";
 import { createHash } from "node:crypto";
 import { digest, uuidv7 } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
-import { PLANNER_SYSTEM, prepareDecision, prepareDecisionFor } from "./helpers/planner-decision.js";
+import { PLANNER_SYSTEM, prepareDecision, prepareDecisionFor, completeModelAuditWatermark } from "./helpers/planner-decision.js";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
 
 const REPORTING_OPERATIONS = [
@@ -301,6 +301,7 @@ test("成功Solver final与Reviewer Job自然清空执行指针后可以封板",
     const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
     const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
     await ackEbEffect(local, plannerStop.target, plannerStop.claim);
+    await completeModelAuditWatermark(f, p);
     const control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     const sealed = await local.dispatch("eb.finalization.seal", p.host, {
       requestId: "封板请求:成功任务收敛", expectedRevision: control.revision, engagementId: p.engagementId,
@@ -366,6 +367,7 @@ test("manual_review unknown Reviewer 残余处置后可封板且封板来源清�
       });
     }
 
+    await completeModelAuditWatermark(f, p);
     control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     const preAfter = await local.dispatch("eb.finalization.preflight", p.host, {
       engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration,

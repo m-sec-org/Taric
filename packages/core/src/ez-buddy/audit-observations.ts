@@ -2,6 +2,8 @@ import type {
   EbAuditObservation,
   EbAuditObservationBarrierRequest,
   EbAuditObservationBarrierResult,
+  EbAuditObservationCompleteRequest,
+  EbAuditObservationCompleteResult,
   EbAuditObservationDisposeRequest,
   EbAuditObservationDisposeResult,
   EbAuditObservationKind,
@@ -25,6 +27,9 @@ export const AUDIT_PROCESS_GAP_KINDS: readonly EbAuditObservationKind[] = [
   "coverage_gap",
   "process_violation",
 ];
+
+/** 可审计业务域白名单：仅业务产出域推进审计屏障水位，彻底隔离 roster/collab_board 协同噪音，防止零线索免检与自追尾。 */
+export const AUDITABLE_DOMAIN_ALLOWLIST = ["lead", "report", "review_decision"] as const;
 
 const PROCESS_GAP_SET = new Set<string>(AUDIT_PROCESS_GAP_KINDS);
 
@@ -315,7 +320,142 @@ export async function queryAuditObservations(
   };
 }
 
-/** 封板屏障读取：返回未处置过程缺口列表、Observer 审计水位、最终领域事件水位与审计 lane 启用状态。 */
+/**
+ * 权威模型 Observer 审计完成提交：
+ * - 校验 jobId 为当前项目当前代际的 model_audit 看板任务、已成功完成（非 failed 结果），且 eventThrough 严格等于冻结任务输入；
+ * - 单调推进 eb_observer_audit_state.audited_watermark = MAX(audited_watermark, eventThrough) 与 completed_runs += 1；
+ * - 即使本轮产出 0 条 auditObservations / NO_CHANGE，也照常推进权威水位，绝不信任模型填写的任意 obs.watermark；
+ * - 不追加 eb_domain_events，杜绝自追尾。
+ */
+export async function completeAuditObservation(
+  tx: EbTransaction,
+  principal: EbPrincipal,
+  input: EbAuditObservationCompleteRequest,
+): Promise<EbAuditObservationCompleteResult> {
+  if (principal.role !== "host" || principal.engagementId !== input.engagementId) {
+    throw new DomainError("authorization_error", "审计完成推进只允许同项目可信宿主");
+  }
+  const control = await requireControl(tx.sql, principal.engagementId, principal.id);
+  const tenantId = await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
+  const prior = await priorRequest(tx, principal, "eb.audit.observation.complete", input as unknown as JsonObject);
+  if (prior) {
+    tx.auditSuppressed = true;
+    return { ...(prior as unknown as EbAuditObservationCompleteResult), duplicate: true };
+  }
+  if (input.executionGeneration !== undefined && input.executionGeneration !== control.execution_generation) {
+    throw new DomainError("stale_version", "审计完成执行代际与当前控制面不一致");
+  }
+  if (!Number.isSafeInteger(input.eventThrough) || input.eventThrough < 0) {
+    throw new DomainError("validation_error", "审计完成水位必须为非负安全整数");
+  }
+  const job = await tx.sql.get<{
+    job_id: string;
+    kind: string;
+    status: string;
+    input_body: string;
+    result_ref: string | null;
+  }>(
+    "SELECT job_id, kind, status, input_body, result_ref FROM eb_jobs WHERE engagement_id=? AND job_id=?",
+    principal.engagementId,
+    input.jobId,
+  );
+  if (!job) {
+    throw new DomainError("job_not_found", "审计完成引用的任务不存在");
+  }
+  if (job.kind !== "board") {
+    throw new DomainError("authorization_error", "审计完成只接受 model_audit 看板任务");
+  }
+  let parsedInput: Record<string, unknown> | null = null;
+  try {
+    const candidate: unknown = JSON.parse(job.input_body);
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      parsedInput = candidate as Record<string, unknown>;
+    }
+  } catch {
+    parsedInput = null;
+  }
+  const obs = parsedInput?.observation;
+  if (!parsedInput || !obs || typeof obs !== "object" || Array.isArray(obs) || (obs as Record<string, unknown>).phase !== "model_audit") {
+    throw new DomainError("authorization_error", "审计完成引用任务不是 model_audit 审计作业");
+  }
+  if (Number(parsedInput.executionGeneration ?? -1) !== control.execution_generation) {
+    throw new DomainError("stale_version", "审计完成引用任务不属于当前执行代际");
+  }
+  const frozenEventThrough = Number(parsedInput.eventThrough ?? -1);
+  if (!Number.isSafeInteger(frozenEventThrough) || frozenEventThrough < 0 || frozenEventThrough !== input.eventThrough) {
+    throw new DomainError("validation_error", `审计完成水位(${input.eventThrough})与冻结任务输入 eventThrough(${frozenEventThrough})不一致`);
+  }
+  if (job.status !== "completed") {
+    throw new DomainError("conflict", "未完成的 model_audit 作业不得推进权威审计水位");
+  }
+  if (job.result_ref) {
+    const resultRow = await tx.sql.get<{ result_body: string }>(
+      "SELECT result_body FROM eb_job_results WHERE result_ref=?",
+      job.result_ref,
+    );
+    if (resultRow?.result_body) {
+      try {
+        const parsedResult = JSON.parse(resultRow.result_body) as Record<string, unknown>;
+        if (parsedResult && typeof parsedResult === "object" && parsedResult.outcome === "failed") {
+          throw new DomainError("conflict", "失败的 model_audit 作业不得推进权威审计水位");
+        }
+      } catch (error) {
+        if (error instanceof DomainError) throw error;
+      }
+    }
+  }
+
+  const now = await tx.sql.now();
+  const existing = await tx.sql.get<{
+    audited_watermark: number;
+    completed_runs: number;
+  }>(
+    "SELECT audited_watermark, completed_runs FROM eb_observer_audit_state WHERE engagement_id=? AND tenant_id=?",
+    principal.engagementId,
+    tenantId,
+  );
+  const nextWatermark = Math.max(Number(existing?.audited_watermark ?? 0), frozenEventThrough);
+  const nextCompletedRuns = Number(existing?.completed_runs ?? 0) + 1;
+
+  if (existing) {
+    await tx.sql.run(
+      "UPDATE eb_observer_audit_state SET audited_watermark=?, completed_runs=?, last_job_id=?, last_completed_at=?, updated_at=? WHERE engagement_id=? AND tenant_id=?",
+      nextWatermark,
+      nextCompletedRuns,
+      input.jobId,
+      now,
+      now,
+      principal.engagementId,
+      tenantId,
+    );
+  } else {
+    await tx.sql.run(
+      "INSERT INTO eb_observer_audit_state(engagement_id, tenant_id, audited_watermark, completed_runs, last_job_id, last_completed_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+      principal.engagementId,
+      tenantId,
+      nextWatermark,
+      nextCompletedRuns,
+      input.jobId,
+      now,
+      now,
+    );
+  }
+
+  const result: EbAuditObservationCompleteResult = {
+    source: "authority",
+    engagementId: principal.engagementId,
+    executionGeneration: control.execution_generation,
+    auditedWatermark: nextWatermark,
+    completedRuns: nextCompletedRuns,
+    lastJobId: input.jobId,
+    lastCompletedAt: now,
+    duplicate: false,
+  };
+  await rememberRequest(tx, principal, "eb.audit.observation.complete", input as unknown as JsonObject, result as unknown as JsonObject);
+  return result;
+}
+
+/** 封板屏障读取：基于权威 eb_observer_audit_state 与可审计业务域白名单（lead / report / review_decision），彻底移除 auditLaneActive 豁免。 */
 export async function observerAuditBarrierState(
   tx: EbTransaction,
   engagementId: string,
@@ -325,38 +465,30 @@ export async function observerAuditBarrierState(
   openProcessGapIds: string[];
   observerWatermark: number;
   finalEventWatermark: number;
+  completedRuns: number;
 }> {
-  const obsCountRow = await tx.sql.get<{ count: number; max_wm: number | null }>(
-    "SELECT COUNT(*) AS count, MAX(watermark) AS max_wm FROM eb_audit_observations WHERE engagement_id=? AND execution_generation=?",
-    engagementId,
-    executionGeneration,
-  );
   const gapRows = await tx.sql.all<{ observation_id: string }>(
     "SELECT observation_id FROM eb_audit_observations WHERE engagement_id=? AND execution_generation=? AND status='open' AND kind IN ('evidence_gap','history_gap','context_noise','coverage_gap','process_violation') ORDER BY observation_id ASC",
     engagementId,
     executionGeneration,
   );
-  const auditBoardRow = await tx.sql.get<{ count: number; max_wm: number | null }>(
-    "SELECT COUNT(*) AS count, MAX(processed_watermark) AS max_wm FROM eb_boards WHERE engagement_id=? AND execution_generation=? AND scope_id LIKE 'observer-audit:%'",
+  const stateRow = await tx.sql.get<{ audited_watermark: number; completed_runs: number }>(
+    "SELECT audited_watermark, completed_runs FROM eb_observer_audit_state WHERE engagement_id=?",
     engagementId,
-    executionGeneration,
   );
   const eventRow = await tx.sql.get<{ max_seq: number | null }>(
-    "SELECT MAX(sequence) AS max_seq FROM eb_domain_events WHERE engagement_id=?",
+    "SELECT MAX(sequence) AS max_seq FROM eb_domain_events WHERE engagement_id=? AND domain IN ('lead','report','review_decision')",
     engagementId,
   );
-  const auditLaneActive = Number(obsCountRow?.count ?? 0) > 0 || Number(auditBoardRow?.count ?? 0) > 0;
-  // 严格隔离模型审计 lane 水位：不得混入确定性 observer:% 看板掩盖滞后的 observer-audit:% 审计。
-  const observerWatermark = Math.max(
-    Number(obsCountRow?.max_wm ?? 0),
-    Number(auditBoardRow?.max_wm ?? 0),
-  );
+  const observerWatermark = Number(stateRow?.audited_watermark ?? 0);
+  const completedRuns = Number(stateRow?.completed_runs ?? 0);
   const finalEventWatermark = Number(eventRow?.max_seq ?? 0);
   return {
-    auditLaneActive,
+    auditLaneActive: true,
     openProcessGapIds: gapRows.map(row => row.observation_id),
     observerWatermark,
     finalEventWatermark,
+    completedRuns,
   };
 }
 
@@ -396,7 +528,6 @@ export async function queryAuditObservationBarrier(
   let activeModelAuditJobId: string | null = null;
   let failedRunsForCurrentLag = 0;
   let failedRunsInGeneration = 0;
-  let completedRuns = 0;
 
   for (const row of jobRows) {
     let parsedInput: Record<string, unknown> | null = null;
@@ -439,8 +570,6 @@ export async function queryAuditObservationBarrier(
       if (jobEventThrough >= auditableEventWatermark) {
         failedRunsForCurrentLag += 1;
       }
-    } else if (row.status === "completed") {
-      completedRuns += 1;
     }
   }
 
@@ -450,7 +579,7 @@ export async function queryAuditObservationBarrier(
     executionGeneration,
     auditableEventWatermark,
     auditedWatermark,
-    completedRuns,
+    completedRuns: barrier.completedRuns,
     activeModelAuditJobId,
     failedRunsForCurrentLag,
     failedRunsInGeneration,

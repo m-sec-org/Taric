@@ -8,6 +8,7 @@ import { digest } from "./digest.js";
 import { readAssignment } from "./assignments.js";
 import { readCurrentJob, validateExecution, commitJobResult, commitRecoveredJobResult } from "./jobs.js";
 import { priorRequest, rememberRequest } from "./processing-authorization.js";
+import { appendDomainEvent } from "./events.js";
 
 export type ReportTestHooks = { /** 仅 Core 测试构造传入，协议请求不能触发。 */ fault?: (point: "report.after-insert" | "review.after-insert") => void };
 export type CatalogSource = { ref: string; sessionId: string; catalogDigest: string; row: JsonObject };
@@ -162,6 +163,20 @@ export async function acceptReport(tx: EbTransaction, principal: EbPrincipal, re
   }
   const changed = await tx.sql.run("UPDATE eb_assignments SET revision=revision+1,phase=? WHERE assignment_id=? AND engagement_id=? AND revision=? AND phase='executing'", phase, request.assignmentId, principal.engagementId, request.expectedRevision);
   if (changed.changes !== 1) throw new DomainError("stale_version", "分派修订已过期");
+  // 同事务写入可审计业务域事件（domain: "report"），确保零线索项目在封板前同样受模型审计水位屏障约束。
+  await appendDomainEvent(tx, principal, {
+    domain: "report",
+    entityId: request.reportId,
+    revision: reportRevision,
+    idempotencyKey: `${request.requestId}:report-accept`,
+    payload: {
+      assignmentId: request.assignmentId,
+      submissionKind: request.submissionKind,
+      phase,
+      reviewCaseId,
+      reportArtifactRef: request.reportArtifactRef,
+    },
+  });
   // 域级 CAS 解耦：报告受理仅由 eb_assignments 修订做执行域乐观锁，不再无条件推高全局 eb_engagement_control.revision，避免与在途 Planner 产生伪冲突。
   if (recoveryExecution) {
     const output = { status: "REPORT_ACCEPTED", reportRevision, phase, reviewCaseId, stopEffectId };

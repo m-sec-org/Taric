@@ -97,3 +97,22 @@ export type EbAuditObservationBarrierResult = {
   failedRunsForCurrentLag: number;
   failedRunsInGeneration: number;
 };
+
+export type EbAuditObservationCompleteRequest = {
+  engagementId: string;
+  requestId: string;
+  jobId: string;
+  eventThrough: number;
+  executionGeneration?: number;
+};
+
+export type EbAuditObservationCompleteResult = {
+  source: "authority";
+  engagementId: string;
+  executionGeneration: number;
+  auditedWatermark: number;
+  completedRuns: number;
+  lastJobId: string;
+  lastCompletedAt: string;
+  duplicate: boolean;
+};

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { digest, renderAuthorityMarkdown, uuidv7 } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
-import { PLANNER_SYSTEM, prepareDecisionFor, prepareQueuedDecision } from "./helpers/planner-decision.js";
+import { PLANNER_SYSTEM, prepareDecisionFor, prepareQueuedDecision, completeModelAuditWatermark } from "./helpers/planner-decision.js";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
 import type { JsonObject } from "@taric/schemas";
 
@@ -117,6 +117,7 @@ async function sealAdaptiveAndOptionalStatic(
   const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
   const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
   await ackEbEffect(local, plannerStop.target, plannerStop.claim);
+  await completeModelAuditWatermark(f, p);
   const control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
   const sealed = await local.dispatch("eb.finalization.seal", p.host, {
     requestId: uuidv7(),
@@ -209,6 +210,7 @@ async function sealStaticWorkbench(f: Parameters<Parameters<typeof withEbAuthori
   const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
   const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
   await ackEbEffect(local, plannerStop.target, plannerStop.claim);
+  await completeModelAuditWatermark(f, p);
   const control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
   const sealed = await local.dispatch("eb.finalization.seal", p.host, {
     requestId: uuidv7(),

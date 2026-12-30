@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { digest, renderAuthorityMarkdown, uuidv7, validateContract } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
-import { PLANNER_SYSTEM, prepareDecisionFor } from "./helpers/planner-decision.js";
+import { PLANNER_SYSTEM, prepareDecisionFor, completeModelAuditWatermark } from "./helpers/planner-decision.js";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
 import type { JsonObject } from "@taric/schemas";
 
@@ -62,6 +62,7 @@ async function sealSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthor
   const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
   const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
   await ackEbEffect(local, plannerStop.target, plannerStop.claim);
+  await completeModelAuditWatermark(f, p);
   const control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
   const sealed = await local.dispatch("eb.finalization.seal", p.host, { requestId: "封板请求:非空报告", expectedRevision: control.revision, engagementId: p.engagementId, executionGeneration: control.executionGeneration, scopeRevision: planner.request.decision.scopeRevision, taskManifestRevision: planner.request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0, residualManifestDigest: digest([]), plannerDecisionRef: plannerReceipt.decisionId });
   const manifest = await local.dispatch("eb.source.query", p.host, { engagementId: p.engagementId, executionGeneration: sealed.executionGeneration });
@@ -459,6 +460,7 @@ test("verified_blocked 分工的阻断报告允许零Finding通过QA，但禁止
       reason: "确认策略阻断并保留限制说明", evidenceRefs: [evidence.content_ref],
       limitations: ["策略脱敏导致无法校验响应头"], approvedPolicyDigest: digest({ policy: "blocked-qa-test" }), expiresAt: null,
     });
+    await completeModelAuditWatermark(f, p);
     control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     const preflightAfter = await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration });
     expect(preflightAfter.blockers).toEqual([]);

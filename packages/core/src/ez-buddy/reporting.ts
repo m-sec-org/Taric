@@ -456,8 +456,8 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   if (auditBarrier.openProcessGapIds.length > 0) {
     throw new DomainError("residual_incomplete", `存在未处置审计过程缺口：${auditBarrier.openProcessGapIds.join(",")}`);
   }
-  if (auditBarrier.auditLaneActive && auditBarrier.observerWatermark < auditBarrier.finalEventWatermark) {
-    throw new DomainError("conflict", `Observer 审计水位(${auditBarrier.observerWatermark})未追上最终事件(${auditBarrier.finalEventWatermark})`);
+  if (auditBarrier.observerWatermark < auditBarrier.finalEventWatermark) {
+    throw new DomainError("conflict", `Observer 审计水位(${auditBarrier.observerWatermark})未追上可审计业务事件(${auditBarrier.finalEventWatermark})`);
   }
   const snapshot = await createSourceSnapshot(tx, principal, { executionGeneration: input.executionGeneration, scopeRevision: input.scopeRevision, taskManifestRevision: input.taskManifestRevision });
   const manifest = await storeManifest(tx, snapshot);
@@ -1032,7 +1032,7 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   blockers.push(...pendingRetries.map(job => `planner_retry:${job.root_job_id}`));
   const auditBarrier = await observerAuditBarrierState(tx, input.engagementId, input.executionGeneration);
   blockers.push(...auditBarrier.openProcessGapIds.map(id => `audit_gap_open:${id}`));
-  if (auditBarrier.auditLaneActive && auditBarrier.observerWatermark < auditBarrier.finalEventWatermark) {
+  if (auditBarrier.observerWatermark < auditBarrier.finalEventWatermark) {
     blockers.push("observer_watermark_lag");
   }
   return { engagementId: input.engagementId, revision: state.revision, executionGeneration: state.execution_generation, scopeRevision: pointer?.scope_revision ?? null, taskManifestRevision: pointer?.plan_revision ?? null, plannerJobId: validIntent ? intent!.job_id : null, plannerDecisionRef: validIntent ? receipt!.decisionId! : null, candidateIntakeWatermark: barrier.intakeWatermark, dispositionWatermark: barrier.dispositionWatermark, residualWatermark, residualManifestDigest: await residualManifestDigest(tx, input.engagementId, now), residuals, blockers: [...new Set(blockers)].sort() };

@@ -30516,6 +30516,79 @@
         "failedRunsInGeneration"
       ]
     },
+    "ebAuditObservationCompleteRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "jobId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "eventThrough": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "jobId",
+        "eventThrough"
+      ]
+    },
+    "ebAuditObservationCompleteResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "const": "authority"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "auditedWatermark": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completedRuns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lastJobId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "lastCompletedAt": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "duplicate": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "engagementId",
+        "executionGeneration",
+        "auditedWatermark",
+        "completedRuns",
+        "lastJobId",
+        "lastCompletedAt",
+        "duplicate"
+      ]
+    },
     "ebScopeExecutionPolicy": {
       "enum": [
         "strict",

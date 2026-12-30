@@ -1,7 +1,7 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { AuthorityStore, type ReadSnapshot, type TrustLevel } from "./store.js";
 import { PostgresAuthorityDriver, quotePostgresSchema, type PostgresQueryable, type PostgresQueryResult } from "./sql-driver.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingAuditObservationsLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, AUTHORITY_PG_TENANT_LAYOUT, AUTHORITY_TENANT_TABLES } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingAuditObservationsLayout, missingObserverAuditStateLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, AUTHORITY_PG_TENANT_LAYOUT, AUTHORITY_TENANT_TABLES } from "./sql-schema.js";
 import { compatibilityDiagnosticDetails, ContractValidationError, type CompatibilityDiagnosticDetails } from "./validation.js";
 import { uuidv7 } from "./identity.js";
 import { AUTHORITY_RUNTIME_SCENARIOS, runAuthorityRuntimeConformance, runtimeConformancePassed, type AuthorityBackendMethod, type AuthorityRuntimeConformance, type AuthorityRuntimeScenario } from "./storage-contract.js";
@@ -129,6 +129,7 @@ export class PostgresAuthorityStore extends AuthorityStore {
     const observedMetadata: Record<string, string> = {};
     let missingSelectionLayout: string[] = [];
     let missingAuditObsLayout: string[] = [];
+    let missingAuditStateLayout: string[] = [];
     let missingTenantColumns: string[] = [];
     let health: PostgresRuntimeReadiness["health"] = { available: false, schema_valid: false, fencing: false, runtime_role: { owned_tenant_tables: [], superuser: false, bypassrls: false } };
     try {
@@ -136,6 +137,7 @@ export class PostgresAuthorityStore extends AuthorityStore {
         const shape = await client.query<{ table_name: string; column_name: string; data_type?: string }>("SELECT table_name,column_name,data_type FROM information_schema.columns WHERE table_schema=$1", [this.driver.schema]);
         missingSelectionLayout = await missingPlannerAuthorizationSelectionLayout(client, this.driver.schema, shape.rows);
         missingAuditObsLayout = missingAuditObservationsLayout(shape.rows);
+        missingAuditStateLayout = missingObserverAuditStateLayout(shape.rows);
         missingTenantColumns = missingTenantLayout(shape.rows);
         for (const row of shape.rows) { const entry = columns.get(row.table_name) ?? new Set<string>(); entry.add(row.column_name); columns.set(row.table_name, entry); }
         const schema = quotePostgresSchema(this.driver.schema);
@@ -171,8 +173,8 @@ export class PostgresAuthorityStore extends AuthorityStore {
       return { id, missing_methods, missing_tables, missing_columns, persistence_shape: missing_methods.length || missing_tables.length || missing_columns.length ? "missing" as const : "available" as const, runtime_evidence: evidence?.passed ? "passed" as const : report ? "failed" as const : "missing" as const };
     });
     const privileged = health.runtime_role.owned_tenant_tables.length > 0 || health.runtime_role.superuser || health.runtime_role.bypassrls;
-    const healthy = health.available && health.schema_valid && health.fencing && !missingSelectionLayout.length && !missingAuditObsLayout.length && !missingTenantColumns.length && !privileged && domains.every((domain) => domain.persistence_shape === "available");
-    const missingRuntimeColumns = [...missingSelectionLayout, ...missingAuditObsLayout, ...missingTenantColumns, ...domains.flatMap((domain) => domain.missing_columns)].slice(0, 32);
+    const healthy = health.available && health.schema_valid && health.fencing && !missingSelectionLayout.length && !missingAuditObsLayout.length && !missingAuditStateLayout.length && !missingTenantColumns.length && !privileged && domains.every((domain) => domain.persistence_shape === "available");
+    const missingRuntimeColumns = [...missingSelectionLayout, ...missingAuditObsLayout, ...missingAuditStateLayout, ...missingTenantColumns, ...domains.flatMap((domain) => domain.missing_columns)].slice(0, 32);
     const compatibility = !health.available ? undefined : !health.schema_valid
       ? compatibilityDiagnosticDetails({ backend: "postgresql", expected: { schema_version: SCHEMA_VERSION, storage_format: AUTHORITY_SQL_SCHEMA_VERSION, authority_id: "uuidv7" }, observed: observedMetadata, failed_marker: observedMetadata.schema_version !== SCHEMA_VERSION ? "metadata.schema_version" : observedMetadata.storage_format !== AUTHORITY_SQL_SCHEMA_VERSION ? "metadata.storage_format" : "metadata.authority_id" })
       : !health.fencing

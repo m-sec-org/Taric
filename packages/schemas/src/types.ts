@@ -1876,6 +1876,8 @@ export interface ContractTypeMap {
   ebAuditObservationQueryResult: import("./ez-buddy/audit-observation.js").EbAuditObservationQueryResult;
   ebAuditObservationBarrierRequest: import("./ez-buddy/audit-observation.js").EbAuditObservationBarrierRequest;
   ebAuditObservationBarrierResult: import("./ez-buddy/audit-observation.js").EbAuditObservationBarrierResult;
+  ebAuditObservationCompleteRequest: import("./ez-buddy/audit-observation.js").EbAuditObservationCompleteRequest;
+  ebAuditObservationCompleteResult: import("./ez-buddy/audit-observation.js").EbAuditObservationCompleteResult;
   ebRosterMember: import("./ez-buddy/collab.js").EbRosterMember;
   ebRosterUpsertRequest: import("./ez-buddy/collab.js").EbRosterUpsertRequest;
   ebRosterUpsertResult: import("./ez-buddy/collab.js").EbRosterUpsertResult;

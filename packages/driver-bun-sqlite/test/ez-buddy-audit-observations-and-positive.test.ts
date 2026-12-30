@@ -7,7 +7,7 @@ import {
   type CoverageCell,
 } from "@taric/core";
 import { withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
-import { prepareDecision } from "./helpers/planner-decision.js";
+import { prepareDecision, completeModelAuditWatermark } from "./helpers/planner-decision.js";
 import { ackEbEffect, claimEbStop } from "../../core/test/helpers/ez-buddy.mjs";
 
 test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏障完整闭环", async () => {
@@ -43,24 +43,36 @@ test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏�
       createdAt: "2026-12-27T00:00:00.000Z",
     })).rejects.toMatchObject({ code: "validation_error" });
 
-    // 先写入真实领域事件（sequence=1），使后续 watermark=1 合法
-    await f.dispatch("eb.collab.board.append", p.host, {
+    // 先写入真实可审计业务领域事件（domain: "lead"，sequence=1），使后续 watermark=1 合法
+    const seedLeadId = uuidv7();
+    await f.dispatch("eb.lead.intake", p.host, {
       engagementId: p.engagementId,
-      requestId: "req:collab-seed-1",
-      messageId: uuidv7(),
-      kind: "milestone_handoff",
-      authorMember: "observer",
-      mentions: [],
-      workGroupId: null,
-      assignmentId: null,
-      sourceRefs: [`sha256:${"d".repeat(64)}`],
-      trustTier: "model_summary",
-      confidence: "inferred",
-      summary: "种子事件推进领域事件水位至 1",
-      correlationId: "seed-1",
-      hopCount: 0,
-      payloadDigest: `sha256:${"a".repeat(64)}`,
-      createdAt: "2026-12-27T00:00:00.000Z",
+      requestId: "req:lead-seed-1",
+      executionGeneration: control.executionGeneration,
+      leadId: seedLeadId,
+      kind: "anomaly",
+      priority: 50,
+      assetId: p.assets.assets[0].assetId,
+      statement: "种子线索推进可审计业务事件水位至 1",
+      evidenceRefs: [{ ref: p.artifact.content_ref, hash: p.artifact.content_hash, watermark: p.artifact.version, visibility: "shared", assignmentId: null }],
+      limitations: ["仅用于审计水位闭环测试"],
+      recoveryEntry: "回读工件",
+      originAssignmentId: null,
+      originRunId: null,
+      originObservationId: null,
+      originCandidateId: null,
+    });
+    await f.dispatch("eb.lead.dispose", p.actor, {
+      engagementId: p.engagementId,
+      requestId: "req:lead-seed-1-dismiss",
+      leadId: seedLeadId,
+      expectedRevision: 1,
+      action: "dismiss",
+      reason: "测试水位推进后处置",
+      derivedAssignmentId: null,
+      derivedFindingId: null,
+      reviewCaseId: null,
+      supersededByLeadId: null,
     });
 
     // 主机写入 open 过程缺口 + 非阻塞 stalled
@@ -140,13 +152,13 @@ test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏�
       executionGeneration: control.executionGeneration,
       scopeRevision: request.decision.scopeRevision,
       taskManifestRevision: request.decision.planRevision,
-      candidateIntakeWatermark: 0,
-      dispositionWatermark: 0,
+      candidateIntakeWatermark: preflight1.candidateIntakeWatermark,
+      dispositionWatermark: preflight1.dispositionWatermark,
       residualManifestDigest: preflight1.residualManifestDigest,
       plannerDecisionRef: receipt.decisionId,
     })).rejects.toMatchObject({ code: "residual_incomplete" });
 
-    // 操作员处置后解除阻塞，stalled 仍为 open 不阻塞 seal
+    // 操作员处置并推进权威审计水位后解除阻塞，stalled 仍为 open 不阻塞 seal
     const disposed = await f.dispatch("eb.audit.observation.dispose", p.actor, {
       engagementId: p.engagementId,
       requestId: "req:dispose-1",
@@ -156,6 +168,8 @@ test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏�
     });
     expect(disposed.observation.status).toBe("disposed");
 
+    await completeModelAuditWatermark(f, p);
+
     const preflight2 = await f.dispatch("eb.finalization.preflight", p.host, {
       engagementId: p.engagementId,
       expectedRevision: control.revision,
@@ -163,24 +177,36 @@ test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏�
     });
     expect(preflight2.blockers).toEqual([]);
 
-    // 新增第二个领域事件后，即便确定性 observer:% 看板拥有高水位，也不得掩盖滞后的模型审计 lane
-    await f.dispatch("eb.collab.board.append", p.host, {
+    // 新增第二个可审计业务领域事件（lead）后，即便确定性 observer:% 看板拥有高水位，也不得掩盖滞后的模型审计水位
+    const seedLeadId2 = uuidv7();
+    await f.dispatch("eb.lead.intake", p.host, {
       engagementId: p.engagementId,
-      requestId: "req:collab-seed-2",
-      messageId: uuidv7(),
-      kind: "milestone_handoff",
-      authorMember: "observer",
-      mentions: [],
-      workGroupId: null,
-      assignmentId: null,
-      sourceRefs: [`sha256:${"e".repeat(64)}`],
-      trustTier: "model_summary",
-      confidence: "inferred",
-      summary: "第二个领域事件推进水位至 2",
-      correlationId: "seed-2",
-      hopCount: 0,
-      payloadDigest: `sha256:${"b".repeat(64)}`,
-      createdAt: "2026-12-27T00:00:01.000Z",
+      requestId: "req:lead-seed-2",
+      executionGeneration: control.executionGeneration,
+      leadId: seedLeadId2,
+      kind: "anomaly",
+      priority: 40,
+      assetId: p.assets.assets[0].assetId,
+      statement: "第二个业务事件推进可审计水位",
+      evidenceRefs: [{ ref: p.artifact.content_ref, hash: p.artifact.content_hash, watermark: p.artifact.version, visibility: "shared", assignmentId: null }],
+      limitations: ["仅用于审计水位滞后测试"],
+      recoveryEntry: "回读工件",
+      originAssignmentId: null,
+      originRunId: null,
+      originObservationId: null,
+      originCandidateId: null,
+    });
+    await f.dispatch("eb.lead.dispose", p.actor, {
+      engagementId: p.engagementId,
+      requestId: "req:lead-seed-2-dismiss",
+      leadId: seedLeadId2,
+      expectedRevision: 1,
+      action: "dismiss",
+      reason: "排除未消化线索以独立验证水位滞后",
+      derivedAssignmentId: null,
+      derivedFindingId: null,
+      reviewCaseId: null,
+      supersededByLeadId: null,
     });
     await f.driver.run(
       "INSERT INTO eb_boards(engagement_id,tenant_id,scope_id,assignment_id,execution_generation,revision,processed_watermark,items,freshness,gap_refs,tokenizer_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)",

@@ -20,6 +20,7 @@ import { priorRequest, rememberRequest, requireControl } from "./processing-auth
 import { validateExecution } from "./jobs.js";
 import { EB_REVIEW_POLICY, expectedReviewShards, readReviewCase, requireReviewManager, storedReviewSnapshot } from "./reviews.js";
 import { autoDeferExhaustedLeads } from "./leads.js";
+import { appendDomainEvent } from "./events.js";
 
 type ReviewerRow = {
   engagement_id: string; execution_id: string; review_case_id: string; assignment_id: string; shard_id: string;
@@ -457,6 +458,20 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   const receipt = { engagementId: principal.engagementId, assignmentId: decision.assignmentId, decisionId: decision.decisionId, decisionDigest, phase, assignmentRevision: request.expectedAssignmentRevision + 1 };
   await tx.sql.run("INSERT INTO eb_assignment_decisions(engagement_id,assignment_id,decision_id,decision_revision,decision_digest,decision_body,physical_stop_body,phase,assignment_revision,request_id,receipt_body,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
     principal.engagementId, decision.assignmentId, decision.decisionId, decision.revision, decisionDigest, canonicalJson(decision), canonicalJson(stop), phase, receipt.assignmentRevision, request.requestId, canonicalJson(receipt), await tx.sql.now());
+  // 同事务写入可审计业务域事件（domain: "review_decision"），驱动模型 Observer 审计水位屏障闭环。
+  await appendDomainEvent(tx, principal, {
+    domain: "review_decision",
+    entityId: decision.decisionId,
+    revision: receipt.assignmentRevision,
+    idempotencyKey: `${request.requestId}:review-decision`,
+    payload: {
+      assignmentId: decision.assignmentId,
+      reviewCaseId: decision.reviewCaseId,
+      kind: decision.kind,
+      phase,
+      snapshotHash: decision.snapshotHash,
+    },
+  });
   tx.auditMetadata = { assignment_id: decision.assignmentId, decision_id: decision.decisionId, decision_digest: decisionDigest, phase };
   return rememberRequest(tx, principal, "eb.assignment.decision.apply", request as unknown as JsonObject, receipt);
 }

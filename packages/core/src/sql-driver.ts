@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { uuidv7 } from "./identity.js";
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { compatibilityDiagnosticDetails, ContractValidationError } from "./validation.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingAuditObservationsLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, PG_TENANT_SESSION_SETTING, sqliteTenantLayoutStatements } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingAuditObservationsLayout, missingObserverAuditStateLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, PG_TENANT_SESSION_SETTING, sqliteTenantLayoutStatements } from "./sql-schema.js";
 import { currentTenantContext } from "./ez-buddy/tenant.js";
 
 /** Bun 运行时没有 node:sqlite 内置模块：延迟到构造 node 驱动时才加载，
@@ -294,6 +294,7 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
           ...(contextStorageEncoding ? [] : ["eb_context_revisions.storage_encoding"]),
           ...await missingPlannerAuthorizationSelectionLayout(client, this.schema, prior.rows),
           ...missingAuditObservationsLayout(prior.rows),
+          ...missingObserverAuditStateLayout(prior.rows),
           ...missingTenantLayout(prior.rows),
         ];
         if (missing.length) throw new ContractValidationError("unsupported_schema_version", "PostgreSQL authority storage format is incompatible", compatibilityDiagnosticDetails({ backend: "postgresql", expected: { storage_format: AUTHORITY_SQL_SCHEMA_VERSION, proposal_identity: "v1" }, failed_marker: "authority.layout", missing }));

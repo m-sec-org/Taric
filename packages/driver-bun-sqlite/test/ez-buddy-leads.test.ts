@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { digest, uuidv7 } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
-import { prepareDecision } from "./helpers/planner-decision.js";
+import { prepareDecision, completeModelAuditWatermark } from "./helpers/planner-decision.js";
 import { preparePlannerWorkbench } from "./helpers/planner.js";
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
@@ -157,6 +157,7 @@ test("undigested 线索阻断封板预检，dismiss 后通过", async () => {
     const blocked = await f.dispatch("eb.finalization.preflight", p.host, preflightRequest);
     expect(blocked.blockers).toContain("candidate_incomplete");
     await f.dispatch("eb.lead.dispose", p.actor, { engagementId: p.engagementId, requestId: uuidv7(), leadId, expectedRevision: 1, action: "dismiss", reason: "复验排除", derivedAssignmentId: null, derivedFindingId: null, reviewCaseId: null, supersededByLeadId: null });
+    await completeModelAuditWatermark(f, p);
     const cleared = await f.dispatch("eb.finalization.preflight", p.host, preflightRequest);
     expect(cleared.blockers).toEqual([]);
     expect(receipt.decisionId).toBeTruthy();

@@ -62,3 +62,69 @@ export async function prepareDecision(f, kind = "dispatch", options = {}) {
   const { p, queued } = await prepareQueuedDecision(f, options);
   return await prepareDecisionFor(f, p, kind, options, queued);
 }
+
+/** 测试 helper：显式完成一次 model_audit 作业并调用 eb.audit.observation.complete 推进权威审计水位至当前可审计业务事件水位。 */
+export async function completeModelAuditWatermark(f, p) {
+  const barrier = await f.dispatch("eb.audit.observation.barrier", p.host, { engagementId: p.engagementId });
+  const targetWatermark = Number(barrier.auditableEventWatermark ?? 0);
+  const currentWatermark = Number(barrier.auditedWatermark ?? 0);
+  if (targetWatermark <= currentWatermark) return barrier;
+  const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+  const scopeRes = await f.dispatch("eb.scope.query", p.host, { engagementId: p.engagementId });
+  const scopeRevision = String(scopeRes.projection.scopeRevision);
+  const board = await f.dispatch("eb.board.open", p.host, {
+    engagementId: p.engagementId,
+    scopeId: "observer-audit:engagement",
+    assignmentId: null,
+    executionGeneration: control.executionGeneration,
+  });
+  const auth = await f.dispatch("eb.processing.authorize", f.operator, {
+    engagementId: p.engagementId,
+    requestId: uuidv7(),
+    roles: ["board"],
+    sourceRefs: [],
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    budget: { tokens: 1000, bytes: 10000, costMicros: 1000, currency: "USD" },
+    policyDigest: digest({ lane: "model_audit_test_helper", targetWatermark }),
+    subjectPrincipal: p.host.id,
+  });
+  const eventFrom = Math.max(1, Number(board.processedWatermark ?? 0) + 1);
+  const auditInput = {
+    engagementId: p.engagementId,
+    scopeId: "observer-audit:engagement",
+    assignmentId: null,
+    executionGeneration: control.executionGeneration,
+    baseRevision: board.revision,
+    assignmentRevision: 1,
+    eventFrom,
+    eventThrough: targetWatermark,
+    sourceRefs: [{ ref: `domain-event:${targetWatermark}`, hash: digest(`ev-${targetWatermark}`), watermark: targetWatermark, visibility: "shared", assignmentId: null }],
+    policyRevision: "board/1",
+    board,
+    observation: { phase: "model_audit", scopeRevision },
+    processingAuthorizationRef: auth.processingAuthorizationRef,
+    budget: { tokens: 1000, bytes: 10000, costMicros: 1000, currency: "USD" },
+  };
+  const job = await f.dispatch("eb.job.enqueue", p.host, {
+    engagementId: p.engagementId,
+    requestId: `model-audit-helper:${control.executionGeneration}:${targetWatermark}:${uuidv7()}`,
+    kind: "board",
+    input: auditInput,
+    inputDigest: digest(auditInput),
+    processingAuthorizationRef: auth.processingAuthorizationRef,
+    budget: { tokens: 1000, bytes: 10000, costMicros: 1000, currency: "USD" },
+  });
+  const exec = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: job.jobId });
+  await f.dispatch("eb.job.commit", p.host, {
+    engagementId: p.engagementId,
+    requestId: uuidv7(),
+    execution: exec,
+    result: { mode: "NO_CHANGE", processedWatermark: targetWatermark },
+  });
+  return await f.dispatch("eb.audit.observation.complete", p.host, {
+    engagementId: p.engagementId,
+    requestId: uuidv7(),
+    jobId: job.jobId,
+    eventThrough: targetWatermark,
+  });
+}
