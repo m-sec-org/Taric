@@ -15,11 +15,12 @@ function fail(message: string): never {
   throw new ContractValidationError("validation_error", message);
 }
 
-function object(value: unknown, name: string, keys: readonly string[]): Record<string, unknown> {
+function object(value: unknown, name: string, keys: readonly string[], optionalKeys: readonly string[] = []): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail(`${name} must be an object`);
   const result = value as Record<string, unknown>;
-  if (Object.keys(result).some((key) => !keys.includes(key)) || keys.some((key) => !(key in result))) {
-    fail(`${name} must contain exactly ${keys.join(", ")}`);
+  const allowed = new Set([...keys, ...optionalKeys]);
+  if (Object.keys(result).some((key) => !allowed.has(key)) || keys.some((key) => !(key in result))) {
+    fail(`${name} must contain required keys ${keys.join(", ")}`);
   }
   return result;
 }
@@ -152,7 +153,12 @@ function normalizeTime(value: unknown, name: string): string {
 
 /** Normalize the full authorization policy before it can enter canonical storage. */
 export function normalizeScopePolicy(value: unknown): ScopePolicy {
-  const input = object(value, "policy", ["allowed_targets", "excluded_targets", "protocols", "ports", "methods", "dns", "redirects", "valid_from", "valid_until"]);
+  const input = object(
+    value,
+    "policy",
+    ["allowed_targets", "excluded_targets", "protocols", "ports", "methods", "dns", "redirects", "valid_from", "valid_until"],
+    ["execution_policy", "command_policy"],
+  );
   const allowed = normalizeTargets(input.allowed_targets, "allowed_targets", 1);
   const excluded = normalizeTargets(input.excluded_targets, "excluded_targets", 0);
   for (const denied of excluded.parsed) {
@@ -199,6 +205,33 @@ export function normalizeScopePolicy(value: unknown): ScopePolicy {
   const validFrom = normalizeTime(input.valid_from, "valid_from");
   const validUntil = normalizeTime(input.valid_until, "valid_until");
   if (Date.parse(validFrom) >= Date.parse(validUntil)) fail("valid_until must be later than valid_from");
+  let executionPolicy: ScopePolicy["execution_policy"];
+  if (input.execution_policy !== undefined) {
+    if (input.execution_policy !== "strict" && input.execution_policy !== "range_relaxed") {
+      fail("execution_policy must be strict or range_relaxed");
+    }
+    executionPolicy = input.execution_policy;
+  }
+  let commandPolicy: ScopePolicy["command_policy"];
+  if (input.command_policy !== undefined) {
+    const raw = object(input.command_policy, "command_policy", [], ["allowlist", "denylist", "interceptList", "approvalTimeoutMs"]);
+    const normalized: NonNullable<ScopePolicy["command_policy"]> = {};
+    for (const key of ["allowlist", "denylist", "interceptList"] as const) {
+      if (raw[key] !== undefined) {
+        if (!Array.isArray(raw[key]) || raw[key].some((item) => typeof item !== "string" || !item.trim())) {
+          fail(`command_policy.${key} must be an array of non-empty strings`);
+        }
+        normalized[key] = [...new Set(raw[key].map((item: string) => item.trim()))].sort();
+      }
+    }
+    if (raw.approvalTimeoutMs !== undefined) {
+      if (typeof raw.approvalTimeoutMs !== "number" || !Number.isSafeInteger(raw.approvalTimeoutMs) || raw.approvalTimeoutMs < 1 || raw.approvalTimeoutMs > 600000) {
+        fail("command_policy.approvalTimeoutMs must be an integer from 1 through 600000");
+      }
+      normalized.approvalTimeoutMs = raw.approvalTimeoutMs;
+    }
+    commandPolicy = normalized;
+  }
   return {
     allowed_targets: allowed.values,
     excluded_targets: excluded.values,
@@ -213,5 +246,7 @@ export function normalizeScopePolicy(value: unknown): ScopePolicy {
     redirects: { max_hops: Number(redirects.max_hops), same_scope_only: redirects.same_scope_only },
     valid_from: validFrom,
     valid_until: validUntil,
+    ...(executionPolicy !== undefined ? { execution_policy: executionPolicy } : {}),
+    ...(commandPolicy !== undefined ? { command_policy: commandPolicy } : {}),
   };
 }

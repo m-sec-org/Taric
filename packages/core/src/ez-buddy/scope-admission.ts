@@ -46,11 +46,14 @@ export async function validateScope(tx: EbTransaction, principal: EbPrincipal, i
   }
   if (!assigned) throw new DomainError("scope_violation", "资产没有分派给当前 Solver");
   let url: URL;
-  try { url = new URL(input.target); } catch { throw new DomainError("scope_violation", "目标必须是规范 HTTP URL"); }
+  const isCommand = input.method === "COMMAND";
+  try { url = new URL(input.target); } catch { throw new DomainError("scope_violation", isCommand ? "命令目标必须是规范 URL" : "目标必须是规范 HTTP URL"); }
   const protocol = url.protocol.slice(0, -1), host = url.hostname.replace(/^\[|\]$/g, "");
   const actualPort = Number(url.port || (protocol === "http" ? 80 : protocol === "https" ? 443 : 0));
   const canonicalHost = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget).hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
-  if (url.username || url.password || url.hash || !["http", "https"].includes(protocol) || host !== canonicalHost || !projection.allowedProtocols.includes(protocol as "http" | "https") || actualPort !== input.port || !projection.allowedPorts.includes(actualPort) || !projection.allowedActions.includes(input.actionKind) || projection.forbiddenActions.includes(input.actionKind) || !projection.transportPolicy.methods.includes(input.method) || !projection.allowedHosts.some(target => scopeTargetContains(target, host)) || projection.excludedTargets.some(target => scopeTargetContains(target, host))) throw new DomainError("scope_violation", "目标、端口、协议、方法或动作不在当前资产批准范围");
+  const supportedProtocol = isCommand ? ["http", "https", "tcp", "udp"].includes(protocol) : ["http", "https"].includes(protocol);
+  const methodAllowed = isCommand || projection.transportPolicy.methods.includes(input.method);
+  if (url.username || url.password || url.hash || !supportedProtocol || host !== canonicalHost || !projection.allowedProtocols.includes(protocol as "http" | "https" | "tcp" | "udp") || actualPort !== input.port || !projection.allowedPorts.includes(actualPort) || !projection.allowedActions.includes(input.actionKind) || projection.forbiddenActions.includes(input.actionKind) || !methodAllowed || !projection.allowedHosts.some(target => scopeTargetContains(target, host)) || projection.excludedTargets.some(target => scopeTargetContains(target, host))) throw new DomainError("scope_violation", "目标、端口、协议、方法或动作不在当前资产批准范围");
   for (const key of url.searchParams.keys()) if (CREDENTIAL_KEYS.has(key.toLowerCase())) throw new DomainError("authorization_error", "目标 URL 不能携带凭据参数");
   if (input.credentialRef !== null && (projection.credentialUseRule.mode !== "named_refs_only" || !projection.credentialUseRule.allowedRefs.includes(input.credentialRef))) throw new DomainError("authorization_error", "凭据引用没有被当前范围明确批准");
   if (input.credentialRef !== null && !manifest.credentialRefs.includes(input.credentialRef)) throw new DomainError("authorization_error", "凭据没有冻结到当前分派");

@@ -986,6 +986,13 @@ export interface ScopePolicy {
   };
   valid_from: Timestamp;
   valid_until: Timestamp;
+  execution_policy?: "strict" | "range_relaxed";
+  command_policy?: {
+    allowlist?: string[];
+    denylist?: string[];
+    interceptList?: string[];
+    approvalTimeoutMs?: number;
+  };
 }
 
 /** Immutable ROE and normalized policy binding for one Scope version. */

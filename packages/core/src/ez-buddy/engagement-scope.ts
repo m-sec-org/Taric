@@ -19,7 +19,17 @@ export function nativeScopePolicy(engagement: EngagementRecord, assets: Asset[],
   const starts = Math.max(Date.parse(engagement.testWindow.startsAt), Date.parse(revision.validFrom));
   const ends = Math.min(Date.parse(engagement.testWindow.endsAt), revision.validUntil === null ? Infinity : Date.parse(revision.validUntil));
   if (!Number.isFinite(starts) || !Number.isFinite(ends) || starts >= ends) throw new DomainError("validation_error", "范围与项目有效窗口没有交集");
-  return normalizeScopePolicy({ allowed_targets: [...new Set(targets)].sort(), excluded_targets: revision.excludedTargets, protocols: revision.allowedProtocols, ports: revision.allowedPorts.map(port => ({ from: port, to: port })), ...revision.transportPolicy, valid_from: new Date(starts).toISOString(), valid_until: new Date(ends).toISOString() });
+  return normalizeScopePolicy({
+    allowed_targets: [...new Set(targets)].sort(),
+    excluded_targets: revision.excludedTargets,
+    protocols: revision.allowedProtocols,
+    ports: revision.allowedPorts.map(port => ({ from: port, to: port })),
+    ...revision.transportPolicy,
+    valid_from: new Date(starts).toISOString(),
+    valid_until: new Date(ends).toISOString(),
+    ...(revision.executionPolicy !== undefined ? { execution_policy: revision.executionPolicy } : {}),
+    ...(revision.commandPolicy !== undefined ? { command_policy: revision.commandPolicy } : {}),
+  });
 }
 export function buildScopeArtifact(engagement: EngagementRecord, assets: Asset[], input: Omit<CommitScopeInput, "artifactRef" | "artifactVersion">, operatorId: string): string {
   return canonicalJson({ format: "ez-buddy-scope-constraints/1", source: "运行约束，不构成外部授权材料，不代表已确认授权", engagementId: engagement.engagementId, operatorId, requestId: input.requestId, expectedRevision: input.expectedRevision, revision: input.revision, policy: nativeScopePolicy(engagement, assets, input.revision), authorizationMaterialRefs: engagement.authorizationMaterialRefs, roeRefs: engagement.roeRefs } as unknown as JsonValue);
@@ -165,5 +175,14 @@ export async function queryScopeProjection(tx: EbTransaction, engagementId: stri
  const scope = await queryScope(tx, engagementId, ref);
  const native = (await transactionStore(tx).get(scope.scopeRevision))!;
  const policy = native.policy as unknown as ReturnType<typeof normalizeScopePolicy>;
- return { scopeRevision: scope.scopeRevision, validFrom: policy.valid_from, validUntil: policy.valid_until, allowedHosts: policy.allowed_targets, excludedTargets: scope.excludedTargets, allowedAssetIds: scope.assetIds, allowedProtocols: scope.allowedProtocols, allowedPorts: scope.allowedPorts, allowedActions: scope.allowedActionCategories, forbiddenActions: scope.forbiddenActions, credentialUseRule: scope.credentialUseRule, sourceRefs: scope.sourceRefs, transportPolicy: scope.transportPolicy, policyDigest: scope.digest };
+ return {
+   scopeRevision: scope.scopeRevision, validFrom: policy.valid_from, validUntil: policy.valid_until,
+   allowedHosts: policy.allowed_targets, excludedTargets: scope.excludedTargets, allowedAssetIds: scope.assetIds,
+   allowedProtocols: scope.allowedProtocols, allowedPorts: scope.allowedPorts, allowedActions: scope.allowedActionCategories,
+   forbiddenActions: scope.forbiddenActions, credentialUseRule: scope.credentialUseRule, sourceRefs: scope.sourceRefs,
+   transportPolicy: scope.transportPolicy,
+   ...(scope.executionPolicy !== undefined ? { executionPolicy: scope.executionPolicy } : {}),
+   ...(scope.commandPolicy !== undefined ? { commandPolicy: scope.commandPolicy } : {}),
+   policyDigest: scope.digest,
+ };
 }

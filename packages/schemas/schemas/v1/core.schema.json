@@ -2071,6 +2071,12 @@
         },
         "transportPolicy": {
           "$ref": "#/$defs/ebTransportPolicy"
+        },
+        "executionPolicy": {
+          "$ref": "#/$defs/ebScopeExecutionPolicy"
+        },
+        "commandPolicy": {
+          "$ref": "#/$defs/ebScopeCommandPolicy"
         }
       },
       "required": [
@@ -2182,6 +2188,12 @@
         },
         "digest": {
           "$ref": "#/$defs/sha256"
+        },
+        "executionPolicy": {
+          "$ref": "#/$defs/ebScopeExecutionPolicy"
+        },
+        "commandPolicy": {
+          "$ref": "#/$defs/ebScopeCommandPolicy"
         }
       },
       "required": [
@@ -2266,22 +2278,22 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-          "planner": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "solver": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "reviewer": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "retester": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "observer": {
-            "$ref": "#/$defs/ebProviderApproval"
+            "planner": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "solver": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "reviewer": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "retester": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "observer": {
+              "$ref": "#/$defs/ebProviderApproval"
+            }
           }
-        }
         },
         "concurrencyLimit": {
           "type": "integer",
@@ -2487,82 +2499,167 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-          "planner": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "solver": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "reviewer": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "retester": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "observer": {
-            "$ref": "#/$defs/ebProviderApproval"
+            "planner": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "solver": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "reviewer": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "retester": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "observer": {
+              "$ref": "#/$defs/ebProviderApproval"
+            }
           }
-        }
         },
         "providerRatesByRole": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-          "planner": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            "planner": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
             },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "solver": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            "solver": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
             },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "reviewer": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            "reviewer": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
             },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "retester": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            "retester": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
             },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "observer": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
-            },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          }
+            "observer": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
+            }
           }
         },
         "providerRates": {
@@ -3420,6 +3517,12 @@
         },
         "policyDigest": {
           "$ref": "#/$defs/sha256"
+        },
+        "executionPolicy": {
+          "$ref": "#/$defs/ebScopeExecutionPolicy"
+        },
+        "commandPolicy": {
+          "$ref": "#/$defs/ebScopeCommandPolicy"
         }
       },
       "required": [
@@ -6509,82 +6612,167 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-          "planner": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "solver": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "reviewer": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "retester": {
-            "$ref": "#/$defs/ebProviderApproval"
-          },
-          "observer": {
-            "$ref": "#/$defs/ebProviderApproval"
+            "planner": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "solver": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "reviewer": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "retester": {
+              "$ref": "#/$defs/ebProviderApproval"
+            },
+            "observer": {
+              "$ref": "#/$defs/ebProviderApproval"
+            }
           }
-        }
         },
         "providerRatesByRole": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-          "planner": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            "planner": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
             },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "solver": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            "solver": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
             },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "reviewer": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            "reviewer": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
             },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "retester": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
+            "retester": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
             },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          },
-          "observer": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "inputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "outputMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheReadMicrosPerMillion": { "type": "integer", "minimum": 0 },
-              "cacheWriteMicrosPerMillion": { "type": "integer", "minimum": 0 }
-            },
-            "required": ["inputMicrosPerMillion", "outputMicrosPerMillion", "cacheReadMicrosPerMillion", "cacheWriteMicrosPerMillion"]
-          }
+            "observer": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "inputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outputMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheReadMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cacheWriteMicrosPerMillion": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputMicrosPerMillion",
+                "outputMicrosPerMillion",
+                "cacheReadMicrosPerMillion",
+                "cacheWriteMicrosPerMillion"
+              ]
+            }
           }
         },
         "providerRates": {
@@ -14088,6 +14276,12 @@
         },
         "valid_until": {
           "$ref": "#/$defs/timestamp"
+        },
+        "execution_policy": {
+          "$ref": "#/$defs/ebScopeExecutionPolicy"
+        },
+        "command_policy": {
+          "$ref": "#/$defs/ebScopeCommandPolicy"
         }
       },
       "additionalProperties": false
@@ -29879,23 +30073,50 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "observationId": { "$ref": "#/$defs/nonEmptyString" },
-        "tenantId": { "$ref": "#/$defs/nonEmptyString" },
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "assignmentId": { "type": ["string", "null"] },
-        "scopeRevision": { "$ref": "#/$defs/nonEmptyString" },
+        "observationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "tenantId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "assignmentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
         "kind": {
           "type": "string",
-          "enum": ["evidence_gap", "history_gap", "context_noise", "coverage_gap", "stalled", "conflict", "process_violation"]
+          "enum": [
+            "evidence_gap",
+            "history_gap",
+            "context_noise",
+            "coverage_gap",
+            "stalled",
+            "conflict",
+            "process_violation"
+          ]
         },
         "severity": {
           "type": "string",
-          "enum": ["low", "medium", "high"]
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
         },
         "sourceRefs": {
           "type": "array",
           "maxItems": 64,
-          "items": { "$ref": "#/$defs/nonEmptyString" }
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
         },
         "watermark": {
           "type": "integer",
@@ -29903,14 +30124,28 @@
         },
         "status": {
           "type": "string",
-          "enum": ["open", "disposed", "accepted"]
+          "enum": [
+            "open",
+            "disposed",
+            "accepted"
+          ]
         },
-        "dispositionRef": { "type": ["string", "null"] },
+        "dispositionRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "summary": {
           "type": "string",
           "maxLength": 2048
         },
-        "modelProfileRef": { "type": ["string", "null"] },
+        "modelProfileRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "executionGeneration": {
           "type": "integer",
           "minimum": 0
@@ -29947,23 +30182,50 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "requestId": { "$ref": "#/$defs/nonEmptyString" },
-        "observationId": { "$ref": "#/$defs/nonEmptyString" },
-        "assignmentId": { "type": ["string", "null"] },
-        "scopeRevision": { "$ref": "#/$defs/nonEmptyString" },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "observationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "assignmentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
         "kind": {
           "type": "string",
-          "enum": ["evidence_gap", "history_gap", "context_noise", "coverage_gap", "stalled", "conflict", "process_violation"]
+          "enum": [
+            "evidence_gap",
+            "history_gap",
+            "context_noise",
+            "coverage_gap",
+            "stalled",
+            "conflict",
+            "process_violation"
+          ]
         },
         "severity": {
           "type": "string",
-          "enum": ["low", "medium", "high"]
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
         },
         "sourceRefs": {
           "type": "array",
           "maxItems": 64,
-          "items": { "$ref": "#/$defs/nonEmptyString" }
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
         },
         "watermark": {
           "type": "integer",
@@ -29971,14 +30233,28 @@
         },
         "status": {
           "type": "string",
-          "enum": ["open", "disposed", "accepted"]
+          "enum": [
+            "open",
+            "disposed",
+            "accepted"
+          ]
         },
-        "dispositionRef": { "type": ["string", "null"] },
+        "dispositionRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "summary": {
           "type": "string",
           "maxLength": 2048
         },
-        "modelProfileRef": { "type": ["string", "null"] },
+        "modelProfileRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "executionGeneration": {
           "type": "integer",
           "minimum": 0
@@ -30007,23 +30283,41 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "observation": { "$ref": "#/$defs/ebAuditObservation" },
-        "duplicate": { "type": "boolean" }
+        "observation": {
+          "$ref": "#/$defs/ebAuditObservation"
+        },
+        "duplicate": {
+          "type": "boolean"
+        }
       },
-      "required": ["observation", "duplicate"]
+      "required": [
+        "observation",
+        "duplicate"
+      ]
     },
     "ebAuditObservationDisposeRequest": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
-        "requestId": { "$ref": "#/$defs/nonEmptyString" },
-        "observationId": { "$ref": "#/$defs/nonEmptyString" },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "observationId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
         "status": {
           "type": "string",
-          "enum": ["disposed", "accepted"]
+          "enum": [
+            "disposed",
+            "accepted"
+          ]
         },
-        "dispositionRef": { "$ref": "#/$defs/nonEmptyString" }
+        "dispositionRef": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
       },
       "required": [
         "engagementId",
@@ -30037,45 +30331,79 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "observation": { "$ref": "#/$defs/ebAuditObservation" },
-        "duplicate": { "type": "boolean" }
+        "observation": {
+          "$ref": "#/$defs/ebAuditObservation"
+        },
+        "duplicate": {
+          "type": "boolean"
+        }
       },
-      "required": ["observation", "duplicate"]
+      "required": [
+        "observation",
+        "duplicate"
+      ]
     },
     "ebAuditObservationQueryRequest": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
         "status": {
           "type": "string",
-          "enum": ["open", "disposed", "accepted"]
+          "enum": [
+            "open",
+            "disposed",
+            "accepted"
+          ]
         },
         "kind": {
           "type": "string",
-          "enum": ["evidence_gap", "history_gap", "context_noise", "coverage_gap", "stalled", "conflict", "process_violation"]
+          "enum": [
+            "evidence_gap",
+            "history_gap",
+            "context_noise",
+            "coverage_gap",
+            "stalled",
+            "conflict",
+            "process_violation"
+          ]
         },
-        "assignmentId": { "$ref": "#/$defs/nonEmptyString" },
+        "assignmentId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
         "executionGeneration": {
           "type": "integer",
           "minimum": 0
         }
       },
-      "required": ["engagementId"]
+      "required": [
+        "engagementId"
+      ]
     },
     "ebAuditObservationQueryResult": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "source": { "type": "string", "const": "authority" },
-        "engagementId": { "$ref": "#/$defs/uuidV7" },
+        "source": {
+          "type": "string",
+          "const": "authority"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
         "items": {
           "type": "array",
-          "items": { "$ref": "#/$defs/ebAuditObservation" }
+          "items": {
+            "$ref": "#/$defs/ebAuditObservation"
+          }
         },
         "openProcessGapIds": {
           "type": "array",
-          "items": { "$ref": "#/$defs/nonEmptyString" }
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
         },
         "maxWatermark": {
           "type": "integer",
@@ -30089,6 +30417,32 @@
         "openProcessGapIds",
         "maxWatermark"
       ]
+    },
+    "ebScopeExecutionPolicy": {
+      "enum": [
+        "strict",
+        "range_relaxed"
+      ]
+    },
+    "ebScopeCommandPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowlist": {
+          "$ref": "#/$defs/stringList"
+        },
+        "denylist": {
+          "$ref": "#/$defs/stringList"
+        },
+        "interceptList": {
+          "$ref": "#/$defs/stringList"
+        },
+        "approvalTimeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600000
+        }
+      }
     }
   }
 }
