@@ -66,6 +66,17 @@ function validateAdaptiveShardContent(shard: PlannerAdaptiveBatchShard, label: s
   if (shard.forkSource !== undefined) {
     validateForkSourceContent(shard.forkSource, label);
   }
+  if (shard.positiveTargetCellRefs !== undefined) {
+    if (!Array.isArray(shard.positiveTargetCellRefs) || shard.positiveTargetCellRefs.length > 16) {
+      reject(`${label} positiveTargetCellRefs 数量不得超过 16`);
+    }
+    if (new Set(shard.positiveTargetCellRefs).size !== shard.positiveTargetCellRefs.length) {
+      reject(`${label} positiveTargetCellRefs 不能包含重复项`);
+    }
+    if (shard.positiveTargetCellRefs.some(cellId => typeof cellId !== "string" || !cellId.trim())) {
+      reject(`${label} positiveTargetCellRefs 必须为非空字符串`);
+    }
+  }
 }
 
 async function validateAdaptiveShardRefs(
@@ -74,6 +85,7 @@ async function validateAdaptiveShardRefs(
   frozen: { items: PlannerSnapshotItem[] },
   context: { scope: { assetIds: string[] } },
   assets: Awaited<ReturnType<typeof queryAssets>>,
+  coverage: Awaited<ReturnType<typeof queryCoverage>>,
   projection: Awaited<ReturnType<typeof queryScopeProjection>>,
   shard: PlannerAdaptiveBatchShard,
   label: string,
@@ -137,6 +149,20 @@ async function validateAdaptiveShardRefs(
       throw new DomainError("authorization_error", `${label}上下文引用不存在或不属于当前项目：${contextId}`);
     }
   }
+  if (shard.positiveTargetCellRefs !== undefined) {
+    if (shard.positiveTargetCellRefs.length > 16 || new Set(shard.positiveTargetCellRefs).size !== shard.positiveTargetCellRefs.length) {
+      throw new DomainError("validation_error", `${label} positiveTargetCellRefs 超限或重复`);
+    }
+    for (const cellId of shard.positiveTargetCellRefs) {
+      const binding = coverage.bindings.find(item => item.cellId === cellId);
+      if (!binding) {
+        throw new DomainError("authorization_error", `${label}目标阳性覆盖单元不在当前覆盖清单内：${cellId}`);
+      }
+      if (!sortedAssetScope.includes(binding.assetId)) {
+        throw new DomainError("authorization_error", `${label}目标阳性覆盖单元所属资产不在 assetScope 内：${cellId}`);
+      }
+    }
+  }
   return sortedAssetScope;
 }
 
@@ -161,6 +187,7 @@ function buildAdaptiveTaskManifest(
       ...(effectiveWorkGroupId !== undefined ? { workGroupId: effectiveWorkGroupId } : {}),
       ...(shard.modelProfileRef !== undefined ? { modelProfileRef: shard.modelProfileRef } : {}),
       ...(shard.forkSource !== undefined ? { forkSource: shard.forkSource } : {}),
+      ...(shard.positiveTargetCellRefs !== undefined ? { positiveTargetCellRefs: [...shard.positiveTargetCellRefs] } : {}),
     }),
     acceptanceCriteria: [shard.directiveBrief],
     coverageManifestRef,
@@ -177,12 +204,23 @@ function buildAdaptiveTaskManifest(
     ...(effectiveWorkGroupId !== undefined ? { workGroupId: effectiveWorkGroupId } : {}),
     ...(shard.modelProfileRef !== undefined ? { modelProfileRef: shard.modelProfileRef } : {}),
     ...(shard.forkSource !== undefined ? { forkSource: { ...shard.forkSource } } : {}),
+    ...(shard.positiveTargetCellRefs !== undefined ? { positiveTargetCellRefs: [...shard.positiveTargetCellRefs] } : {}),
   };
 }
 
 type FrozenLeadItem = Extract<PlannerSnapshotItem, { domain: "lead" }>;
-/** 线索派生复验允许的覆盖单元状态：含 positive（按高价值线索复测策略允许复验），进行中单元仍被未解决分派检查拒绝。 */
-export const LEAD_RETESTABLE_STATUSES: readonly string[] = ["not_tested", "tested_no_observation", "inconclusive", "blocked", "positive"];
+const BASE_LEAD_RETESTABLE_STATUSES: readonly string[] = Object.freeze(["not_tested", "tested_no_observation", "inconclusive", "blocked"]);
+const POSITIVE_LEAD_RETESTABLE_STATUSES: readonly string[] = Object.freeze([...BASE_LEAD_RETESTABLE_STATUSES, "positive"]);
+
+/** 按计划策略解析线索派生复验允许的覆盖单元状态：默认不含 positive，仅当 plan.leadRetestPolicy.allowPositiveLeadRetest === true 时允许。 */
+export function resolveLeadRetestableStatuses(plan?: { leadRetestPolicy?: { allowPositiveLeadRetest?: boolean } }): readonly string[] {
+  return plan?.leadRetestPolicy?.allowPositiveLeadRetest === true
+    ? POSITIVE_LEAD_RETESTABLE_STATUSES
+    : BASE_LEAD_RETESTABLE_STATUSES;
+}
+
+/** 默认线索派生复验允许的覆盖单元状态（不含 positive；如需对 positive 复测须在计划 leadRetestPolicy 显式启用）。 */
+export const LEAD_RETESTABLE_STATUSES: readonly string[] = BASE_LEAD_RETESTABLE_STATUSES;
 function frozenLeadItem(items: PlannerSnapshotItem[], leadId: string): FrozenLeadItem {
   const item = items.find((candidate): candidate is FrozenLeadItem => candidate.domain === "lead" && candidate.id === leadId);
   if (!item) reject("规划线索不在冻结快照的非终态线索域");
@@ -537,7 +575,8 @@ export async function commitPlannerDecision(
       const assetRecord = asset ? await transactionStore(tx).get(asset.assetId) : undefined;
       const itemRow = await tx.sql.get<{ version: number }>("SELECT version FROM eb_test_items WHERE engagement_id=? AND test_item_id=?", principal.engagementId, testItemId);
       const native = await transactionStore(tx).get(cell.cellId);
-      if (!asset || !testItem || oldAsset?.domain !== "asset" || oldItem?.domain !== "test_item" || oldCell?.domain !== "coverage" || oldAsset.value.version !== assetRecord?.version || oldItem.value.version !== itemRow?.version || oldCell.value.version !== native?.version || !((target.parentLeadIds?.length ?? 0) > 0 ? LEAD_RETESTABLE_STATUSES.includes(String(native?.status)) : native?.status === "not_tested") || frozen.header.coverageProof.manifestRef !== coverage.manifestRef || !context.scope.assetIds.includes(asset.assetId) || !testItem.applicableAssetIds.includes(asset.assetId) || !context.scope.allowedActionCategories.includes(testItem.actionCategory) || context.scope.forbiddenActions.includes(testItem.actionCategory)) reject("规划目标不属于当前可初次派发的单元或版本已变化");
+      const leadRetestableStatuses = resolveLeadRetestableStatuses(context.plan);
+      if (!asset || !testItem || oldAsset?.domain !== "asset" || oldItem?.domain !== "test_item" || oldCell?.domain !== "coverage" || oldAsset.value.version !== assetRecord?.version || oldItem.value.version !== itemRow?.version || oldCell.value.version !== native?.version || !((target.parentLeadIds?.length ?? 0) > 0 ? leadRetestableStatuses.includes(String(native?.status)) : native?.status === "not_tested") || frozen.header.coverageProof.manifestRef !== coverage.manifestRef || !context.scope.assetIds.includes(asset.assetId) || !testItem.applicableAssetIds.includes(asset.assetId) || !context.scope.allowedActionCategories.includes(testItem.actionCategory) || context.scope.forbiddenActions.includes(testItem.actionCategory)) reject("规划目标不属于当前可初次派发的单元或版本已变化");
       const url = ["url", "service"].includes(asset.kind) ? new URL(asset.canonicalTarget) : undefined;
       const host = url ? url.hostname.replace(/^\[|\]$/g, "") : asset.canonicalTarget;
       if (url && (!projection.allowedProtocols.some(p => p === url.protocol.slice(0, -1)) || !projection.allowedPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) || !projection.allowedHosts.some(t => scopeTargetContains(t, host)) || projection.excludedTargets.some(t => scopeTargetContains(t, host))) reject("规划目标不满足当前范围目标及协议");
@@ -600,7 +639,7 @@ export async function commitPlannerDecision(
     if (frozen.header.coverageProof.manifestRef !== coverage.manifestRef) {
       reject("adaptive 派发覆盖清单与冻结快照不符");
     }
-    const sortedAssetScope = await validateAdaptiveShardRefs(tx, principal, frozen, context, assets, projection, content, "adaptive 派发");
+    const sortedAssetScope = await validateAdaptiveShardRefs(tx, principal, frozen, context, assets, coverage, projection, content, "adaptive 派发");
     const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
     if (occupied + 1 > context.plan.concurrencyLimit) reject("规划派发并发容量不足");
     if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
@@ -661,7 +700,7 @@ export async function commitPlannerDecision(
     const validatedShards: Array<{ shard: PlannerAdaptiveBatchShard; sortedAssetScope: string[]; budget: { tokens: number; bytes: number; costMicros: number; currency: string } }> = [];
     const totalRequested = { tokens: 0, bytes: 0, costMicros: 0 };
     for (const [idx, shard] of content.shards.entries()) {
-      const sortedAssetScope = await validateAdaptiveShardRefs(tx, principal, frozen, context, assets, projection, shard, `adaptive 批量分片[${idx}]`);
+      const sortedAssetScope = await validateAdaptiveShardRefs(tx, principal, frozen, context, assets, coverage, projection, shard, `adaptive 批量分片[${idx}]`);
       // 与 dispatch_adaptive 严格一致：先按原始请求预算核验 solverCap，再应用单作业软上限（防止 clamp 模式静默吞掉超授权预算请求）。
       for (const key of ["tokens", "bytes", "costMicros"] as const) {
         const solverCap = Number(context.solver.budget[key]);

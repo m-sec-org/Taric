@@ -417,12 +417,17 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
       ? calibratedPositiveEvidenceRefs(reviewerItems, snapshot, tier2EvidenceRefs)
       : [];
     const isCalibratedPositive = positiveSourceRefs.length > 0;
+    const POSITIVE_UPGRADEABLE_STATUSES = new Set([
+      "not_tested",
+      "queued",
+      "in_progress",
+      "tested_no_observation",
+      "inconclusive",
+      "blocked",
+      "blocked_by_control",
+    ]);
     let evidenceRefs: string[] | undefined;
-    for (const cellId of snapshot.coverageCellRefs) {
-      const cell = await store.get(cellId) as CoverageCell | undefined;
-      if (!cell || cell.kind !== "coverage" || cell.engagement_id !== principal.engagementId) throw new DomainError("conflict", "终态决策缺少本项目覆盖单元");
-      // 只读取证审核通过仅证明完成测试，不推断漏洞阳性，也不覆盖已有结论；仅经校准漏洞阳性证据可置 positive。
-      if (!["not_tested", "queued", "in_progress"].includes(cell.status)) continue;
+    const ensureEvidenceRefs = async (): Promise<string[]> => {
       if (!evidenceRefs) {
         evidenceRefs = [];
         const sources = isCalibratedPositive
@@ -439,17 +444,63 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
           evidenceRefs.push(evidence.id);
         }
       }
+      return evidenceRefs;
+    };
+    const commitPositiveUpgrade = async (cell: CoverageCell): Promise<void> => {
+      const refs = await ensureEvidenceRefs();
+      const mergedEvidenceRefs = [...new Set([...(cell.evidence_refs ?? []), ...refs])];
+      const nextLimitations = cell.limitations.includes("经校准漏洞阳性证据确认")
+        ? cell.limitations
+        : [...cell.limitations, "经校准漏洞阳性证据确认"];
       await store.commit({
         ...cell,
-        status: phase === "verified_blocked" ? "blocked" : isCalibratedPositive ? "positive" : "tested_no_observation",
+        status: "positive",
         tested_at: await tx.sql.now(),
-        evidence_refs: [...new Set([...(cell.evidence_refs ?? []), ...evidenceRefs])],
+        evidence_refs: mergedEvidenceRefs,
+        limitations: nextLimitations,
+      }, "L1", undefined, { operation: "eb.assignment.decision.apply", principal: principal.id, engagement_id: principal.engagementId }, true, Number(cell.version));
+    };
+
+    const handledCellIds = new Set<string>();
+    for (const cellId of snapshot.coverageCellRefs) {
+      handledCellIds.add(cellId);
+      const cell = await store.get(cellId) as CoverageCell | undefined;
+      if (!cell || cell.kind !== "coverage" || cell.engagement_id !== principal.engagementId) throw new DomainError("conflict", "终态决策缺少本项目覆盖单元");
+      if (phase === "verified_complete" && isCalibratedPositive) {
+        // 单向阳性升级矩阵：允许从非阳性可升级状态升为 positive；已为 positive 则合并去重 evidence_refs。
+        if (cell.status === "positive" || POSITIVE_UPGRADEABLE_STATUSES.has(cell.status)) {
+          await commitPositiveUpgrade(cell);
+        }
+        continue;
+      }
+      // 非阳性结案：绝不降级已为 positive 的单元；仅对初始态写入 tested_no_observation / blocked。
+      if (cell.status === "positive") continue;
+      if (!["not_tested", "queued", "in_progress"].includes(cell.status)) continue;
+      const refs = await ensureEvidenceRefs();
+      await store.commit({
+        ...cell,
+        status: phase === "verified_blocked" ? "blocked" : "tested_no_observation",
+        tested_at: await tx.sql.now(),
+        evidence_refs: [...new Set([...(cell.evidence_refs ?? []), ...refs])],
         limitations: phase === "verified_blocked"
           ? [...cell.limitations, "独立审核确认测试受阻"]
-          : isCalibratedPositive
-            ? [...cell.limitations, "经校准漏洞阳性证据确认"]
-            : cell.limitations,
+          : cell.limitations,
       }, "L1", undefined, { operation: "eb.assignment.decision.apply", principal: principal.id, engagement_id: principal.engagementId }, true, Number(cell.version));
+    }
+
+    // 自适应分派定向阳性目标单元：仅在经校准阳性结案时按单向升级矩阵写入，非阳性结案零写入。
+    if (phase === "verified_complete" && isCalibratedPositive && Array.isArray(snapshot.taskManifest.positiveTargetCellRefs)) {
+      for (const cellId of snapshot.taskManifest.positiveTargetCellRefs) {
+        if (handledCellIds.has(cellId)) continue;
+        handledCellIds.add(cellId);
+        const cell = await store.get(cellId) as CoverageCell | undefined;
+        if (!cell || cell.kind !== "coverage" || cell.engagement_id !== principal.engagementId) {
+          throw new DomainError("conflict", "终态决策缺少本项目目标阳性覆盖单元");
+        }
+        if (cell.status === "positive" || POSITIVE_UPGRADEABLE_STATUSES.has(cell.status)) {
+          await commitPositiveUpgrade(cell);
+        }
+      }
     }
   }
   // 防死循环自动回退：派生分派终态结案的同一事务内，无果派生达上限的线索自动受限 deferred。

@@ -31,6 +31,7 @@ export type PlannerAdaptiveBatchShard = {
   workGroupId?: string;
   modelProfileRef?: string;
   forkSource?: PlannerContextForkSource;
+  positiveTargetCellRefs?: string[];
 };
 export type PlannerAdaptiveBatchShardEffect = {
   shardIndex: number;
@@ -63,6 +64,7 @@ export type PlannerDecisionContent =
       workGroupId?: string;
       modelProfileRef?: string;
       forkSource?: PlannerContextForkSource;
+      positiveTargetCellRefs?: string[];
     }
   | {
       kind: "dispatch_adaptive_batch";
@@ -127,7 +129,7 @@ export type PlannerQueryResult = { version: "eb.planner.query/1"; engagementId: 
 export type PlannerBudgetAmounts = { tokens: number; bytes: number; costMicros: number };
 export type PlannerBudgetLimits = { tokens: number; bytes: number; costMicros: number; currency: string };
 export type PlannerSnapshotScope = { scopeRevision: string; assetIds: (string)[]; excludedTargets: (string)[]; allowedActionCategories: (string)[]; forbiddenActions: (string)[]; allowedProtocols: (string)[]; allowedPorts: (number)[]; validFrom: string; validUntil: string; digest: string; transportPolicy: TransportPolicy };
-export type PlannerSnapshotPlan = { planRevision: string; scopeRevision: string; testItemIds: (string)[]; priorities: ({ testItemId: string; priority: number })[]; plannerPolicy: { promptDigest: string; modelRef: string }; providerApproval: ProviderApproval; providerApprovals?: import("./engagement.js").ProviderApprovals; providerRatesByRole?: import("./engagement.js").ProviderRatesByRole; providerRates: { inputMicrosPerMillion: number; outputMicrosPerMillion: number; cacheReadMicrosPerMillion: number; cacheWriteMicrosPerMillion: number }; concurrencyLimit: number; budgets: { deadlineAt: string; tokenLimit: number; bytesLimit: number; costLimitMicros: number; currency: string; perAssignmentSoftCap?: import("./engagement.js").PerAssignmentSoftCap }; autoDispatch: boolean; pausePolicy: { onBudgetExhausted: "pause"; onScopeExpiry: "pause" } };
+export type PlannerSnapshotPlan = { planRevision: string; scopeRevision: string; testItemIds: (string)[]; priorities: ({ testItemId: string; priority: number })[]; plannerPolicy: { promptDigest: string; modelRef: string }; providerApproval: ProviderApproval; providerApprovals?: import("./engagement.js").ProviderApprovals; providerRatesByRole?: import("./engagement.js").ProviderRatesByRole; providerRates: { inputMicrosPerMillion: number; outputMicrosPerMillion: number; cacheReadMicrosPerMillion: number; cacheWriteMicrosPerMillion: number }; concurrencyLimit: number; budgets: { deadlineAt: string; tokenLimit: number; bytesLimit: number; costLimitMicros: number; currency: string; perAssignmentSoftCap?: import("./engagement.js").PerAssignmentSoftCap }; autoDispatch: boolean; pausePolicy: { onBudgetExhausted: "pause"; onScopeExpiry: "pause" }; leadRetestPolicy?: import("./engagement.js").LeadRetestPolicy };
 export type PlannerSnapshotAsset = { assetId: string; kind: "url" | "domain" | "ip" | "host" | "service"; canonicalTarget: string; tags: (string)[]; version: number };
 export type PlannerSnapshotTestItem = { testItemId: string; actionCategory: string; applicableAssetIds: (string)[]; acceptanceCriteria: (string)[]; requiredEvidenceKinds: (string)[]; riskTags: (string)[]; version: number };
 export type PlannerSnapshotCoverage = { cellId: string; assetId: string; testItemId: string; version: number; status: string; gaps: (string)[] };

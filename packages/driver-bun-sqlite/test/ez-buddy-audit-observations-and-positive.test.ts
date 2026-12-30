@@ -3,6 +3,7 @@ import {
   evaluateCoverageGate,
   hasCalibratedPositiveEvidence,
   LEAD_RETESTABLE_STATUSES,
+  resolveLeadRetestableStatuses,
   uuidv7,
   type CoverageCell,
 } from "@taric/core";
@@ -231,8 +232,10 @@ test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏�
   });
 });
 
-test("positive 校准判定、unverified_positive 门禁与 LEAD_RETESTABLE_STATUSES", () => {
-  expect(LEAD_RETESTABLE_STATUSES).toContain("positive");
+test("positive 校准判定、unverified_positive 门禁与 resolveLeadRetestableStatuses", () => {
+  expect(LEAD_RETESTABLE_STATUSES).not.toContain("positive");
+  expect(resolveLeadRetestableStatuses()).not.toContain("positive");
+  expect(resolveLeadRetestableStatuses({ leadRetestPolicy: { allowPositiveLeadRetest: true } })).toContain("positive");
   const snapshot = { evidence: [{ ref: "ev:1", declaredHash: null, hash: `sha256:${"a".repeat(64)}`, catalog: {}, trust: "untrusted" as const }] };
   expect(hasCalibratedPositiveEvidence([{ itemId: "criterion:1", verdict: "verified" }], snapshot)).toBe(false);
   expect(hasCalibratedPositiveEvidence([{ itemId: "criterion:1", verdict: "verified", positiveFinding: true, evidenceRefs: [] }], snapshot)).toBe(false);

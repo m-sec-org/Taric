@@ -2,7 +2,7 @@
 export const TARIC_SCHEMA_VERSION = "1.0.0" as const;
 export { AUTHORITY_CURSOR_KEY_FILE, loadAuthorityCursorKey } from "./cursor-key.js";
 export { providerRequestDigest } from "./ez-buddy/digest.js";
-export { plannerContentFromAssistant, LEAD_RETESTABLE_STATUSES } from "./ez-buddy/planner-decision.js";
+export { plannerContentFromAssistant, LEAD_RETESTABLE_STATUSES, resolveLeadRetestableStatuses } from "./ez-buddy/planner-decision.js";
 
 export { compileSchema, schemaValidator, validateContract, validationErrors, normalizeContractValidationDetails, normalizeDiagnosticDetails, normalizeValidationErrors, compatibilityDiagnosticDetails, DIAGNOSTIC_LIMITS, ContractValidationError, type DiagnosticDetails, type ContractDiagnosticDetails, type CompatibilityDiagnosticDetails, type DiagnosticViolation, type DiagnosticParameter } from "./validation.js";
 export { uuidv7, DisplayIdAllocator, type SchemaMetadata } from "./identity.js";

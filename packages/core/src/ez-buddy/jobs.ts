@@ -97,6 +97,21 @@ export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: 
       await record(sql, engagementId, assetId, "resource");
       if (!Array.isArray(scopeAssetIds) || !scopeAssetIds.includes(assetId)) throw new DomainError("authorization_error", "adaptive 分派资产不在当前范围修订内");
     }
+    if (taskManifest.positiveTargetCellRefs !== undefined) {
+      if (!Array.isArray(taskManifest.positiveTargetCellRefs) || taskManifest.positiveTargetCellRefs.length > 16 || new Set(taskManifest.positiveTargetCellRefs).size !== taskManifest.positiveTargetCellRefs.length) {
+        throw new DomainError("validation_error", "adaptive 分派 positiveTargetCellRefs 数量超限或存在重复");
+      }
+      const expected = new Set((manifest.expected_cells as JsonObject[]).map((cell) => dimension({ ...cell, scope_revision_ref: scopeRevision, policy_digest: revision.policy_digest })));
+      for (const ref of taskManifest.positiveTargetCellRefs) {
+        const cell = await record(sql, engagementId, ref, "coverage");
+        if (cell.scope_revision_ref !== scopeRevision || cell.policy_digest !== revision.policy_digest || !expected.has(dimension(cell))) {
+          throw new DomainError("stale_version", "adaptive 目标阳性覆盖单元不属于固定清单或范围");
+        }
+        if (typeof cell.resource_ref !== "string" || !taskManifest.assetScope.includes(cell.resource_ref)) {
+          throw new DomainError("authorization_error", "adaptive 目标阳性覆盖单元所属资产不在 assetScope 内");
+        }
+      }
+    }
   } else {
     if (!Array.isArray(taskManifest.coverageCellRefs) || taskManifest.coverageCellRefs.length === 0) throw new DomainError("validation_error", "非 adaptive 分派必须绑定至少一个覆盖单元");
     const expected = new Set((manifest.expected_cells as JsonObject[]).map((cell) => dimension({ ...cell, scope_revision_ref: scopeRevision, policy_digest: revision.policy_digest })));
