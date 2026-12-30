@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:76dbab9de90050526886c26b28ce9e32af87ed8015c47342c79cdf0debc71bec",
+      "implementation_digest": "sha256:a8911e057ab2acdf1c35c7ec536627a0196073a4f4b5ec76b077ac9e95fa324f",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/38",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -160,8 +160,8 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/42",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/42",
+      "version": "ez-buddy-workbench/43",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/43",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/38",
       "contracts": [
         "ebEngagementPauseRequest",
@@ -482,7 +482,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/42",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/43",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",

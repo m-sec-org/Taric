@@ -184,17 +184,38 @@ function aggregateReviewerRows(snapshot: EbReviewSnapshot, rows: ReviewerRow[]):
   return { complete: true, items };
 }
 
+const SANDBOX_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
+
+function isValidOptionalSandboxProof(candidate: { sandboxKind?: unknown; sandboxProfileDigest?: unknown }): boolean {
+  const hasKind = candidate.sandboxKind !== undefined;
+  const hasDigest = candidate.sandboxProfileDigest !== undefined;
+  if (!hasKind && !hasDigest) return true;
+  if (!hasKind || !hasDigest) return false;
+  if (candidate.sandboxKind !== "macos_seatbelt" && candidate.sandboxKind !== "linux_bwrap") return false;
+  if (typeof candidate.sandboxProfileDigest !== "string" || !SANDBOX_DIGEST_RE.test(candidate.sandboxProfileDigest)) return false;
+  return true;
+}
+
 function assertValidInheritReadonlyStop(stop: EbAssignmentDecisionApplyRequest["physicalStop"]): void {
   if (stop.isolationProfile !== "inherit_readonly") return;
-  const candidate = stop as { pid?: unknown; processGroupExited?: unknown; ipcClosed?: unknown; treeExited?: unknown; channelsClosed?: unknown };
+  const candidate = stop as {
+    pid?: unknown;
+    processGroupExited?: unknown;
+    ipcClosed?: unknown;
+    treeExited?: unknown;
+    channelsClosed?: unknown;
+    sandboxKind?: unknown;
+    sandboxProfileDigest?: unknown;
+  };
   if (
     typeof candidate.pid !== "number" || !Number.isSafeInteger(candidate.pid) || candidate.pid < 1
     || candidate.processGroupExited !== true
     || candidate.ipcClosed !== true
     || candidate.treeExited !== true
     || candidate.channelsClosed !== true
+    || !isValidOptionalSandboxProof(candidate)
   ) {
-    throw new DomainError("invalid_receipt", "inherit_readonly 物理停止证明缺少合法 pid、processGroupExited、ipcClosed、treeExited 或 channelsClosed");
+    throw new DomainError("invalid_receipt", "inherit_readonly 物理停止证明缺少合法 pid、processGroupExited、ipcClosed、treeExited、channelsClosed 或沙箱证明字段");
   }
 }
 
@@ -211,7 +232,7 @@ export async function currentPhysicalStop(tx: EbTransaction, principal: EbPrinci
     const body = JSON.parse(receipt.body) as { request?: { proof?: EbPhysicalProof; observation?: EbPhysicalProof } };
     const proof = receipt.operation === "eb.effect.ack" ? body.request?.proof : receipt.operation === "eb.execution.reconcile" ? body.request?.observation : undefined;
     const observation = proof?.observation;
-    if (proof && proof.observerSupervisorIncarnation === control?.supervisor_incarnation && observation && digest(observation.identity) === row.identity_hash && digest(JSON.parse(row.identity_body)) === row.identity_hash && ["exited", "never_started", "absent"].includes(observation.outcome) && observation.treeExited && observation.channelsClosed && observation.ownedJobsReconciled && !observation.unresolvedActionIds.length && (observation.isolationProfile !== "inherit_readonly" || (typeof observation.pid === "number" && Number.isSafeInteger(observation.pid) && observation.pid >= 1 && observation.processGroupExited === true && observation.ipcClosed === true))) return observation;
+    if (proof && proof.observerSupervisorIncarnation === control?.supervisor_incarnation && observation && digest(observation.identity) === row.identity_hash && digest(JSON.parse(row.identity_body)) === row.identity_hash && ["exited", "never_started", "absent"].includes(observation.outcome) && observation.treeExited && observation.channelsClosed && observation.ownedJobsReconciled && !observation.unresolvedActionIds.length && (observation.isolationProfile !== "inherit_readonly" || (typeof observation.pid === "number" && Number.isSafeInteger(observation.pid) && observation.pid >= 1 && observation.processGroupExited === true && observation.ipcClosed === true && isValidOptionalSandboxProof(observation)))) return observation;
   }
   return null;
 }

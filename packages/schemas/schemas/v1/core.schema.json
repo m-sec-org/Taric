@@ -21765,6 +21765,17 @@
             },
             "ipcClosed": {
               "type": "boolean"
+            },
+            "sandboxKind": {
+              "type": "string",
+              "enum": [
+                "macos_seatbelt",
+                "linux_bwrap"
+              ]
+            },
+            "sandboxProfileDigest": {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
             }
           },
           "required": [
@@ -25174,6 +25185,16 @@
             },
             "ipcClosed": {
               "type": "boolean"
+            },
+            "sandboxKind": {
+              "type": "string",
+              "enum": [
+                "macos_seatbelt",
+                "linux_bwrap"
+              ]
+            },
+            "sandboxProfileDigest": {
+              "$ref": "#/$defs/sha256"
             }
           },
           "allOf": [
