@@ -138,21 +138,26 @@ export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPri
   // 滚动裁剪历史恢复快照（每项目每主体保留最近 8 份）：
   // 1) 未被 eb_manager_recoveries 引用的超限旧快照直接删除明细与头行；
   // 2) 已被 eb_manager_recoveries 引用的超限旧快照仅裁剪明细并置 items_pruned=1（保护外键审计记录同时防止明细滞留）。
-  const stale = await tx.sql.all<{ snapshot_id: string; referenced: number }>(
-    `SELECT s.snapshot_id,
-            CASE WHEN EXISTS (SELECT 1 FROM eb_manager_recoveries r WHERE r.engagement_id=s.engagement_id AND r.snapshot_id=s.snapshot_id) THEN 1 ELSE 0 END AS referenced
-     FROM eb_manager_recovery_snapshots s
-     WHERE s.engagement_id=? AND s.principal_id=? AND s.snapshot_id<>? AND s.items_pruned=0
-     ORDER BY s.snapshot_seq DESC LIMIT 100 OFFSET ?`,
-    principal.engagementId, principal.id, snapshot.snapshot_id, MAX_RETAINED_RECOVERY_SNAPSHOTS - 1,
-  );
-  for (const row of stale) {
-    await tx.sql.run("DELETE FROM eb_manager_recovery_items WHERE snapshot_id=?", row.snapshot_id);
-    if (row.referenced === 1) {
-      await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET items_pruned=1 WHERE snapshot_id=?", row.snapshot_id);
-    } else {
-      await tx.sql.run("DELETE FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", row.snapshot_id);
+  // 分批循环清理（每批最多 100 份，最多 100 批）避免历史积压超过 100 份时出现残留。
+  for (let batch = 0; batch < 100; batch += 1) {
+    const stale = await tx.sql.all<{ snapshot_id: string; referenced: number }>(
+      `SELECT s.snapshot_id,
+              CASE WHEN EXISTS (SELECT 1 FROM eb_manager_recoveries r WHERE r.engagement_id=s.engagement_id AND r.snapshot_id=s.snapshot_id) THEN 1 ELSE 0 END AS referenced
+       FROM eb_manager_recovery_snapshots s
+       WHERE s.engagement_id=? AND s.principal_id=? AND s.snapshot_id<>? AND s.items_pruned=0
+       ORDER BY s.snapshot_seq DESC LIMIT 100 OFFSET ?`,
+      principal.engagementId, principal.id, snapshot.snapshot_id, MAX_RETAINED_RECOVERY_SNAPSHOTS - 1,
+    );
+    if (stale.length === 0) break;
+    for (const row of stale) {
+      await tx.sql.run("DELETE FROM eb_manager_recovery_items WHERE snapshot_id=?", row.snapshot_id);
+      if (row.referenced === 1) {
+        await tx.sql.run("UPDATE eb_manager_recovery_snapshots SET items_pruned=1 WHERE snapshot_id=?", row.snapshot_id);
+      } else {
+        await tx.sql.run("DELETE FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", row.snapshot_id);
+      }
     }
+    if (stale.length < 100) break;
   }
   return snapshot;
 }

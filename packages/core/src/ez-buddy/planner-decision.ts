@@ -511,8 +511,10 @@ export async function commitPlannerDecision(
   const expected = { version: 1, requestId: request.requestId, engagementId: principal.engagementId, expectedRevision: input.controlRevision, snapshotDigest: input.snapshotDigest, scopeRevision: input.scopeRevision, planRevision: input.planRevision, ...content, policyDigest: input.policyDigest };
   if (!equal(request.decision, expected)) reject("规划完整决定与宿主原输入及模型内容不符");
   // 域级 CAS 拆分（第一步）：先经 modelEvidence 核实决策 kind，再按决策域执行精确校验。
-  // hold 不修改业务状态，允许非控制面推高 control.revision 并允许兄弟任务正常停止收尾；
-  // dispatch/pause_project/seal_ready/dispose_leads/continue_assignment 仍强制严格 control.revision 与无未收敛占用。
+  // 域级 CAS 解耦口径：
+  // - hold 不修改业务状态，允许非控制面并发推进；
+  // - pause_project / seal_ready 属于全局生命周期状态转换，仍强制严格 control.revision CAS；
+  // - dispatch* / dispose_leads / continue_assignment 改由各自域级水位/行级 CAS（含 eb_residual_watermarks 与 concurrencyLimit 准入）保护。
   if (!semantic) {
     reject("规划决定的原快照语义索引已失效（semantic_mismatch）");
   }

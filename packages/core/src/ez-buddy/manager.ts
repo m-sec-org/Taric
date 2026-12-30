@@ -62,7 +62,6 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
   } else {
     // 冷恢复期（launch_gate='closed'）：严格校验 read_seq === MAX(commit_seq)、control_revision 与单调 completed（0 -> 1）。
     const state = await computeRecoverySnapshotState(tx, principal, control);
-    const changeToken = await computeRecoveryChangeToken(tx.sql, principal.engagementId);
     const reusable = await findReusableRecoverySnapshot(tx, principal, control, state);
     if (reusable) {
       const candidateRows = await loadRows(reusable.snapshot_id);
@@ -70,10 +69,12 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
         snapshot = reusable;
         rows = candidateRows;
       } else {
+        const changeToken = await computeRecoveryChangeToken(tx.sql, principal.engagementId);
         snapshot = await createRecoverySnapshot(tx, principal, control, state, changeToken);
         rows = await loadRows(snapshot.snapshot_id);
       }
     } else {
+      const changeToken = await computeRecoveryChangeToken(tx.sql, principal.engagementId);
       snapshot = await createRecoverySnapshot(tx, principal, control, state, changeToken);
       rows = await loadRows(snapshot.snapshot_id);
     }
@@ -105,6 +106,7 @@ export async function commitRecovery(tx: EbTransaction, principal: EbPrincipal, 
   const snapshot = await tx.sql.get<RecoverySnapshot>("SELECT * FROM eb_manager_recovery_snapshots WHERE snapshot_id=?", input.snapshotId);
   if (!snapshot || snapshot.engagement_id !== principal.engagementId || snapshot.principal_id !== principal.id || snapshot.manager_epoch !== control.manager_epoch || snapshot.recovery_incarnation !== control.recovery_incarnation) throw new DomainError("invalid_cursor", "恢复快照归属不符");
   if (snapshot.completed !== 1) throw new DomainError("conflict", "恢复快照尚未耗尽所有页");
+  if (snapshot.items_pruned !== 0) throw new DomainError("stale_version", "恢复快照明细已裁剪，请重新拉取最新恢复快照");
   const physicalIds: string[] = [];
   if (input.physicalReceipt) {
     const { signature, ...receipt } = input.physicalReceipt;
