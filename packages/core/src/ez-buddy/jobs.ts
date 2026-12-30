@@ -274,13 +274,31 @@ function isHostInProcessCandidateJob(job: JobRow): boolean {
     && typeof input.intakeSequence === "number"
     && typeof input.policyRevision === "string";
 }
+function isModelAuditBoardJob(job: JobRow): boolean {
+  if (job.kind !== "board") return false;
+  try {
+    const input = JSON.parse(job.input_body) as JsonObject;
+    const obs = input.observation;
+    return Boolean(
+      obs
+      && typeof obs === "object"
+      && !Array.isArray(obs)
+      && (obs as JsonObject).phase === "model_audit",
+    );
+  } catch {
+    return false;
+  }
+}
 export async function finishJobClaim(sql: AuthoritySqlDriver, job: JobRow, runId: string): Promise<void> {
   await requireNewExecution(sql, job.engagement_id);
   await bindJobRun(sql, job.job_id, runId);
   const assignment = job.kind === "solver" ? await validateSolverJob(sql, job) : undefined;
   const control = await requireNewExecution(sql, job.engagement_id, undefined, job.kind === "solver" || job.kind === "retester");
-  // 启动门关闭时的行政处理、宿主进程内候选消费作业与宿主机直通 board 作业无物理 Worker，不写 launch effect；门打开时其余真实执行 Job 均有 launch effect。
-  if (control.launch_gate !== "open" || isHostInProcessCandidateJob(job) || job.kind === "board") return;
+  // 启动门关闭时的行政处理、宿主进程内候选消费作业与宿主机直通 board 作业无物理 Worker，不写 launch effect；
+  // 具备批准 Provider 绑定的 model_audit 作业经 WorkerChannel + inherit_readonly 运行，必须写持久 launch effect。
+  const isHostDirectBoardJob = job.kind === "board"
+    && !(isModelAuditBoardJob(job) && Boolean(await sql.get("SELECT job_id FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", job.engagement_id, job.job_id)));
+  if (control.launch_gate !== "open" || isHostInProcessCandidateJob(job) || isHostDirectBoardJob) return;
   const run = await sql.get<{ generation: number; owner_host: string; body: string }>("SELECT * FROM work_runs WHERE run_id=?", runId);
   const body = JSON.parse(run!.body);
   await insertEffect(sql, { effectId: uuidv7(), engagementId: job.engagement_id, assignmentId: assignment?.assignment_id ?? null, fence: { workItemId: job.work_item_id, runId, attemptId: body.attempt_ref, generation: run!.generation, owner: run!.owner_host, managerEpoch: control.manager_epoch }, kind: "launch", revision: control.revision, identity: { state: "unbound" }, idempotencyKey: `launch:${body.attempt_ref}` });
