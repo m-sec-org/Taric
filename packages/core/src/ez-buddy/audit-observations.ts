@@ -1,5 +1,7 @@
 import type {
   EbAuditObservation,
+  EbAuditObservationBarrierRequest,
+  EbAuditObservationBarrierResult,
   EbAuditObservationDisposeRequest,
   EbAuditObservationDisposeResult,
   EbAuditObservationKind,
@@ -355,5 +357,102 @@ export async function observerAuditBarrierState(
     openProcessGapIds: gapRows.map(row => row.observation_id),
     observerWatermark,
     finalEventWatermark,
+  };
+}
+
+/**
+ * 跨方言（SQLite / PostgreSQL，零 json_extract）查询模型 Observer 审计屏障状态：
+ * 联查 `eb_jobs LEFT JOIN eb_job_results` 并在 JS 侧精确过滤 `phase === "model_audit"`，
+ * 准确区分成功完成与 `jobs.commit({ outcome: "failed" })` 失败运行（后者 `eb_jobs.status` 仍为 `completed`）。
+ */
+export async function queryAuditObservationBarrier(
+  tx: EbTransaction,
+  principal: EbPrincipal,
+  input: EbAuditObservationBarrierRequest,
+): Promise<EbAuditObservationBarrierResult> {
+  if ((principal.role !== "host" && principal.role !== "operator") || principal.engagementId !== input.engagementId) {
+    throw new DomainError("authorization_error", "审计屏障查询身份与项目不符");
+  }
+  await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
+  const control = await tx.sql.get<{ execution_generation: number }>(
+    "SELECT execution_generation FROM eb_engagement_control WHERE engagement_id=?",
+    principal.engagementId,
+  );
+  const executionGeneration = input.executionGeneration ?? Number(control?.execution_generation ?? 0);
+  const barrier = await observerAuditBarrierState(tx, principal.engagementId, executionGeneration);
+  const auditableEventWatermark = barrier.finalEventWatermark;
+  const auditedWatermark = barrier.observerWatermark;
+
+  const jobRows = await tx.sql.all<{
+    job_id: string;
+    status: string;
+    input_body: string;
+    result_body: string | null;
+  }>(
+    "SELECT j.job_id, j.status, j.input_body, r.result_body FROM eb_jobs j LEFT JOIN eb_job_results r ON r.result_ref=j.result_ref WHERE j.engagement_id=? AND j.kind='board' ORDER BY j.job_id ASC",
+    principal.engagementId,
+  );
+
+  let activeModelAuditJobId: string | null = null;
+  let failedRunsForCurrentLag = 0;
+  let failedRunsInGeneration = 0;
+  let completedRuns = 0;
+
+  for (const row of jobRows) {
+    let parsedInput: Record<string, unknown> | null = null;
+    try {
+      const candidate: unknown = JSON.parse(row.input_body);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        parsedInput = candidate as Record<string, unknown>;
+      }
+    } catch {
+      continue;
+    }
+    if (!parsedInput) continue;
+    const obs = parsedInput.observation;
+    if (!obs || typeof obs !== "object" || Array.isArray(obs) || (obs as Record<string, unknown>).phase !== "model_audit") {
+      continue;
+    }
+    const jobGen = Number(parsedInput.executionGeneration ?? -1);
+    if (jobGen !== executionGeneration) continue;
+
+    if (row.status === "queued" || row.status === "running") {
+      if (activeModelAuditJobId === null) activeModelAuditJobId = row.job_id;
+      continue;
+    }
+
+    let isFailed = false;
+    if (typeof row.result_body === "string" && row.result_body.trim()) {
+      try {
+        const parsedResult = JSON.parse(row.result_body) as Record<string, unknown>;
+        if (parsedResult && typeof parsedResult === "object" && parsedResult.outcome === "failed") {
+          isFailed = true;
+        }
+      } catch {
+        // 无法解析结果体时不误计为失败
+      }
+    }
+
+    if (isFailed) {
+      failedRunsInGeneration += 1;
+      const jobEventThrough = Number(parsedInput.eventThrough ?? -1);
+      if (jobEventThrough >= auditableEventWatermark) {
+        failedRunsForCurrentLag += 1;
+      }
+    } else if (row.status === "completed") {
+      completedRuns += 1;
+    }
+  }
+
+  return {
+    source: "authority",
+    engagementId: principal.engagementId,
+    executionGeneration,
+    auditableEventWatermark,
+    auditedWatermark,
+    completedRuns,
+    activeModelAuditJobId,
+    failedRunsForCurrentLag,
+    failedRunsInGeneration,
   };
 }

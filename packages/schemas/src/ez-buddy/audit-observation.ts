@@ -80,3 +80,20 @@ export type EbAuditObservationQueryResult = {
   openProcessGapIds: string[];
   maxWatermark: number;
 };
+
+export type EbAuditObservationBarrierRequest = {
+  engagementId: string;
+  executionGeneration?: number;
+};
+
+export type EbAuditObservationBarrierResult = {
+  source: "authority";
+  engagementId: string;
+  executionGeneration: number;
+  auditableEventWatermark: number;
+  auditedWatermark: number;
+  completedRuns: number;
+  activeModelAuditJobId: string | null;
+  failedRunsForCurrentLag: number;
+  failedRunsInGeneration: number;
+};

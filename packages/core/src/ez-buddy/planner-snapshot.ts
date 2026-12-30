@@ -151,6 +151,22 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
   const unresolvedWork = new Set(unresolvedRuns.map(run => run.work_item_id));
   const unresolvedIds = new Set(unresolvedRuns.map(run => run.run_id));
   const jobs = (await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=?", principal.engagementId)).filter(job => relevant.has(job.job_id) || job.status !== "completed" || unresolvedWork.has(job.work_item_id));
+  const modelAuditJobIds = new Set<string>();
+  const modelAuditAuthAccountIds = new Set<string>();
+  const nonAuditAuthAccountIds = new Set<string>([
+    `authorization:${authorizationRef}`,
+    `authorization:${context.authorization.plannerSnapshotPolicy!.solverProcessingAuthorizationRef}`,
+  ]);
+  for (const job of jobs) {
+    if (job.kind === "board") {
+      try {
+        const parsed = JSON.parse(job.input_body) as { observation?: { phase?: unknown } };
+        if (parsed?.observation?.phase === "model_audit") {
+          modelAuditJobIds.add(job.job_id);
+        }
+      } catch { /* ignore */ }
+    }
+  }
   for (const assignment of assignments) {
     const manifest = JSON.parse(assignment.task_manifest) as { coverageCellRefs?: string[]; species?: string; assetScope?: string[] };
     const coverageCellRefs = Array.isArray(manifest.coverageCellRefs) ? manifest.coverageCellRefs : [];
@@ -167,8 +183,14 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
   }
   for (const job of jobs) {
     const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
+    if (binding) {
+      const authAccountId = `authorization:${binding.authorization_ref}`;
+      if (modelAuditJobIds.has(job.job_id)) modelAuditAuthAccountIds.add(authAccountId);
+      else nonAuditAuthAccountIds.add(authAccountId);
+    }
     add("job", job.job_id, { jobId: job.job_id, planRevision: binding?.plan_revision ?? null, processingAuthorizationRef: binding?.authorization_ref ?? null, kind: job.kind, status: job.status, inputDigest: job.input_digest, activeRunRef: job.active_run_ref, nextAttemptAt: job.next_attempt_at, resultRef: job.result_ref });
   }
+  for (const sharedAuth of nonAuditAuthAccountIds) modelAuditAuthAccountIds.delete(sharedAuth);
   const jobsByWork = new Map(jobs.map(job => [job.work_item_id, job]));
   for (const run of await tx.sql.all<{ run_id: string; work_item_id: string; status: string; generation: number; lease_expires_at: string | null; body: string }>("SELECT run_id,work_item_id,status,generation,lease_expires_at,body FROM work_runs WHERE engagement_id=?", principal.engagementId)) {
       const job = jobsByWork.get(run.work_item_id);
@@ -180,8 +202,14 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
   }
   // 已结案动作每轮高频堆积且无规划价值：以全项目全集的状态计数摘要代表（与未决明细并存），避免动态噪声挤占静态前缀。
   add("action_summary", "engagement", summarizeByStatus(await tx.sql.all<{ status: string; count: number }>("SELECT a.status,COUNT(*) AS count FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? GROUP BY a.status", principal.engagementId)));
-  // 在途 Provider 请求以状态计数摘要替代逐条明细；与 plannerSnapshotDigests 一致，规划器自身的非 unknown 请求不计入，避免每轮自扰动语义摘要。
-  add("provider_summary", "engagement", summarizeByStatus(await tx.sql.all<{ status: string; count: number }>("SELECT p.status,COUNT(*) AS count FROM eb_provider_requests p JOIN eb_jobs j ON j.job_id=p.job_id WHERE p.engagement_id=? AND p.status IN ('begun','unknown') AND NOT (j.kind='planner' AND p.status<>'unknown') GROUP BY p.status", principal.engagementId)));
+  // 在途 Provider 请求以状态计数摘要替代逐条明细；与 plannerSnapshotDigests 一致，规划器与只读 model_audit 自身的非 unknown 请求不计入，避免每轮自扰动语义摘要。
+  const providerRows = await tx.sql.all<{ status: string; job_id: string; kind: string }>("SELECT p.status, p.job_id, j.kind FROM eb_provider_requests p JOIN eb_jobs j ON j.job_id=p.job_id WHERE p.engagement_id=? AND p.status IN ('begun','unknown')", principal.engagementId);
+  const providerCounts = new Map<string, number>();
+  for (const row of providerRows) {
+    if (row.status !== "unknown" && (row.kind === "planner" || modelAuditJobIds.has(row.job_id))) continue;
+    providerCounts.set(row.status, (providerCounts.get(row.status) ?? 0) + 1);
+  }
+  add("provider_summary", "engagement", summarizeByStatus([...providerCounts.entries()].map(([status, count]) => ({ status, count }))));
   for (const row of await tx.sql.all<Extract<PlannerSnapshotItem, { domain: "review" }>["value"] & { snapshotBody: string | null }>("SELECT r.review_case_id AS reviewCaseId,r.assignment_id AS assignmentId,r.report_id AS reportId,r.report_revision AS reportRevision,r.assembly_id AS assemblyId,r.phase,r.snapshot_revision AS snapshotRevision,r.snapshot_hash AS snapshotHash,r.snapshot_body AS snapshotBody FROM eb_review_cases r JOIN eb_assignments a ON a.assignment_id=r.assignment_id WHERE r.engagement_id=? AND r.phase NOT IN ('completed','closed') AND a.phase NOT IN ('verified_complete','verified_blocked','handed_off','cancelled','completed','closed')", principal.engagementId)) {
     const { snapshotBody, ...baseReview } = row;
     let extra: { missingItemIds?: string[]; nonVerifiedItems?: { itemId: string; verdict: string }[] } = {};
@@ -235,7 +263,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
       previous = segment.content_hash;
     }
     if (segments.length !== head.sequence || previous !== head.head_hash) throw new DomainError("conflict", "Planner 历史头不对应连续水位");
-    if (head.job_kind === "planner") continue;
+    if (head.job_kind === "planner" || (head.job_id && modelAuditJobIds.has(head.job_id))) continue;
     historySessions += 1;
     totalSegments += Number(head.sequence);
     if (Number(head.sequence) > maxSequence) maxSequence = Number(head.sequence);
@@ -333,7 +361,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
     });
   }
   items.sort((a, b) => PLANNER_SNAPSHOT_DOMAINS.indexOf(a.domain) - PLANNER_SNAPSHOT_DOMAINS.indexOf(b.domain) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { items, proof: observed.proof };
+  return { items, proof: observed.proof, modelAuditJobIds, modelAuditAuthAccountIds };
 }
 
 /** 校验有界态势建议简报：UTF-8 字节不超过 min(3072, maxBytes)，且 digest 严格等于 digest(content)（sha256(canonicalJson(content))）。 */
@@ -370,35 +398,46 @@ export function validatePlannerScratchpad(scratchpad: PlannerScratchpadPayload):
   }
 }
 
-/** 完整证据含所有观察值；调度摘要排除水位噪声、自身预算消耗与只读 advisoryBrief/scratchpad（防自唤醒）。 */
-export function plannerSnapshotDigests(header: HeaderBody, items: PlannerSnapshotItem[]) {
+/** 完整证据含所有观察值；调度摘要排除水位噪声、自身预算消耗、只读 model_audit 作业与 advisoryBrief/scratchpad（防自唤醒）。 */
+export function plannerSnapshotDigests(
+  header: HeaderBody,
+  items: PlannerSnapshotItem[],
+  isolation?: { modelAuditJobIds?: ReadonlySet<string>; modelAuditAuthAccountIds?: ReadonlySet<string> },
+) {
   const { advisoryBrief: _advisoryBrief, scratchpad: _scratchpad, ...semanticHeader } = header;
-  const plannerJobs = new Set(items.filter(item => item.domain === "job" && item.value.kind === "planner").map(item => item.id));
+  const ignoredJobs = new Set(items.filter(item => item.domain === "job" && item.value.kind === "planner").map(item => item.id));
+  if (isolation?.modelAuditJobIds) {
+    for (const id of isolation.modelAuditJobIds) ignoredJobs.add(id);
+  }
+  const ignoredAuthAccounts = isolation?.modelAuditAuthAccountIds ?? new Set<string>();
   const runs = items.filter((item): item is Extract<PlannerSnapshotItem, { domain: "run" }> => item.domain === "run");
-  const plannerRuns = new Set(runs.filter(item => item.value.jobId !== null && plannerJobs.has(item.value.jobId)).map(item => item.id));
+  const ignoredRuns = new Set(runs.filter(item => item.value.jobId !== null && ignoredJobs.has(item.value.jobId)).map(item => item.id));
   const stoppedAttempts = new Set(items.filter(item => item.domain === "effect" && item.value.kind === "stop" && item.value.status === "applied").map(item => item.domain === "effect" ? item.value.attemptId : ""));
-  const cleanTerminalPlannerRuns = new Set(runs.filter(item => plannerRuns.has(item.id) && ["failed", "cancelled", "lost"].includes(item.value.status) && item.value.attemptId !== null && stoppedAttempts.has(item.value.attemptId)).map(item => item.id));
+  const cleanTerminalIgnoredRuns = new Set(runs.filter(item => ignoredRuns.has(item.id) && ["failed", "cancelled", "lost"].includes(item.value.status) && item.value.attemptId !== null && stoppedAttempts.has(item.value.attemptId)).map(item => item.id));
   const semanticItems: unknown[] = [];
   for (const item of items) {
-    if (item.domain === "job" && plannerJobs.has(item.id)) continue;
-    if (item.domain === "history" && item.value.jobId && plannerJobs.has(item.value.jobId)) continue;
-    if (item.domain === "run" && plannerRuns.has(item.id)) {
-      if (cleanTerminalPlannerRuns.has(item.id)) continue;
+    if (item.domain === "job" && ignoredJobs.has(item.id)) continue;
+    if (item.domain === "history" && item.value.jobId && ignoredJobs.has(item.value.jobId)) continue;
+    if (item.domain === "run" && ignoredRuns.has(item.id)) {
+      if (cleanTerminalIgnoredRuns.has(item.id)) continue;
       if (!["unknown", "lost"].includes(item.value.status) && !(item.value.leaseExpiresAt && item.value.leaseExpiresAt <= header.createdAt && !["completed", "failed", "cancelled"].includes(item.value.status))) continue;
     }
-    if (item.domain === "effect" && plannerRuns.has(item.value.runId)) {
+    if (item.domain === "effect" && ignoredRuns.has(item.value.runId)) {
       const run = runs.find(run => run.id === item.value.runId)!;
       const unresolvedStop = item.value.kind === "stop" && item.value.status !== "applied";
       const abandonedLaunch = item.value.kind === "launch" && ["completed", "failed", "cancelled", "lost"].includes(run.value.status) && !stoppedAttempts.has(item.value.attemptId);
       const expiredClaim = item.value.status === "applying" && item.value.claimExpiresAt !== null && item.value.claimExpiresAt <= header.createdAt;
       if (!unresolvedStop && !abandonedLaunch && !expiredClaim && item.value.status !== "unknown") continue;
     }
-    if (item.domain === "provider" && plannerJobs.has(item.value.jobId) && item.value.status !== "unknown") continue;
+    if (item.domain === "provider" && ignoredJobs.has(item.value.jobId) && item.value.status !== "unknown") continue;
+    // 只读 model_audit 空看板尚未产生实质条目时不扰动规划语义摘要
+    if (item.domain === "board" && item.id.startsWith("observer-audit:") && item.value.items.length === 0) continue;
     // 花名册状态与例行派发/切换简报属可观测投影，不单独扰动规划语义摘要；高信号协同留言纳入语义摘要以触发及时重规划。
     if (item.domain === "roster") continue;
     if (item.domain === "collab_board" && !HIGH_SIGNAL_COLLAB_KINDS.has(item.value.kind)) continue;
     if (item.domain === "budget") {
-      if (plannerJobs.has(item.id.slice("job:".length)) && item.id.startsWith("job:") && !item.value.overdrawn) continue;
+      if (ignoredJobs.has(item.id.slice("job:".length)) && item.id.startsWith("job:") && !item.value.overdrawn) continue;
+      if (ignoredAuthAccounts.has(item.id) && !item.value.overdrawn) continue;
       semanticItems.push({ domain: item.domain, id: item.id, value: { accountId: item.value.accountId, parentId: item.value.parentId, limits: item.value.limits, overdrawn: item.value.overdrawn } });
     } else semanticItems.push(item);
   }
@@ -439,11 +478,11 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   if (prior) { tx.auditSuppressed = true; return prior; }
   const context = await plannerAuthorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
   const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
-  const { items, proof } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
+  const { items, proof, modelAuditJobIds, modelAuditAuthAccountIds } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
   await syncStateFoldNodes(tx, principal.engagementId, items);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];
   const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}), ...(request.scratchpad !== undefined ? { scratchpad: { revision: request.scratchpad.revision, entries: request.scratchpad.entries.map(entry => ({ id: entry.id, text: entry.text })), maxBytes: request.scratchpad.maxBytes, digest: request.scratchpad.digest } } : {}) };
-  const header = { ...body, ...plannerSnapshotDigests(body, items) };
+  const header = { ...body, ...plannerSnapshotDigests(body, items, { modelAuditJobIds, modelAuditAuthAccountIds }) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));
   for (const [ordinal, item] of items.entries()) await tx.sql.run("INSERT INTO eb_planner_snapshot_items(snapshot_id,ordinal,domain,item_id,body) VALUES(?,?,?,?,?)", header.snapshotId, ordinal, item.domain, item.id, canonicalJson(item));
   return rememberRequest(tx, principal, OPERATION, request, await page(tx, principal, header, 0, request.limit, config) as unknown as JsonObject);

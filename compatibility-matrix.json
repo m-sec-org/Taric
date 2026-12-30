@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:e34bd964d1175ca52c0ddf53f72320fa43740653a713fbdf3cea069d1388e7b6",
+      "implementation_digest": "sha256:98c494f96442966fe8289f16a4c06e407fa1661749ec246eec3f7ff5bd61a8d2",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/38",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -106,6 +106,7 @@
         "eb.audit.observation.record",
         "eb.audit.observation.dispose",
         "eb.audit.observation.query",
+        "eb.audit.observation.barrier",
         "eb.roster.upsert",
         "eb.roster.query",
         "eb.review.observation.escalate",
@@ -160,8 +161,8 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/43",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/43",
+      "version": "ez-buddy-workbench/44",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/44",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/38",
       "contracts": [
         "ebEngagementPauseRequest",
@@ -482,7 +483,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/43",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/44",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -2682,6 +2683,27 @@
       ],
       "request_schema": "ebAuditObservationQueryRequest",
       "response_schema": "ebAuditObservationQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true,
+      "capability": "read"
+    },
+    {
+      "operation": "eb.audit.observation.barrier",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebAuditObservationBarrierRequest",
+      "response_schema": "ebAuditObservationBarrierResult",
       "errors": [
         "validation_error",
         "authorization_error",

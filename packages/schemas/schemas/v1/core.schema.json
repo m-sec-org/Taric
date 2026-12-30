@@ -30442,6 +30442,80 @@
         "maxWatermark"
       ]
     },
+    "ebAuditObservationBarrierRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebAuditObservationBarrierResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "const": "authority"
+        },
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "executionGeneration": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "auditableEventWatermark": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "auditedWatermark": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completedRuns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "activeModelAuditJobId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failedRunsForCurrentLag": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failedRunsInGeneration": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "source",
+        "engagementId",
+        "executionGeneration",
+        "auditableEventWatermark",
+        "auditedWatermark",
+        "completedRuns",
+        "activeModelAuditJobId",
+        "failedRunsForCurrentLag",
+        "failedRunsInGeneration"
+      ]
+    },
     "ebScopeExecutionPolicy": {
       "enum": [
         "strict",
