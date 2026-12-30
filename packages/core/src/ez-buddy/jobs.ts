@@ -136,6 +136,9 @@ export async function createAssignment(
       const planRow = await tx.sql.get<{ body: string }>("SELECT body FROM eb_test_plans WHERE engagement_id=? AND plan_revision=?", principal.engagementId, planRevision);
       const limit = planRow ? Number((JSON.parse(planRow.body) as { concurrencyLimit?: unknown }).concurrencyLimit) : NaN;
       if (Number.isSafeInteger(limit) && limit > 0) {
+        if (tx.sql.backend === "postgresql") {
+          await tx.sql.get("SELECT pg_advisory_xact_lock(hashtextextended(?,0)) AS locked", `eb-capacity:${principal.engagementId}`);
+        }
         const solverJobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=? AND kind='solver'", principal.engagementId);
         const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, solverJobs);
         if (occupied + 1 > limit) throw new DomainError("conflict", "分派并发容量不足");

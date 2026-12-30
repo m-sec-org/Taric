@@ -552,19 +552,13 @@ async function advanceResidualWatermark(tx: EbTransaction, engagementId: string,
     "INSERT INTO eb_residual_watermarks(engagement_id,revision,updated_at) VALUES(?,0,?) ON CONFLICT(engagement_id) DO NOTHING",
     engagementId, now,
   );
-  if (expected !== undefined) {
-    const changed = await tx.sql.run(
-      "UPDATE eb_residual_watermarks SET revision=revision+1,updated_at=? WHERE engagement_id=? AND revision=?",
-      now, engagementId, expected,
-    );
-    if (changed.changes !== 1) throw new DomainError("stale_version", "残余处置域水位并发冲突");
-    return expected + 1;
-  }
-  await tx.sql.run(
-    "UPDATE eb_residual_watermarks SET revision=revision+1,updated_at=? WHERE engagement_id=?",
-    now, engagementId,
+  const expectedRevision = expected ?? await currentResidualWatermark(tx, engagementId);
+  const changed = await tx.sql.run(
+    "UPDATE eb_residual_watermarks SET revision=revision+1,updated_at=? WHERE engagement_id=? AND revision=?",
+    now, engagementId, expectedRevision,
   );
-  return currentResidualWatermark(tx, engagementId);
+  if (changed.changes !== 1) throw new DomainError("stale_version", "残余处置域水位并发冲突");
+  return expectedRevision + 1;
 }
 
 export async function recordResidualDisposition(tx: EbTransaction, principal: EbPrincipal, input: EbResidualDisposition): Promise<EbResidualQueryResult> {

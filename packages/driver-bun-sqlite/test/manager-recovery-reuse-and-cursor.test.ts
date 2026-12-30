@@ -145,3 +145,66 @@ test("launch_gate=closed 冷恢复屏障完整保留：未耗尽 limit:1 仍拒�
     expect(digest({ ok: true })).toMatch(/^sha256:/);
   });
 });
+
+test("launch_gate=open 下非极值行原地变更（lease_expires_at、publishing->published、identity_hash、next_attempt_at）绝不误命中 change_token", async () => {
+  await withEbAuthority(async f => {
+    await readyEbAuthority(f);
+    // 1. 准备 2 条 artifact_publications：一条 quarantined（字典序最大）+ 一条 publishing
+    const now = await f.driver.now();
+    await f.driver.run(
+      "INSERT INTO artifact_publications(upload_id,engagement_id,session_id,content_ref,phase,body,updated_at) VALUES(?,?,?,?,?,?,?)",
+      "pub-1", f.engagementId, "sess-1", "ref-1", "quarantined", "{}", now,
+    );
+    await f.driver.run(
+      "INSERT INTO artifact_publications(upload_id,engagement_id,session_id,content_ref,phase,body,updated_at) VALUES(?,?,?,?,?,?,?)",
+      "pub-2", f.engagementId, "sess-1", "ref-2", "publishing", "{}", now,
+    );
+    // 2. 准备 3 条 work_runs（测试中间行的 lease_expires_at 续租与 checkpointed->blocked 变更）
+    for (const [id, lease, status] of [
+      ["run-1", "2026-12-30T01:00:00.000Z", "running"],
+      ["run-2", "2026-12-30T02:00:00.000Z", "checkpointed"],
+      ["run-3", "2026-12-30T09:00:00.000Z", "running"],
+    ]) {
+      await f.driver.run(
+        "INSERT INTO work_runs(run_id,work_item_id,engagement_id,generation,owner_host,owner_agent,lease_expires_at,status,read_seq,body,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        id, `wi-${id}`, f.engagementId, 1, f.host.id, "eb:solver", lease, status, 1, JSON.stringify({ attempt_ref: `att-${id}`, task_session_ref: `s-${id}`, eb_manager_epoch: 1, eb_recovery_incarnation: "inc" }), now, now,
+      );
+    }
+    // 3. 准备 2 条 eb_jobs（测试非极值行 next_attempt_at 原地更新）
+    for (const [id, nextAt] of [
+      ["job-1", "2026-12-30T02:00:00.000Z"],
+      ["job-2", "2026-12-30T09:00:00.000Z"],
+    ]) {
+      await f.driver.run(
+        "INSERT INTO eb_jobs(job_id,engagement_id,work_item_id,kind,input_digest,input_body,budget_body,status,next_attempt_at) VALUES(?,?,?,?,?,?,?,'queued',?)",
+        id, f.engagementId, `wi-${id}`, "solver", digest({ id }), "{}", "{}", nextAt,
+      );
+    }
+
+    const snap0 = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
+
+    // (a) pub-2 从 publishing -> published（同表已有 quarantined 掩盖 MAX(phase)）
+    await f.driver.run("UPDATE artifact_publications SET phase='published' WHERE upload_id='pub-2'");
+    const snap1 = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
+    expect(snap1.snapshotId).not.toBe(snap0.snapshotId);
+    expect(snap1.items.find((i: any) => i.domain === "publication" && i.record.upload_id === "pub-2")?.record.phase).toBe("published");
+
+    // (b) 中间 run-2 续租 lease_expires_at（既非 MIN 也非 MAX）
+    await f.driver.run("UPDATE work_runs SET lease_expires_at='2026-12-30T05:00:00.000Z' WHERE run_id='run-2'");
+    const snap2 = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
+    expect(snap2.snapshotId).not.toBe(snap1.snapshotId);
+    expect(snap2.items.find((i: any) => i.domain === "work_run" && i.record.run_id === "run-2")?.record.lease_expires_at).toBe("2026-12-30T05:00:00.000Z");
+
+    // (c) run-2 状态 checkpointed -> blocked
+    await f.driver.run("UPDATE work_runs SET status='blocked' WHERE run_id='run-2'");
+    const snap3 = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
+    expect(snap3.snapshotId).not.toBe(snap2.snapshotId);
+    expect(snap3.items.find((i: any) => i.domain === "work_run" && i.record.run_id === "run-2")?.record.status).toBe("blocked");
+
+    // (d) 非极值 job-1 更新 next_attempt_at
+    await f.driver.run("UPDATE eb_jobs SET next_attempt_at='2026-12-30T04:00:00.000Z' WHERE job_id='job-1'");
+    const snap4 = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
+    expect(snap4.snapshotId).not.toBe(snap3.snapshotId);
+    expect(snap4.items.find((i: any) => i.domain === "job" && i.record.job_id === "job-1")?.record.next_attempt_at).toBe("2026-12-30T04:00:00.000Z");
+  });
+});

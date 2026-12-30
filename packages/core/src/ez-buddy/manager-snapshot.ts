@@ -49,52 +49,15 @@ function normalizeScalar(value: unknown): JsonValue {
   return value as JsonValue;
 }
 
-function normalizeRow(row: Record<string, unknown> | undefined): JsonObject {
-  const out: JsonObject = {};
-  if (!row) return out;
-  for (const key of Object.keys(row).sort()) out[key] = normalizeScalar(row[key]);
-  return out;
-}
-
-/** O(1) 轻量变更探针：跨 11 个恢复域聚合计数、状态校验和与最大键（SQLite/PG 双兼容，零全表物化，不含全局 events）。 */
+/** 精确只读计算 11 个恢复域的全部投影列摘要（SQLite/PG 双兼容，零写放大，不含全局 events 与 control.revision，杜绝非极值行原地变更漏检）。 */
 export async function computeRecoveryChangeToken(sql: AuthoritySqlDriver, engagementId: string): Promise<string> {
-  const probes: ReadonlyArray<readonly [string, string]> = [
-    ["job", "SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN status='queued' THEN 1 WHEN status='deferred_queued' THEN 3 WHEN status='running' THEN 7 WHEN status='completed' THEN 15 WHEN status='cancelled' THEN 31 ELSE 63 END),0) AS s, COALESCE(SUM(CASE WHEN active_run_ref IS NOT NULL THEN 1 ELSE 0 END),0) AS a, MAX(job_id) AS m1, MAX(COALESCE(active_run_ref,'')) AS m2, MAX(COALESCE(result_ref,'')) AS m3, MAX(COALESCE(next_attempt_at,'')) AS m4 FROM eb_jobs WHERE engagement_id=?"],
-    ["work_run", "SELECT COUNT(*) AS c, COALESCE(SUM(generation),0) AS g, COALESCE(SUM(COALESCE(read_seq,0)),0) AS r, COALESCE(SUM(CASE WHEN status='claimed' THEN 1 WHEN status='running' THEN 3 WHEN status='completed' THEN 7 WHEN status='failed' THEN 15 WHEN status='cancelled' THEN 31 WHEN status='lost' THEN 63 ELSE 127 END),0) AS s, MAX(run_id) AS m1, MAX(COALESCE(lease_expires_at,'')) AS m2, MAX(COALESCE(checkpoint_id,'')) AS m3 FROM work_runs WHERE engagement_id=?"],
-    ["attempt", "SELECT COUNT(*) AS c, COALESCE(SUM(generation),0) AS g, COALESCE(SUM(CASE WHEN status='claimed' THEN 1 WHEN status='running' THEN 3 WHEN status='completed' THEN 7 WHEN status='failed' THEN 15 WHEN status='cancelled' THEN 31 ELSE 63 END),0) AS s, MAX(attempt_id) AS m1, MAX(COALESCE(lease_expires_at,'')) AS m2 FROM attempts WHERE engagement_id=?"],
-    ["effect", "SELECT COUNT(*) AS c, COALESCE(SUM(request_revision),0) AS r, COALESCE(SUM(CASE WHEN status='requested' THEN 1 WHEN status='applying' THEN 3 WHEN status='applied' THEN 7 WHEN status='unknown' THEN 15 ELSE 31 END),0) AS s, MAX(effect_id) AS m1, MAX(COALESCE(claim_ref,'')) AS m2, MAX(COALESCE(receipt_ref,'')) AS m3, MAX(COALESCE(applied_at,'')) AS m4, MAX(COALESCE(identity_hash,'')) AS m5 FROM eb_runtime_effects WHERE engagement_id=?"],
-    ["action", "SELECT COUNT(*) AS c, COALESCE(SUM(generation),0) AS g, COALESCE(SUM(CASE WHEN status='recommended' THEN 1 WHEN status='authorized' THEN 3 WHEN status='executed' THEN 7 WHEN status='denied' THEN 15 WHEN status='unknown' THEN 31 ELSE 63 END),0) AS s, MAX(action_id) AS m1, MAX(COALESCE(updated_at,'')) AS m2 FROM action_intents WHERE run_id IN (SELECT run_id FROM work_runs WHERE engagement_id=?)"],
-    ["delivery", "SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN recovery_ref IS NOT NULL THEN 1 ELSE 0 END),0) AS r, MAX(delivery_id) AS m1, MAX(COALESCE(recovery_ref,'')) AS m2 FROM eb_recovery_deliveries WHERE engagement_id=?"],
-    ["publication", "SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN phase='committed' THEN 1 ELSE 0 END),0) AS p, MAX(upload_id) AS m1, MAX(COALESCE(phase,'')) AS m2, MAX(COALESCE(content_ref,'')) AS m3 FROM artifact_publications WHERE engagement_id=?"],
-    ["session", "SELECT COUNT(*) AS c, COALESCE(SUM(COALESCE(generation,0)),0) AS g, MAX(session_id) AS m1, MAX(COALESCE(work_run_id,'')) AS m2, MAX(COALESCE(attempt_id,'')) AS m3 FROM artifact_sessions WHERE engagement_id=?"],
-    ["history", "SELECT COUNT(*) AS c, COALESCE(SUM(sequence),0) AS s, COALESCE(SUM(revision),0) AS r, MAX(session_id) AS m1, MAX(COALESCE(head_hash,'')) AS m2 FROM eb_history_heads WHERE engagement_id=?"],
-    ["context", "SELECT COUNT(*) AS c, COALESCE(SUM(revision),0) AS r, MAX(session_id) AS m1 FROM eb_context_heads WHERE engagement_id=?"],
-    ["planner_schedule", "SELECT COUNT(*) AS c, COALESCE(MAX(revision),0) AS r, MAX(COALESCE(next_tick_at,'')) AS m1, MAX(COALESCE(lease_until,'')) AS m2, MAX(COALESCE(pending_job_id,'')) AS m3, MAX(COALESCE(last_tick_id,'')) AS m4 FROM eb_planner_schedule WHERE engagement_id=?"],
-  ];
   const hasher = createHash("sha256");
-  for (const [name, query] of probes) {
-    const row = await sql.get<Record<string, unknown>>(query, engagementId);
-    hasher.update(`\n${name}:${canonicalJson(normalizeRow(row))}`);
-  }
-  return `sha256:${hasher.digest("hex")}`;
-}
-
-/** 计算当前 11 域投影的精确只读指纹（不含全局 events.readSeq 与 control.revision，供稳态复用；冷启动门由调用方额外核对 readSeq 与 control_revision）。 */
-export async function computeRecoverySnapshotState(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow): Promise<RecoverySnapshotState> {
-  const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
-  const hasher = createHash("sha256");
-  hasher.update(canonicalJson({
-    engagementId: principal.engagementId,
-    principalId: principal.id,
-    managerEpoch: control.manager_epoch,
-    recoveryIncarnation: control.recovery_incarnation,
-  }));
   for (const domain of domains) {
     const selectColumns = "body" in domain ? [...domain.columns, "body"] : domain.columns;
     const whereClause = "where" in domain ? domain.where : "engagement_id=?";
-    const rows = await tx.sql.all<Record<string, unknown>>(
+    const rows = await sql.all<Record<string, unknown>>(
       `SELECT ${selectColumns.join(",")} FROM ${domain.table} WHERE ${whereClause} ORDER BY ${domain.id}`,
-      principal.engagementId,
+      engagementId,
     );
     hasher.update(`\n${domain.domain}:`);
     for (const row of rows) {
@@ -107,9 +70,9 @@ export async function computeRecoverySnapshotState(tx: EbTransaction, principal:
       hasher.update(canonicalJson(projected));
     }
   }
-  const scheduleRows = await tx.sql.all<Record<string, unknown>>(
+  const scheduleRows = await sql.all<Record<string, unknown>>(
     `SELECT ${PLANNER_SCHEDULE_COLUMNS.join(",")} FROM eb_planner_schedule WHERE engagement_id=? ORDER BY engagement_id`,
-    principal.engagementId,
+    engagementId,
   );
   hasher.update("\nplanner_schedule:");
   for (const row of scheduleRows) {
@@ -117,6 +80,21 @@ export async function computeRecoverySnapshotState(tx: EbTransaction, principal:
     for (const column of PLANNER_SCHEDULE_COLUMNS) projected[column] = normalizeScalar(row[column]);
     hasher.update(canonicalJson(projected));
   }
+  return `sha256:${hasher.digest("hex")}`;
+}
+
+/** 计算当前 11 域投影的精确只读指纹（不含全局 events.readSeq 与 control.revision，供稳态复用；冷启动门由调用方额外核对 readSeq 与 control_revision）。 */
+export async function computeRecoverySnapshotState(tx: EbTransaction, principal: EbPrincipal, control: EbControlRow): Promise<RecoverySnapshotState> {
+  const readSeq = Number((await tx.sql.get<{ seq: number }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
+  const domainsDigest = await computeRecoveryChangeToken(tx.sql, principal.engagementId);
+  const hasher = createHash("sha256");
+  hasher.update(canonicalJson({
+    engagementId: principal.engagementId,
+    principalId: principal.id,
+    managerEpoch: control.manager_epoch,
+    recoveryIncarnation: control.recovery_incarnation,
+    domainsDigest,
+  }));
   return { readSeq, fingerprint: `sha256:${hasher.digest("hex")}` };
 }
 
