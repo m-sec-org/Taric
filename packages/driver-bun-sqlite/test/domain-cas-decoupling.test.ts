@@ -264,7 +264,7 @@ test("域级 CAS：stop_assignment、stop_work_group 与 dispatch 在兄弟停�
     const reportArtifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, sessionId, reportBytes, p.host);
 
     const { request: dispatchReq } = await prepareDecisionFor(f, p, "dispatch", {
-      targets: (wb: any) => [{ assetId: wb.assets.assets[0].assetId, testItemIds: [wb.items.testItems[1].testItemId] }],
+      targets: (wb: any) => [{ assetId: wb.projected.bindings[1].assetId, testItemIds: [wb.projected.bindings[1].testItemId] }],
     });
 
     const content = {

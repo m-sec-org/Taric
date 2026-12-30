@@ -87,7 +87,7 @@ for (const kind of ["hold", "dispatch"] as const) {
       p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
       const solver = await prepareRunningSolver(f, p, 0);
       const { request } = await prepareDecisionFor(f, p, kind, {
-        targets: (workbench: any) => [{ assetId: workbench.assets.assets[0].assetId, testItemIds: [workbench.items.testItems[1].testItemId] }],
+        targets: (workbench: any) => [{ assetId: workbench.projected.bindings[1].assetId, testItemIds: [workbench.projected.bindings[1].testItemId] }],
       });
 
       const controlBefore = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
@@ -130,7 +130,7 @@ test("Planner 运行窗口内 Solver 执行 final eb.report.accept 后，hold �
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const solver = await prepareRunningSolver(f, p, 0);
     const { request } = await prepareDecisionFor(f, p, "dispatch", {
-      targets: (workbench: any) => [{ assetId: workbench.assets.assets[0].assetId, testItemIds: [workbench.items.testItems[1].testItemId] }],
+      targets: (workbench: any) => [{ assetId: workbench.projected.bindings[1].assetId, testItemIds: [workbench.projected.bindings[1].testItemId] }],
     });
 
     await submitSolverReport(f, p, solver, "final");
