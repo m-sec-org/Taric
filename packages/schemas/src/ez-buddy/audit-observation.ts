@@ -96,6 +96,8 @@ export type EbAuditObservationBarrierResult = {
   activeModelAuditJobId: string | null;
   failedRunsForCurrentLag: number;
   failedRunsInGeneration: number;
+  remainingBudget?: { tokens: number; bytes: number; costMicros: number; currency: string } | null;
+  unreconciledCompletedJob?: { jobId: string; eventThrough: number } | null;
 };
 
 export type EbAuditObservationCompleteRequest = {

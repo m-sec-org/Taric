@@ -113,6 +113,9 @@ export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: 
       }
     }
   } else {
+    if (taskManifest.positiveTargetCellRefs !== undefined) {
+      throw new DomainError("validation_error", "非 adaptive 分派不允许携带 positiveTargetCellRefs");
+    }
     if (!Array.isArray(taskManifest.coverageCellRefs) || taskManifest.coverageCellRefs.length === 0) throw new DomainError("validation_error", "非 adaptive 分派必须绑定至少一个覆盖单元");
     const expected = new Set((manifest.expected_cells as JsonObject[]).map((cell) => dimension({ ...cell, scope_revision_ref: scopeRevision, policy_digest: revision.policy_digest })));
     for (const ref of taskManifest.coverageCellRefs) {

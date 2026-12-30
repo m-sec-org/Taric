@@ -253,6 +253,13 @@ test("零线索项目受理报告与审核裁决后必须推进可审计业务�
     })).rejects.toMatchObject({ code: "validation_error" });
 
     // 按冻结 eventThrough 完成审计（即便 0 条 auditObservations），推进权威水位并解封
+    // 在调用 complete 之前，barrier 必须暴露 unreconciledCompletedJob（防 C-2 死锁恢复）
+    const barrierBeforeComplete = await local.dispatch("eb.audit.observation.barrier", local.host, { engagementId: p.engagementId });
+    expect(barrierBeforeComplete.unreconciledCompletedJob).toEqual({
+      jobId: auditJob.jobId,
+      eventThrough: businessWatermark,
+    });
+
     const completed = await local.dispatch("eb.audit.observation.complete", p.host, {
       engagementId: p.engagementId,
       requestId: uuidv7(),
@@ -265,6 +272,7 @@ test("零线索项目受理报告与审核裁决后必须推进可审计业务�
     const barrierDone = await local.dispatch("eb.audit.observation.barrier", local.host, { engagementId: p.engagementId });
     expect(barrierDone.auditedWatermark).toBe(businessWatermark);
     expect(barrierDone.completedRuns).toBe(1);
+    expect(barrierDone.unreconciledCompletedJob).toBeNull();
 
     // 封板预检清零，成功 seal
     const preflightClear = await local.dispatch("eb.finalization.preflight", p.host, {

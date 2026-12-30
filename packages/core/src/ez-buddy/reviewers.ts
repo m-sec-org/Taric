@@ -448,8 +448,13 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
     };
     const commitPositiveUpgrade = async (cell: CoverageCell): Promise<void> => {
       const refs = await ensureEvidenceRefs();
-      const mergedEvidenceRefs = [...new Set([...(cell.evidence_refs ?? []), ...refs])];
-      const nextLimitations = cell.limitations.includes("经校准漏洞阳性证据确认")
+      const prevRefs = cell.evidence_refs ?? [];
+      const mergedEvidenceRefs = [...new Set([...prevRefs, ...refs])];
+      const hasLimitation = cell.limitations.includes("经校准漏洞阳性证据确认");
+      if (cell.status === "positive" && mergedEvidenceRefs.length === prevRefs.length && hasLimitation) {
+        return;
+      }
+      const nextLimitations = hasLimitation
         ? cell.limitations
         : [...cell.limitations, "经校准漏洞阳性证据确认"];
       await store.commit({
@@ -488,8 +493,13 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
       }, "L1", undefined, { operation: "eb.assignment.decision.apply", principal: principal.id, engagement_id: principal.engagementId }, true, Number(cell.version));
     }
 
-    // 自适应分派定向阳性目标单元：仅在经校准阳性结案时按单向升级矩阵写入，非阳性结案零写入。
-    if (phase === "verified_complete" && isCalibratedPositive && Array.isArray(snapshot.taskManifest.positiveTargetCellRefs)) {
+    // 自适应分派定向阳性目标单元：仅限 adaptive 分派在经校准阳性结案时按单向升级矩阵写入，非阳性结案零写入。
+    if (
+      phase === "verified_complete"
+      && isCalibratedPositive
+      && snapshot.taskManifest.species === "adaptive"
+      && Array.isArray(snapshot.taskManifest.positiveTargetCellRefs)
+    ) {
       for (const cellId of snapshot.taskManifest.positiveTargetCellRefs) {
         if (handledCellIds.has(cellId)) continue;
         handledCellIds.add(cellId);

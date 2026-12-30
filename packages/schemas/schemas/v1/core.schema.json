@@ -30563,6 +30563,36 @@
         "failedRunsInGeneration": {
           "type": "integer",
           "minimum": 0
+        },
+        "remainingBudget": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "tokens": { "type": "integer", "minimum": 0 },
+                "bytes": { "type": "integer", "minimum": 0 },
+                "costMicros": { "type": "integer", "minimum": 0 },
+                "currency": { "$ref": "#/$defs/nonEmptyString" }
+              },
+              "required": ["tokens", "bytes", "costMicros", "currency"]
+            },
+            { "type": "null" }
+          ]
+        },
+        "unreconciledCompletedJob": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "jobId": { "$ref": "#/$defs/nonEmptyString" },
+                "eventThrough": { "type": "integer", "minimum": 0 }
+              },
+              "required": ["jobId", "eventThrough"]
+            },
+            { "type": "null" }
+          ]
         }
       },
       "required": [

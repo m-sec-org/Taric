@@ -210,6 +210,37 @@ test("越界或不存在的 positiveTargetCellRefs 必须被 planner.commit 拒�
     });
     await expect(f.dispatch("eb.planner.commit", p.host, unknownCell.request)).rejects.toMatchObject({ code: "authorization_error" });
   });
+
+  // 3) 非 adaptive 分派携带 positiveTargetCellRefs 必须被 eb.assignment.create 拒绝（I-6 防绕过）
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f, 1, 1, { promptDigest: digest(PLANNER_SYSTEM), assetCount: 1 });
+    const cov = (await f.dispatch("eb.coverage.query", p.host, {
+      engagementId: p.engagementId,
+      scopeRevision: p.scope.scope.scopeRevision,
+      planRevision: p.plan.plan.planRevision,
+    })) as { bindings: Array<{ cellId: string }> };
+    const cell0 = cov.bindings[0]!;
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    await expect(f.dispatch("eb.assignment.create", p.host, {
+      engagementId: p.engagementId,
+      requestId: uuidv7(),
+      expectedRevision: control.revision,
+      scopeRevision: p.scope.scope.scopeRevision,
+      deadlineAt: p.plan.plan.budgets.deadlineAt,
+      budget: p.budget,
+      processingAuthorizationRef: p.solver.processingAuthorizationRef,
+      taskManifest: {
+        title: "非 adaptive 携带 positiveTargetCellRefs",
+        objective: "验证拒绝非 adaptive 分派携带定向阳性单元",
+        acceptanceCriteria: ["保留证据"],
+        coverageManifestRef: p.projected.manifestRef,
+        coverageCellRefs: [cell0.cellId],
+        positiveTargetCellRefs: [cell0.cellId],
+        credentialRefs: [],
+        sourceRefs: [],
+      },
+    })).rejects.toMatchObject({ code: "validation_error" });
+  });
 }, 30_000);
 
 test("单向阳性升级矩阵：tested_no_observation 经 adaptive positiveTargetCellRefs 升级为 positive 且不被后续非阳性降级", async () => {

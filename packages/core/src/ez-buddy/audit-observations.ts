@@ -388,21 +388,31 @@ export async function completeAuditObservation(
   if (job.status !== "completed") {
     throw new DomainError("conflict", "未完成的 model_audit 作业不得推进权威审计水位");
   }
-  if (job.result_ref) {
-    const resultRow = await tx.sql.get<{ result_body: string }>(
-      "SELECT result_body FROM eb_job_results WHERE result_ref=?",
-      job.result_ref,
-    );
-    if (resultRow?.result_body) {
-      try {
-        const parsedResult = JSON.parse(resultRow.result_body) as Record<string, unknown>;
-        if (parsedResult && typeof parsedResult === "object" && parsedResult.outcome === "failed") {
-          throw new DomainError("conflict", "失败的 model_audit 作业不得推进权威审计水位");
-        }
-      } catch (error) {
-        if (error instanceof DomainError) throw error;
-      }
+  if (!job.result_ref) {
+    throw new DomainError("conflict", "审计任务缺少结果引用，不得推进权威审计水位");
+  }
+  const resultRow = await tx.sql.get<{ result_body: string }>(
+    "SELECT result_body FROM eb_job_results WHERE result_ref=? AND job_id=?",
+    job.result_ref,
+    job.job_id,
+  );
+  if (!resultRow || typeof resultRow.result_body !== "string" || !resultRow.result_body.trim()) {
+    throw new DomainError("conflict", "审计任务缺少有效成功结果正文，不得推进权威审计水位");
+  }
+  let parsedResult: Record<string, unknown> | null = null;
+  try {
+    const candidate: unknown = JSON.parse(resultRow.result_body);
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      parsedResult = candidate as Record<string, unknown>;
     }
+  } catch {
+    parsedResult = null;
+  }
+  if (!parsedResult) {
+    throw new DomainError("conflict", "审计任务结果正文损坏，不得推进权威审计水位");
+  }
+  if (parsedResult.outcome === "failed") {
+    throw new DomainError("conflict", "失败的 model_audit 作业不得推进权威审计水位");
   }
 
   const now = await tx.sql.now();
@@ -472,10 +482,20 @@ export async function observerAuditBarrierState(
     engagementId,
     executionGeneration,
   );
-  const stateRow = await tx.sql.get<{ audited_watermark: number; completed_runs: number }>(
-    "SELECT audited_watermark, completed_runs FROM eb_observer_audit_state WHERE engagement_id=?",
+  const tenantRow = await tx.sql.get<{ tenant_id: string }>(
+    "SELECT tenant_id FROM eb_engagement_tenants WHERE engagement_id=?",
     engagementId,
   );
+  const stateRow = tenantRow
+    ? await tx.sql.get<{ audited_watermark: number; completed_runs: number }>(
+      "SELECT audited_watermark, completed_runs FROM eb_observer_audit_state WHERE engagement_id=? AND tenant_id=?",
+      engagementId,
+      tenantRow.tenant_id,
+    )
+    : await tx.sql.get<{ audited_watermark: number; completed_runs: number }>(
+      "SELECT audited_watermark, completed_runs FROM eb_observer_audit_state WHERE engagement_id=?",
+      engagementId,
+    );
   const eventRow = await tx.sql.get<{ max_seq: number | null }>(
     "SELECT MAX(sequence) AS max_seq FROM eb_domain_events WHERE engagement_id=? AND domain IN ('lead','report','review_decision')",
     engagementId,
@@ -519,15 +539,17 @@ export async function queryAuditObservationBarrier(
     job_id: string;
     status: string;
     input_body: string;
+    result_ref: string | null;
     result_body: string | null;
   }>(
-    "SELECT j.job_id, j.status, j.input_body, r.result_body FROM eb_jobs j LEFT JOIN eb_job_results r ON r.result_ref=j.result_ref WHERE j.engagement_id=? AND j.kind='board' ORDER BY j.job_id ASC",
+    "SELECT j.job_id, j.status, j.input_body, j.result_ref, r.result_body FROM eb_jobs j LEFT JOIN eb_job_results r ON r.result_ref=j.result_ref AND r.job_id=j.job_id WHERE j.engagement_id=? AND j.kind='board' ORDER BY j.job_id ASC",
     principal.engagementId,
   );
 
   let activeModelAuditJobId: string | null = null;
   let failedRunsForCurrentLag = 0;
   let failedRunsInGeneration = 0;
+  let unreconciledCompletedJob: { jobId: string; eventThrough: number } | null = null;
 
   for (const row of jobRows) {
     let parsedInput: Record<string, unknown> | null = null;
@@ -552,26 +574,60 @@ export async function queryAuditObservationBarrier(
       continue;
     }
 
-    let isFailed = false;
+    let isFailed = row.status === "failed";
+    let hasValidSuccessResult = false;
     if (typeof row.result_body === "string" && row.result_body.trim()) {
       try {
         const parsedResult = JSON.parse(row.result_body) as Record<string, unknown>;
-        if (parsedResult && typeof parsedResult === "object" && parsedResult.outcome === "failed") {
-          isFailed = true;
+        if (parsedResult && typeof parsedResult === "object" && !Array.isArray(parsedResult)) {
+          if (parsedResult.outcome === "failed") {
+            isFailed = true;
+          } else if (row.status === "completed" && row.result_ref) {
+            hasValidSuccessResult = true;
+          }
         }
       } catch {
-        // 无法解析结果体时不误计为失败
+        // 无法解析结果体时不误计为成功
       }
     }
 
+    const jobEventThrough = Number(parsedInput.eventThrough ?? -1);
     if (isFailed) {
       failedRunsInGeneration += 1;
-      const jobEventThrough = Number(parsedInput.eventThrough ?? -1);
       if (jobEventThrough >= auditableEventWatermark) {
         failedRunsForCurrentLag += 1;
       }
+    } else if (hasValidSuccessResult && Number.isSafeInteger(jobEventThrough) && jobEventThrough > auditedWatermark) {
+      if (!unreconciledCompletedJob || jobEventThrough >= unreconciledCompletedJob.eventThrough) {
+        unreconciledCompletedJob = { jobId: row.job_id, eventThrough: jobEventThrough };
+      }
     }
   }
+
+  const budgetRow = await tx.sql.get<{
+    currency: string;
+    token_limit: number;
+    byte_limit: number;
+    cost_limit_micros: number;
+    reserved_tokens: number;
+    reserved_bytes: number;
+    reserved_cost_micros: number;
+    consumed_tokens: number;
+    consumed_bytes: number;
+    consumed_cost_micros: number;
+  }>(
+    "SELECT currency, token_limit, byte_limit, cost_limit_micros, reserved_tokens, reserved_bytes, reserved_cost_micros, consumed_tokens, consumed_bytes, consumed_cost_micros FROM eb_provider_budget_accounts WHERE engagement_id=? AND account_id=?",
+    principal.engagementId,
+    principal.engagementId,
+  );
+  const remainingBudget = budgetRow
+    ? {
+      tokens: Math.max(0, Number(budgetRow.token_limit) - Number(budgetRow.consumed_tokens) - Number(budgetRow.reserved_tokens)),
+      bytes: Math.max(0, Number(budgetRow.byte_limit) - Number(budgetRow.consumed_bytes) - Number(budgetRow.reserved_bytes)),
+      costMicros: Math.max(0, Number(budgetRow.cost_limit_micros) - Number(budgetRow.consumed_cost_micros) - Number(budgetRow.reserved_cost_micros)),
+      currency: budgetRow.currency,
+    }
+    : null;
 
   return {
     source: "authority",
@@ -583,5 +639,7 @@ export async function queryAuditObservationBarrier(
     activeModelAuditJobId,
     failedRunsForCurrentLag,
     failedRunsInGeneration,
+    remainingBudget,
+    unreconciledCompletedJob,
   };
 }
