@@ -197,7 +197,7 @@ test("域级 CAS：assignment.create、decision.apply 与 residual.disposition �
       reason: "域级水位第一次处置",
       evidenceRefs: [first.evidence.content_ref],
       limitations: ["受阻限制一"],
-      approvedPolicyDigest: digest({ policy: "domain-cas-0" }),
+      approvedPolicyDigest: String(p.scope.scope.digest),
       expiresAt: null,
     });
     expect(disposed0.residualWatermark).toBe(1);
@@ -214,7 +214,7 @@ test("域级 CAS：assignment.create、decision.apply 与 residual.disposition �
       reason: "陈旧水位应被拒",
       evidenceRefs: [second.evidence.content_ref],
       limitations: ["受阻限制二"],
-      approvedPolicyDigest: digest({ policy: "domain-cas-stale" }),
+      approvedPolicyDigest: String(p.scope.scope.digest),
       expiresAt: null,
     })).rejects.toMatchObject({ code: "stale_version" });
 
@@ -229,7 +229,7 @@ test("域级 CAS：assignment.create、decision.apply 与 residual.disposition �
       reason: "域级水位第二次处置",
       evidenceRefs: [second.evidence.content_ref],
       limitations: ["受阻限制二"],
-      approvedPolicyDigest: digest({ policy: "domain-cas-1" }),
+      approvedPolicyDigest: String(p.scope.scope.digest),
       expiresAt: null,
     });
     expect(disposed1.residualWatermark).toBe(2);
@@ -339,7 +339,7 @@ test("legacy expectedRevision 回退路径同样执行带 WHERE revision=? 的�
         reason: "legacy 回退并发测试",
         evidenceRefs: [first.evidence.content_ref],
         limitations: ["并发限制"],
-        approvedPolicyDigest: digest({ policy: "legacy-cas-guard" }),
+        approvedPolicyDigest: String(p.scope.scope.digest),
         expiresAt: null,
       })).rejects.toMatchObject({ code: "stale_version" });
     } finally {

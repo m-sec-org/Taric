@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { deriveFinalReportLimitations, digest, renderAuthorityMarkdown, uuidv7, validateContract } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { PLANNER_SYSTEM, prepareDecisionFor, completeModelAuditWatermark } from "./helpers/planner-decision.js";
+import { closeCoverageGaps } from "./helpers/coverage-closure.js";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
 import type { JsonObject } from "@taric/schemas";
 
@@ -58,13 +59,15 @@ async function sealSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthor
   const assignment = await local.dispatch("eb.assignment.query", local.host, { engagementId: p.engagementId, assignmentId: snapshot.assignmentId });
   const decision = { version: 1, decisionId: uuidv7(), revision: 1, kind: "stop" as const, assignmentId: snapshot.assignmentId, reviewCaseId: query.reviewCaseId, snapshotHash: frozen.snapshotHash, reason: "审核通过并停止旧执行" };
   await local.dispatch("eb.assignment.decision.apply", local.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedAssignmentRevision: assignment.revision, decision, physicalStop: { assignmentId: snapshot.assignmentId, decisionId: decision.decisionId, runId: snapshot.solverFence.runId, attemptId: snapshot.solverFence.attemptId, generation: snapshot.solverFence.generation, managerEpoch: snapshot.solverFence.managerEpoch, ...proof.observation } });
+  // 封板要求覆盖闭合：从未分派的单元补零产物取消分派并处置
+  await closeCoverageGaps(f, p);
   const planner = await prepareDecisionFor(f, p, "seal_ready");
   const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
   const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
   await ackEbEffect(local, plannerStop.target, plannerStop.claim);
   await completeModelAuditWatermark(f, p);
   const control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
-  const sealed = await local.dispatch("eb.finalization.seal", p.host, { requestId: "封板请求:非空报告", expectedRevision: control.revision, engagementId: p.engagementId, executionGeneration: control.executionGeneration, scopeRevision: planner.request.decision.scopeRevision, taskManifestRevision: planner.request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0, residualManifestDigest: digest([]), plannerDecisionRef: plannerReceipt.decisionId });
+  const sealed = await local.dispatch("eb.finalization.seal", p.host, { requestId: "封板请求:非空报告", expectedRevision: control.revision, engagementId: p.engagementId, executionGeneration: control.executionGeneration, scopeRevision: planner.request.decision.scopeRevision, taskManifestRevision: planner.request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0, residualManifestDigest: String((await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration })).residualManifestDigest), plannerDecisionRef: plannerReceipt.decisionId });
   const manifest = await local.dispatch("eb.source.query", p.host, { engagementId: p.engagementId, executionGeneration: sealed.executionGeneration });
   const coverage = await local.dispatch("eb.coverage.query", p.host, { engagementId: p.engagementId, scopeRevision: planner.request.decision.scopeRevision, planRevision: planner.request.decision.planRevision });
   return { ...ready, planner, sealed, manifest, coverage: coverage as { bindings: Array<{ cellId: string; assetId: string; testItemId: string; status: string }> } };
@@ -446,6 +449,8 @@ test("verified_blocked 分工的阻断报告允许零Finding通过QA，但禁止
     await local.dispatch("eb.assignment.decision.apply", local.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedAssignmentRevision: assignment.revision, decision, physicalStop: { assignmentId: snapshot.assignmentId, decisionId: decision.decisionId, runId: snapshot.solverFence.runId, attemptId: snapshot.solverFence.attemptId, generation: snapshot.solverFence.generation, managerEpoch: snapshot.solverFence.managerEpoch, ...proof.observation } });
     const updatedAssignment = await local.dispatch("eb.assignment.query", local.host, { engagementId: p.engagementId, assignmentId: snapshot.assignmentId });
     expect(updatedAssignment.phase).toBe("verified_blocked");
+    // 封板要求覆盖闭合：从未分派的单元补零产物取消分派并处置
+    await closeCoverageGaps(f, p);
     const planner = await prepareDecisionFor(f, p, "seal_ready");
     const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
     const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
@@ -458,7 +463,7 @@ test("verified_blocked 分工的阻断报告允许零Finding通过QA，但禁止
       engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: control.revision,
       kind: residual.kind, subjectId: residual.subjectId, subjectRevision: residual.subjectRevision,
       reason: "确认策略阻断并保留限制说明", evidenceRefs: [evidence.content_ref],
-      limitations: ["策略脱敏导致无法校验响应头"], approvedPolicyDigest: digest({ policy: "blocked-qa-test" }), expiresAt: null,
+      limitations: ["策略脱敏导致无法校验响应头"], approvedPolicyDigest: String(p.scope.scope.digest), expiresAt: null,
     });
     await completeModelAuditWatermark(f, p);
     control = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });

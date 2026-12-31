@@ -133,7 +133,7 @@ test("missing证据的权威continuation保留旧账目并创建可领取后继"
       engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: residualControl.revision,
       subjectId: assignment.assignmentId, subjectRevision: residual.subjectRevision, kind: "terminal",
       evidenceRefs: [reportArtifact.content_ref], reason: "handed_off前身保留权威限制进入最终化清单",
-      limitations: ["前身报告不作为已验证结论"], approvedPolicyDigest: 哈希({ policy: "continuation残余处置" }), expiresAt: null,
+      limitations: ["前身报告不作为已验证结论"], approvedPolicyDigest: String(p.scope.scope.digest), expiresAt: null,
     });
     await f.dispatch("eb.job.commit", p.host, { engagementId: p.engagementId, requestId: uuidv7(), execution: successorExecution, result: { summary: "后继执行已收敛" } });
     await 补充完整停止(f, p.engagementId, p.host, successorExecution.fence);

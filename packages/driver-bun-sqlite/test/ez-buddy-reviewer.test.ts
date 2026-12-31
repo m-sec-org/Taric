@@ -561,7 +561,7 @@ test("manual_review 残余显式处置后解除 unknown Reviewer 封板死锁并
         reason: "Reviewer 输出无效进入 manual_review，操作员保留限制披露",
         evidenceRefs: [r.snapshot.reportArtifactRef],
         limitations: ["该分派未经完整独立审核，不纳入已验证主体"],
-        approvedPolicyDigest: sha({ policy: "manual-review-unblock-test" }),
+        approvedPolicyDigest: String((await f.store.get((await f.store.get(f.engagementId)).scope_ref)).policy_digest),
         expiresAt: null,
       });
     }

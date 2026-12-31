@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { digest, uuidv7 } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { PLANNER_SYSTEM, prepareDecision, prepareDecisionFor, completeModelAuditWatermark } from "./helpers/planner-decision.js";
+import { closeCoverageGaps } from "./helpers/coverage-closure.js";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
 
 const REPORTING_OPERATIONS = [
@@ -85,7 +86,7 @@ test("最终化、来源与残余操作注册为当前严格合同", () => {
 
 test("封板完整校验候选未知停止与残余后冻结来源", async () => {
   await withEbAuthority(async f => {
-    const { p, request } = await prepareDecision(f, "seal_ready");
+    const { p, request } = await prepareDecision(f, "seal_ready", { beforeTick: closeCoverageGaps });
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
     const local = { ...f, engagementId: p.engagementId, host: p.host };
     const plannerStop = await claimEbStop(local, { execution: request.execution });
@@ -100,13 +101,18 @@ test("封板完整校验候选未知停止与残余后冻结来源", async () =>
       taskManifestRevision: request.decision.planRevision,
       candidateIntakeWatermark: 0,
       dispositionWatermark: 0,
-      residualManifestDigest: digest([]),
+      // 覆盖闭合占位分派已处置：残余清单摘要取真实预检值，才能走到后续的物理停止校验
+      residualManifestDigest: String((await f.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration })).residualManifestDigest),
       plannerDecisionRef: receipt.decisionId,
     };
 
     const preflightRequest = { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration };
     const preflight = await f.dispatch("eb.finalization.preflight", p.host, preflightRequest);
-    expect(preflight).toMatchObject({ plannerJobId: receipt.jobId, plannerDecisionRef: receipt.decisionId, scopeRevision: baseIntent.scopeRevision, taskManifestRevision: baseIntent.taskManifestRevision, residualManifestDigest: digest([]), candidateIntakeWatermark: 0, dispositionWatermark: 0, residuals: [], blockers: [] });
+    // 覆盖闭合：从未分派的单元已由零产物取消分派处置，预检只剩已处置残余、无阻断
+    const residualDigestOf = (value: { residuals: Array<{ subjectId: string; dispositionStatus: string }> }) => digest(value.residuals.map(({ subjectId, dispositionStatus }) => ({ subjectId, dispositionStatus })));
+    expect(preflight).toMatchObject({ plannerJobId: receipt.jobId, plannerDecisionRef: receipt.decisionId, scopeRevision: baseIntent.scopeRevision, taskManifestRevision: baseIntent.taskManifestRevision, residualManifestDigest: residualDigestOf(preflight), candidateIntakeWatermark: 0, dispositionWatermark: 0, blockers: [] });
+    expect((preflight.residuals as Array<{ dispositionStatus: string }>).length).toBeGreaterThan(0);
+    expect((preflight.residuals as Array<{ dispositionStatus: string }>).every(residual => residual.dispositionStatus === "accepted_with_limitations")).toBe(true);
     await expect(f.dispatch("eb.finalization.preflight", p.actor, preflightRequest)).rejects.toMatchObject({ code: "authorization_error" });
     await expect(f.dispatch("eb.finalization.preflight", p.host, { ...preflightRequest, expectedRevision: control.revision + 1 })).rejects.toMatchObject({ code: "stale_version" });
 
@@ -124,11 +130,11 @@ test("封板完整校验候选未知停止与残余后冻结来源", async () =>
     const residual = await f.dispatch("eb.residual.disposition", f.operator, {
       requestId: "残余请求:动作", expectedRevision: control.revision, engagementId: p.engagementId,
       subjectId: "动作:残余", subjectRevision: digest({ status: "unknown", host_id: p.host.id }),
-      kind: "action", evidenceRefs: [p.artifact.content_ref], reason: "历史动作无法复核，保留未知事实",
-      limitations: ["不计入已验证结论"], approvedPolicyDigest: digest({ policy: "残余处置" }), expiresAt: null,
+      kind: "action", evidenceRefs: [], reason: "历史动作无法复核，保留未知事实",
+      limitations: ["不计入已验证结论"], approvedPolicyDigest: String(p.scope.scope.digest), expiresAt: null,
     });
     expect(residual).toMatchObject({ originalStatus: "unknown", dispositionStatus: "accepted_with_limitations" });
-    const residualManifest = digest([{ subjectId: "动作:残余", dispositionStatus: "accepted_with_limitations" }]);
+    const residualManifest = residualDigestOf(await f.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration }));
     const afterResidual = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     const source = { ref: p.artifact.content_ref, hash: `sha256:${createHash("sha256").update(p.bytes).digest("hex")}`, watermark: p.artifact.version, visibility: "shared", assignmentId: null };
     await f.dispatch("eb.candidate.intake", p.host, {
@@ -226,7 +232,7 @@ test("来源分页合同允许字符串状态水位", () => {
 
 test("资产重写清空当前范围计划指针后旧意图不能封板", async () => {
   await withEbAuthority(async f => {
-    const { p, request } = await prepareDecision(f, "seal_ready");
+    const { p, request } = await prepareDecision(f, "seal_ready", { beforeTick: closeCoverageGaps });
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
     const local = { ...f, engagementId: p.engagementId, host: p.host };
     const stop = await claimEbStop(local, { execution: request.execution });
@@ -245,7 +251,7 @@ test("资产重写清空当前范围计划指针后旧意图不能封板", async
 
 test("封板要求没有排队运行Job、活动执行或待重试，终态失败不再阻断", async () => {
   await withEbAuthority(async f => {
-    const { p, request } = await prepareDecision(f, "seal_ready");
+    const { p, request } = await prepareDecision(f, "seal_ready", { beforeTick: closeCoverageGaps });
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
     const local = { ...f, engagementId: p.engagementId, host: p.host };
     const stop = await claimEbStop(local, { execution: request.execution });
@@ -255,7 +261,7 @@ test("封板要求没有排队运行Job、活动执行或待重试，终态失�
       requestId: "封板请求:任务收敛", expectedRevision: control.revision, engagementId: p.engagementId,
       executionGeneration: control.executionGeneration, scopeRevision: request.decision.scopeRevision,
       taskManifestRevision: request.decision.planRevision, candidateIntakeWatermark: 0, dispositionWatermark: 0,
-      residualManifestDigest: digest([]), plannerDecisionRef: receipt.decisionId,
+      residualManifestDigest: String((await f.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration })).residualManifestDigest), plannerDecisionRef: receipt.decisionId,
     };
     for (const status of ["queued", "running"]) {
       await f.driver.run("UPDATE eb_jobs SET status=? WHERE job_id=?", status, request.execution.jobId);
@@ -271,7 +277,7 @@ test("封板要求没有排队运行Job、活动执行或待重试，终态失�
     // 早于已提交 seal_ready 规划任务的历史语义重试记录（已被更新语义取代）不得永久阻断封板。
     const earlierJobId = uuidv7();
     await f.driver.run(
-      "INSERT INTO eb_jobs(rowid,job_id,engagement_id,work_item_id,kind,input_digest,input_body,active_run_ref,next_attempt_at,result_ref,budget_body,status,tenant_id) SELECT rowid-1, ?, engagement_id, ?, 'planner', input_digest, input_body, NULL, NULL, NULL, budget_body, 'failed', tenant_id FROM eb_jobs WHERE job_id=?",
+      "INSERT INTO eb_jobs(rowid,job_id,engagement_id,work_item_id,kind,input_digest,input_body,active_run_ref,next_attempt_at,result_ref,budget_body,status,tenant_id) SELECT (SELECT MIN(rowid)-1 FROM eb_jobs WHERE engagement_id=eb_jobs.engagement_id), ?, engagement_id, ?, 'planner', input_digest, input_body, NULL, NULL, NULL, budget_body, 'failed', tenant_id FROM eb_jobs WHERE job_id=?",
       earlierJobId, uuidv7(), request.execution.jobId,
     );
     await f.driver.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?)", p.engagementId, earlierJobId, new Date().toISOString(), new Date(Date.now() + 60000).toISOString());
@@ -373,7 +379,7 @@ test("manual_review unknown Reviewer 残余处置后可封板且封板来源清�
         reason: "Reviewer 输出无效进入 manual_review，操作员保留限制披露",
         evidenceRefs: [snapshot.reportArtifactRef],
         limitations: ["该分派未经完整独立审核，不纳入已验证主体"],
-        approvedPolicyDigest: digest({ policy: "manual-review-seal-test" }), expiresAt: null,
+        approvedPolicyDigest: String(p.scope.scope.digest), expiresAt: null,
       });
     }
 

@@ -40,6 +40,7 @@ import type {
   EbSourceSnapshot,
   EbSourceTotals,
   EbSourceWatermarks,
+  CoverageCellBinding,
   JsonObject,
 } from "@taric/schemas";
 import { createHash } from "node:crypto";
@@ -454,6 +455,8 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   const now = await tx.sql.now();
   if ((await residualManifestDigest(tx, input.engagementId, now)) !== input.residualManifestDigest) throw new DomainError("residual_incomplete", "残余清单摘要与当前权威事实不符");
   for (const subject of await residualState(tx, input.engagementId, now)) if (subject.disposition === null) throw new DomainError("residual_incomplete", `残余事实未获操作员处置：${subject.subjectId}`);
+  const coverageGaps = await coverageClosureBlockers(tx, input.engagementId, input.scopeRevision, input.taskManifestRevision, now);
+  if (coverageGaps.length > 0) throw new DomainError("coverage_incomplete", `覆盖单元未闭合且其最新覆盖分派未获处置：${coverageGaps.join(",")}`);
   await validatePhysicalAndSpool(tx, input.engagementId, control, now);
   const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','deferred_queued','running') OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
   if (pendingJob) throw new DomainError("conflict", `任务未完成或仍绑定活动执行：${pendingJob.job_id}`);
@@ -570,6 +573,95 @@ async function advanceResidualWatermark(tx: EbTransaction, engagementId: string,
   return expectedRevision + 1;
 }
 
+/**
+ * 当前真实的处置策略摘要（与 `eb.scope.query` 的 `projection.policyDigest` 同源）：工作台项目取当前范围修订的 digest；
+ * 没有产品指针时取最新范围修订；旧库项目（无工作台范围修订）取当前 scope 记录的 policy_digest。没有任何范围时返回 null。
+ */
+async function currentScopePolicyDigest(tx: EbTransaction, engagementId: string): Promise<string | null> {
+  const pointer = await tx.sql.get<{ scope_revision: string | null }>("SELECT json_extract(body,'$.eb_workbench.currentScopeRevision') AS scope_revision FROM records WHERE id=? AND engagement_id=?", engagementId, engagementId);
+  if (pointer?.scope_revision) {
+    const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? AND scope_revision=?", engagementId, pointer.scope_revision);
+    const current = row ? (JSON.parse(row.body) as { digest?: unknown }).digest : undefined;
+    if (typeof current === "string") return current;
+  }
+  const latest = await tx.sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1", engagementId);
+  const latestDigest = latest ? (JSON.parse(latest.body) as { digest?: unknown }).digest : undefined;
+  if (typeof latestDigest === "string") return latestDigest;
+  const legacy = await tx.sql.get<{ body: string }>("SELECT body FROM records WHERE kind='scope' AND engagement_id=? ORDER BY version DESC LIMIT 1", engagementId);
+  const legacyDigest = legacy ? (JSON.parse(legacy.body) as { policy_digest?: unknown }).policy_digest : undefined;
+  return typeof legacyDigest === "string" ? legacyDigest : null;
+}
+
+/**
+ * 残余对象“自己的”证据集合（处置只允许引用其中成员，禁止跨分派借用）：
+ * - 动作：回执引用的产物 + 该动作所属运行产出的目录产物；
+ * - 终态分派 / 审核案件：该分派的报告产物与报告证据、审核快照引用的产物与证据，以及该分派运行产出的目录产物。
+ */
+async function subjectEvidenceRefs(tx: EbTransaction, engagementId: string, subject: Subject): Promise<Set<string>> {
+  const refs = new Set<string>();
+  if (subject.kind === "action") {
+    const row = await tx.sql.get<{ run_id: string; body: string }>("SELECT a.run_id,a.body FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.action_id=?", engagementId, subject.subjectId);
+    if (!row) return refs;
+    const body = JSON.parse(row.body) as { tool_binding?: { receipt?: { result?: { body?: { artifactRef?: unknown } } } } };
+    if (typeof body.tool_binding?.receipt?.result?.body?.artifactRef === "string") refs.add(body.tool_binding.receipt.result.body.artifactRef);
+    for (const artifact of await tx.sql.all<{ content_ref: string }>("SELECT content_ref FROM artifact_catalog WHERE engagement_id=? AND work_run_id=?", engagementId, row.run_id)) refs.add(artifact.content_ref);
+    return refs;
+  }
+  const assignment = await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_assignments WHERE engagement_id=? AND assignment_id=?", engagementId, subject.subjectId);
+  const assignmentId = assignment?.assignment_id ?? (await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_review_cases WHERE engagement_id=? AND review_case_id=?", engagementId, subject.subjectId))?.assignment_id;
+  if (!assignmentId) return refs;
+  const runs = new Set<string>();
+  for (const report of await tx.sql.all<{ run_id: string; report_artifact_ref: string; body: string }>("SELECT run_id,report_artifact_ref,body FROM eb_reports WHERE engagement_id=? AND assignment_id=?", engagementId, assignmentId)) {
+    runs.add(report.run_id);
+    refs.add(report.report_artifact_ref);
+    const body = JSON.parse(report.body) as { evidenceRefs?: Array<{ ref?: unknown }> };
+    for (const item of body.evidenceRefs ?? []) if (typeof item?.ref === "string") refs.add(item.ref);
+  }
+  for (const review of await tx.sql.all<{ snapshot_body: string | null }>("SELECT snapshot_body FROM eb_review_cases WHERE engagement_id=? AND assignment_id=?", engagementId, assignmentId)) {
+    if (!review.snapshot_body) continue;
+    const snapshot = JSON.parse(review.snapshot_body) as { reportArtifactRef?: unknown; evidence?: Array<{ ref?: unknown }> };
+    if (typeof snapshot.reportArtifactRef === "string") refs.add(snapshot.reportArtifactRef);
+    for (const item of snapshot.evidence ?? []) if (typeof item?.ref === "string") refs.add(item.ref);
+  }
+  for (const run of runs) for (const artifact of await tx.sql.all<{ content_ref: string }>("SELECT content_ref FROM artifact_catalog WHERE engagement_id=? AND work_run_id=?", engagementId, run)) refs.add(artifact.content_ref);
+  return refs;
+}
+
+const zeroArtifactTerminalPhases = new Set(["cancelled", "deadline_exceeded", "manual_review"]);
+
+/** 零证据处置（反死锁）只对“零报告、零产物”的终态对象开放：cancelled / deadline_exceeded / manual_review 分派（或审核案件），以及同样没有任何可归属证据的动作。 */
+async function zeroArtifactSubject(tx: EbTransaction, engagementId: string, subject: Subject, ownRefs: ReadonlySet<string>): Promise<boolean> {
+  if (ownRefs.size > 0) return false;
+  if (subject.kind === "action") return true;
+  if (!zeroArtifactTerminalPhases.has(subject.originalStatus)) return false;
+  const assignmentId = (await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_assignments WHERE engagement_id=? AND assignment_id=?", engagementId, subject.subjectId))?.assignment_id
+    ?? (await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_review_cases WHERE engagement_id=? AND review_case_id=?", engagementId, subject.subjectId))?.assignment_id;
+  if (!assignmentId) return false;
+  return (await tx.sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM eb_reports WHERE engagement_id=? AND assignment_id=?", engagementId, assignmentId))!.count === 0;
+}
+
+/** 未闭合覆盖单元：既非 tested 也非 not_applicable，且其最新覆盖分派没有有效残余处置 -> `coverage_incomplete:<cellId>`。 */
+async function coverageClosureBlockers(tx: EbTransaction, engagementId: string, scopeRevision: string, planRevision: string, now: string): Promise<string[]> {
+  const projection = await tx.sql.get<{ manifest_ref: string }>("SELECT manifest_ref FROM eb_coverage_projections WHERE engagement_id=? AND plan_revision=? AND scope_revision=?", engagementId, planRevision, scopeRevision);
+  if (!projection) return [];
+  let bindings: CoverageCellBinding[];
+  try { bindings = (await queryCoverage(tx, engagementId, scopeRevision, planRevision)).bindings; } catch { return []; }
+  const open = bindings.filter(cell => cell.status !== "tested" && cell.status !== "not_applicable");
+  if (!open.length) return [];
+  const disposed = new Set((await residualState(tx, engagementId, now)).filter(({ disposition }) => disposition !== null).map(({ subjectId }) => subjectId));
+  // 最新覆盖分派：rowid 最大的、任务清单引用该单元的分派
+  const covering = await tx.sql.all<{ assignment_id: string; task_manifest: string }>("SELECT assignment_id,task_manifest FROM eb_assignments WHERE engagement_id=? ORDER BY rowid DESC", engagementId);
+  const latestCovering = (cellId: string) => covering.find(assignment => {
+    try { return ((JSON.parse(assignment.task_manifest) as { coverageCellRefs?: unknown[] }).coverageCellRefs ?? []).some(ref => ref === cellId); } catch { return false; }
+  });
+  const blockers: string[] = [];
+  for (const cell of open) {
+    const latest = latestCovering(cell.cellId);
+    if (!latest || !disposed.has(latest.assignment_id)) blockers.push(`coverage_incomplete:${cell.cellId}`);
+  }
+  return blockers;
+}
+
 export async function recordResidualDisposition(tx: EbTransaction, principal: EbPrincipal, input: EbResidualDisposition): Promise<EbResidualQueryResult> {
   if (principal.role !== "operator" || principal.engagementId !== input.engagementId) throw new DomainError("authorization_error", "残余处置只允许同项目操作员");
   if (input.expectedResidualWatermark === undefined && input.expectedRevision === undefined) throw new DomainError("validation_error", "残余处置必须提供 expectedResidualWatermark 或 expectedRevision");
@@ -581,6 +673,16 @@ export async function recordResidualDisposition(tx: EbTransaction, principal: Eb
   const subject = subjects.find(item => item.subjectId === input.subjectId && subjectRevisionMatches(item, input.subjectRevision));
   if (!subject || subject.kind !== input.kind) throw new DomainError("residual_incomplete", "残余对象不存在或修订不符");
   if (subject.kind === "action" && subject.originalStatus === "authorized") throw new DomainError("conflict", "已授权动作仍需真实结果，不能用风险接受替代");
+  // 处置策略摘要必须是真实的：当前范围修订的 policyDigest（与 eb.scope.query projection.policyDigest 同源），伪造值视为越权
+  const policyDigest = await currentScopePolicyDigest(tx, input.engagementId);
+  if (policyDigest === null || input.approvedPolicyDigest !== policyDigest) throw new DomainError("authorization_error", "残余处置的策略摘要不是当前范围修订的真实 policyDigest");
+  // 证据出处：只接受该对象自己的证据，禁止跨分派借用；零报告零产物的终态对象允许空证据（反死锁），但必须带非空限制说明
+  const ownRefs = await subjectEvidenceRefs(tx, input.engagementId, subject);
+  if (input.evidenceRefs.length === 0) {
+    if (ownRefs.size > 0 || !await zeroArtifactSubject(tx, input.engagementId, subject, ownRefs)) throw new DomainError("authorization_error", "残余处置必须引用该对象自己的证据，不能省略也不能借用其他分派的证据");
+  } else {
+    for (const reference of input.evidenceRefs) if (!ownRefs.has(reference)) throw new DomainError("authorization_error", `残余处置证据不属于该对象：${reference}`);
+  }
   const physical = await tx.sql.get<{ kind: string }>(
     "SELECT e.kind FROM eb_runtime_effects e JOIN work_runs w ON w.run_id=e.run_id WHERE e.engagement_id=? AND (e.status='unknown' OR (e.kind='stop' AND e.status<>'applied')) LIMIT 1",
     input.engagementId,
@@ -1150,6 +1252,7 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   if (!pointer?.scope_revision || !pointer.plan_revision) blockers.push("source_snapshot_changed");
   if (barrier.unresolvedCount || barrier.archiveGapCount || barrier.unresolvedLeadCount) blockers.push("candidate_incomplete");
   for (const subject of residuals) if (subject.disposition === null) blockers.push(`residual_incomplete:${subject.subjectId}`);
+  if (pointer?.scope_revision && pointer.plan_revision) blockers.push(...await coverageClosureBlockers(tx, input.engagementId, pointer.scope_revision, pointer.plan_revision, now));
   try { await validatePhysicalAndSpool(tx, input.engagementId, state, now); } catch (error) { if (error instanceof DomainError) blockers.push(`${error.code}:${error.message}`); else throw error; }
   const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','deferred_queued','running') OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);
   blockers.push(...pendingJobs.map(job => `job_incomplete:${job.job_id}`));

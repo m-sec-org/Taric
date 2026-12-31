@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { digest, renderAuthorityMarkdown, uuidv7 } from "../../core/dist/index.js";
+import { deriveFinalReportLimitations, digest, renderAuthorityMarkdown, uuidv7 } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { PLANNER_SYSTEM, prepareDecisionFor, prepareQueuedDecision, completeModelAuditWatermark } from "./helpers/planner-decision.js";
+import { closeCoverageGaps } from "./helpers/coverage-closure.js";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
 import type { JsonObject } from "@taric/schemas";
 
@@ -113,6 +114,8 @@ async function sealAdaptiveAndOptionalStatic(
   // 测试夹具：adaptive 分派已终态且未变更静态覆盖，清掉上一轮空闲语义去重键以便发出 seal_ready 规划任务。
   await f.driver.run("DELETE FROM eb_planner_semantics WHERE engagement_id=?", p.engagementId);
   f.setClock(new Date(Date.parse(queued.nextTickAt) + 1000).toISOString());
+  // 封板要求覆盖闭合：从未分派的单元补零产物取消分派并处置
+  await closeCoverageGaps(f, p);
   const planner = await prepareDecisionFor(f, p, "seal_ready");
   const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
   const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
@@ -128,7 +131,7 @@ async function sealAdaptiveAndOptionalStatic(
     taskManifestRevision: planner.request.decision.planRevision,
     candidateIntakeWatermark: 0,
     dispositionWatermark: 0,
-    residualManifestDigest: digest([]),
+    residualManifestDigest: String((await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration })).residualManifestDigest),
     plannerDecisionRef: plannerReceipt.decisionId,
   });
   const manifest = await local.dispatch("eb.source.query", p.host, { engagementId: p.engagementId, executionGeneration: sealed.executionGeneration });
@@ -206,6 +209,8 @@ async function sealStaticWorkbench(f: Parameters<Parameters<typeof withEbAuthori
   const decision = { version: 1, decisionId: uuidv7(), revision: 1, kind: "stop" as const, assignmentId: snapshot.assignmentId, reviewCaseId: reviewQuery.reviewCaseId, snapshotHash: frozen.snapshotHash, reason: "审核通过" };
   await local.dispatch("eb.assignment.decision.apply", local.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedAssignmentRevision: asgNow.revision, decision, physicalStop: { assignmentId: snapshot.assignmentId, decisionId: decision.decisionId, runId: snapshot.solverFence.runId, attemptId: snapshot.solverFence.attemptId, generation: snapshot.solverFence.generation, managerEpoch: snapshot.solverFence.managerEpoch, ...proof.observation } });
 
+  // 封板要求覆盖闭合：从未分派的单元补零产物取消分派并处置
+  await closeCoverageGaps(f, p);
   const planner = await prepareDecisionFor(f, p, "seal_ready");
   const plannerReceipt = await local.dispatch("eb.planner.commit", p.host, planner.request);
   const plannerStop = await claimEbStop(local, { execution: planner.request.execution });
@@ -221,7 +226,7 @@ async function sealStaticWorkbench(f: Parameters<Parameters<typeof withEbAuthori
     taskManifestRevision: planner.request.decision.planRevision,
     candidateIntakeWatermark: 0,
     dispositionWatermark: 0,
-    residualManifestDigest: digest([]),
+    residualManifestDigest: String((await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: control.revision, executionGeneration: control.executionGeneration })).residualManifestDigest),
     plannerDecisionRef: plannerReceipt.decisionId,
   });
   const manifest = await local.dispatch("eb.source.query", p.host, { engagementId: p.engagementId, executionGeneration: sealed.executionGeneration });
@@ -313,7 +318,7 @@ test("eb.residual.disposition 在控制面 UPDATE changes !== 1 时抛出 stale_
         reason: "模拟并发冲突",
         evidenceRefs: [evidence.content_ref],
         limitations: ["并发"],
-        approvedPolicyDigest: digest({ policy: "cas-test" }),
+        approvedPolicyDigest: String(p.scope.scope.digest),
         expiresAt: null,
       })).rejects.toMatchObject({ code: "stale_version" });
     } finally {
@@ -328,7 +333,7 @@ test("authoritativeQa 接受合法 adaptive Finding 并拒绝越界 assetScope�
     const base = await sealAdaptiveAndOptionalStatic(f);
     const reportRef = `${base.snapshot.reportId}@${base.accepted.reportRevision}`;
     const bindings = base.coverage.bindings;
-    const baseLimitations = bindings.filter(cell => cell.status !== "tested" && cell.status !== "not_applicable").map(cell => `coverage:${cell.cellId}:${cell.status}`).sort();
+    const baseLimitations = deriveFinalReportLimitations({ coverage: bindings, sourceManifest: base.manifest, residualLimitations: base.manifest.residualLimitations });
     const makeAdaptiveIr = (revision: number, assetRefs: string[], coverageCellRefs: string[] = []) => ({
       engagementId: base.p.engagementId,
       finalReportRevision: revision,
@@ -410,7 +415,7 @@ test("authoritativeQa 将 dismissed 归并线索从 limitations 分离至 audit.
 
     const bindings = base.coverage.bindings;
     const cell = bindings.find(item => base.snapshot.coverageCellRefs.includes(item.cellId)) ?? bindings[0]!;
-    const cleanLimitations = bindings.filter(item => item.status !== "tested" && item.status !== "not_applicable").map(item => `coverage:${item.cellId}:${item.status}`).sort();
+    const cleanLimitations = deriveFinalReportLimitations({ coverage: bindings, sourceManifest: manifest, residualLimitations: manifest.residualLimitations });
     const finding = {
       findingId: "finding:clean-1",
       title: "验证限制净化",

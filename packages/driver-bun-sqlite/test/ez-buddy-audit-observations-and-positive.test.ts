@@ -9,11 +9,12 @@ import {
 } from "@taric/core";
 import { withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { prepareDecision, completeModelAuditWatermark } from "./helpers/planner-decision.js";
+import { closeCoverageGaps } from "./helpers/coverage-closure.js";
 import { ackEbEffect, claimEbStop } from "../../core/test/helpers/ez-buddy.mjs";
 
 test("eb_audit_observations 持久化、租户触发器、dispose 与封板屏障完整闭环", async () => {
   await withEbAuthority(async f => {
-    const { p, request } = await prepareDecision(f, "seal_ready");
+    const { p, request } = await prepareDecision(f, "seal_ready", { beforeTick: closeCoverageGaps });
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
     const local = { ...f, engagementId: p.engagementId, host: p.host };
     const plannerStop = await claimEbStop(local, { execution: request.execution });

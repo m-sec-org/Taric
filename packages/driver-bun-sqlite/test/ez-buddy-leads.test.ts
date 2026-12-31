@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { digest, uuidv7 } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { prepareDecision, completeModelAuditWatermark } from "./helpers/planner-decision.js";
+import { closeCoverageGaps } from "./helpers/coverage-closure.js";
 import { preparePlannerWorkbench } from "./helpers/planner.js";
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
@@ -139,7 +140,7 @@ test("固定 readSeq 签名游标分页：状态变化不重排后续页", async
 
 test("undigested 线索阻断封板预检，dismiss 后通过", async () => {
   await withEbAuthority(async f => {
-    const { p, request } = await prepareDecision(f, "seal_ready");
+    const { p, request } = await prepareDecision(f, "seal_ready", { beforeTick: closeCoverageGaps });
     const receipt = await f.dispatch("eb.planner.commit", p.host, request);
     const local = { ...f, engagementId: p.engagementId, host: p.host };
     const plannerStop = await claimEbStop(local, { execution: request.execution });
