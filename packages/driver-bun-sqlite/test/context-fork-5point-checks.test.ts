@@ -137,11 +137,12 @@ test("eb.evidence.ref.register 登记已提交脱敏摘要（幂等），history
 test("ContextForkSource 五项 fail-closed：错误项目、未绑定会话或错误链摘要、未登记摘要、深度越界、资产越界各自被拒绝", async () => {
   // 每个拒绝模式都在独立项目的完整规划执行上提交（规划提交必须与模型原输入一致，且一个规划作业只承接一次决定）
   // 每个尝试使用独立 Authority 夹具（单租户只允许一个活动项目）
-  const attempt = async (mutate: (w: Awaited<ReturnType<typeof forkableWorkbench>>, base: Record<string, unknown>) => { forkSource: Record<string, unknown>; overrides?: Record<string, unknown> }) => {
+  const attempt = async (mutate: (w: Awaited<ReturnType<typeof forkableWorkbench>>, base: Record<string, unknown>) => { forkSource: Record<string, unknown>; overrides?: Record<string, unknown> }, prepare?: (f: any, w: Awaited<ReturnType<typeof forkableWorkbench>>) => Promise<void>) => {
     let outcome: { ok: true; value: unknown } | { ok: false; error: { code?: unknown; message?: unknown } } | undefined;
     await withEbAuthority(async (f: any) => {
       const w = await forkableWorkbench(f);
       await registerSummary(f, w.p, w);
+      await prepare?.(f, w);
       const { forkSource, overrides } = mutate(w, validFork(w));
       const queued = await tickPlanner(f, w.p);
       const { request } = await prepareDecisionFor(f, w.p, "dispatch_adaptive", { content: adaptiveShard(w.p, forkSource, overrides) }, queued);
@@ -158,8 +159,8 @@ test("ContextForkSource 五项 fail-closed：错误项目、未绑定会话或�
     return outcome;
   };
   const forkOf = (patch: Record<string, unknown>) => (_w: unknown, base: Record<string, unknown>) => ({ forkSource: { ...base, ...patch } });
-  const rejected = async (mutate: Parameters<typeof attempt>[0], code: string, message?: string) => {
-    const result = await attempt(mutate);
+  const rejected = async (mutate: Parameters<typeof attempt>[0], code: string, message?: string, prepare?: Parameters<typeof attempt>[1]) => {
+    const result = await attempt(mutate, prepare);
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error("expected rejection");
     expect(result.error).toMatchObject({ code, ...(message ? { message: expect.stringContaining(message) } : {}) });
@@ -172,8 +173,12 @@ test("ContextForkSource 五项 fail-closed：错误项目、未绑定会话或�
   await rejected(forkOf({ contextHeadHash: sha("a".repeat(64)) }), "authorization_error", "链摘要");
   await rejected((w, base) => ({ forkSource: { ...base, contextRevisionRef: `${w.sessionId}:7` } }), "authorization_error");
   await rejected(forkOf({ contextRevisionRef: "2" }), "validation_error", "contextRevisionRef");
-  // ③ 脱敏摘要尚未登记
+  // ③ 脱敏摘要尚未登记；登记在其他会话下的摘要也不算（必须属于被分支会话）
   await rejected(forkOf({ redactedSummaryRef: sha("c".repeat(64)) }), "conflict", "尚未登记");
+  const foreignSummary = sha("d".repeat(64));
+  await rejected(forkOf({ redactedSummaryRef: foreignSummary }), "conflict", "被分支会话", async (f, w) => {
+    await f.driver.run("INSERT INTO eb_committed_evidence_refs(engagement_id,session_id,content_hash,artifact_ref,kind,created_at) VALUES(?,?,?,?,?,?)", w.p.engagementId, "worker:foreign", foreignSummary, `${w.p.engagementId}/worker:foreign/${foreignSummary}`, "context_summary", new Date().toISOString());
+  });
   // ④ 无分支前身的 forkDepth 必须为 1；深度 4 由合同拒绝
   await rejected(forkOf({ forkDepth: 2 }), "validation_error", "forkDepth");
   await rejected(forkOf({ forkDepth: 4 }), "validation_error");

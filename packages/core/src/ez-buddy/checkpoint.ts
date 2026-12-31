@@ -117,7 +117,8 @@ export async function getEbCheckpoint(tx: EbTransaction, principal: EbPrincipal,
   const completedSteps = Array.isArray(content.completed_steps) ? content.completed_steps.filter((step): step is string => typeof step === "string") : [];
   return {
     engagementId: input.engagementId, checkpointRef: input.checkpointRef, successorJobId: input.successorJobId, predecessorRunId: relay.predecessor_run_id,
-    generation: row.generation, digest: recomputed, verified: true, sessionId, contextRevision: context.revision, contextDigest: context.digest,
+    // 与 latestEbCheckpoint 一致：只有持久化了 checkpoint_digest 且与重算内容一致才算已核验（无摘要的旧记录不能声称 verified）
+    generation: row.generation, digest: recomputed, verified: typeof saved.checkpoint_digest === "string" && saved.checkpoint_digest === recomputed, sessionId, contextRevision: context.revision, contextDigest: context.digest,
     sourceWatermark: context.sourceWatermark, context, completedSteps, checkpoint: content, createdAt: row.created_at,
   } as JsonObject;
 }

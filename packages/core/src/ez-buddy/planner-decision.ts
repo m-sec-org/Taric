@@ -249,7 +249,7 @@ function frozenLeadItem(items: PlannerSnapshotItem[], leadId: string): FrozenLea
 /**
  * ContextForkSource 五项 fail-closed 校验（① 同项目由前置分派循环保证）：
  * ② 前身分派必须有真实绑定该 sessionId 的 run-bound work_run，且 contextHeadHash 等于 contextRevisionRef 处的连续链摘要；
- * ③ redactedSummaryRef 必须已作为 context_summary 登记；④ forkDepth 必须等于前身深度 + 1 且不超过 3（无分支前身为 1）；
+ * ③ redactedSummaryRef 必须已作为 context_summary 登记在被分支会话下；④ forkDepth 必须等于前身深度 + 1 且不超过 3（无分支前身为 1）；
  * ⑤ 子任务 assetScope 由上面的逐资产当前范围校验保证。
  */
 async function validateForkSourceAuthority(tx: EbTransaction, principal: EbPrincipal, forkSource: PlannerContextForkSource, label: string): Promise<void> {
@@ -267,8 +267,9 @@ async function validateForkSourceAuthority(tx: EbTransaction, principal: EbPrinc
   if (!predecessorJob || !boundRun) throw new DomainError("authorization_error", `${label}forkSource 前身分派没有绑定会话 ${sessionId} 的真实 work_run`);
   const chain = (await contextChainDigests(tx, principal.engagementId, sessionId, revision)).get(revision);
   if (chain === undefined || chain !== forkSource.contextHeadHash) throw new DomainError("authorization_error", `${label}forkSource contextHeadHash 与上下文修订链摘要不符`);
-  const registered = await tx.sql.get("SELECT 1 FROM eb_committed_evidence_refs WHERE engagement_id=? AND content_hash=? AND kind='context_summary'", principal.engagementId, forkSource.redactedSummaryRef);
-  if (!registered) throw new DomainError("conflict", `${label}forkSource 脱敏摘要 ${forkSource.redactedSummaryRef} 尚未登记`);
+  // 脱敏摘要必须登记在被分支的那个会话下（与宿主按会话路径回读一致），其他会话的同名摘要不算
+  const registered = await tx.sql.get("SELECT 1 FROM eb_committed_evidence_refs WHERE engagement_id=? AND session_id=? AND content_hash=? AND kind='context_summary'", principal.engagementId, sessionId, forkSource.redactedSummaryRef);
+  if (!registered) throw new DomainError("conflict", `${label}forkSource 脱敏摘要 ${forkSource.redactedSummaryRef} 尚未登记在被分支会话 ${sessionId} 下`);
   const predecessorFork = (JSON.parse(predecessorJob.task_manifest) as { forkSource?: { forkDepth?: unknown } }).forkSource;
   const predecessorDepth = typeof predecessorFork?.forkDepth === "number" ? predecessorFork.forkDepth : 0;
   const expectedDepth = predecessorDepth === 0 ? 1 : predecessorDepth + 1;

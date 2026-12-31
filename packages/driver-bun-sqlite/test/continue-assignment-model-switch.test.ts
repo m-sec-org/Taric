@@ -242,6 +242,9 @@ test("未指定 modelProfileRef 的续跑沿用前身 deep 档位授权（不切
       expect(checkpoint).toMatchObject({ verified: true, sessionId: w.sessionId, contextRevision: 1, contextDigest: w.contextDigest, completedSteps: ["step-1"], predecessorRunId: w.execution.fence.runId });
       expect(checkpoint.context.messages).toEqual([{ role: "system", content: "系统提示", timestamp: 0 }, { role: "user", content: "复验请求", timestamp: 1 }]);
       expect((await f.dispatch("eb.context.query", p.host, { engagementId: p.engagementId, sessionId: w.sessionId })).revision).toBe(2);
+      // 未持久化 checkpoint_digest 的记录不能声称已核验（与 eb.checkpoint.latest 一致；宿主对 verified≠true 的检查点拒绝接力）
+      await f.driver.run("UPDATE checkpoints SET body=json_remove(body,'$.checkpoint_digest') WHERE checkpoint_id=?", w.checkpointRef);
+      await expect(f.dispatch("eb.checkpoint.get", p.host, { engagementId: p.engagementId, checkpointRef: w.checkpointRef, successorJobId: effect.jobId })).resolves.toMatchObject({ verified: false, contextRevision: 1 });
     },
   });
 });
