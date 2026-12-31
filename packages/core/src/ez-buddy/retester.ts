@@ -1,4 +1,4 @@
-import type { EbPrincipal, EbRetesterDispatchRequest, EbRetesterDispatchResult, EbRetesterRequestRequest, EbRetesterRequestResult, EbFindingClaim, JsonObject } from "@taric/schemas";
+import type { EbPrincipal, EbRetesterDispatchRequest, EbRetesterDispatchResult, EbRetesterQueryRequest, EbRetesterQueryResult, EbRetesterRequestSummary, EbRetesterRequestStatus, EbRetesterRequestRequest, EbRetesterRequestResult, EbFindingClaim, JsonObject } from "@taric/schemas";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import type { EbTransaction } from "./transaction.js";
@@ -15,9 +15,12 @@ function requireHost(principal: EbPrincipal, engagementId: string, message: stri
   if (principal.role !== "host" || principal.engagementId !== engagementId) throw new DomainError("authorization_error", message);
 }
 
-/** Retester 分派的花名册名唯一来源：按候选标识确定性分配，杜绝 Manager 侧再生成幽灵成员。 */
+/**
+ * Retester 分派的花名册名唯一来源：按候选标识确定性分配，杜绝 Manager 侧再生成幽灵成员。
+ * 取 uuidv7 随机尾段 12 位（20 字符）以满足 EZ-Buddy 动态成员名 24 字符上限；时间戳前缀对同毫秒候选不唯一，故不取前段。
+ */
 export function retesterRosterName(candidateId: string): string {
-  return `retester-${candidateId}`;
+  return `retester-${candidateId.replace(/-/g, "").slice(-12)}`;
 }
 
 /** 复测请求只能由 Reviewer 发起（spec 6.5）：登记 eb_retest_requests(requested)，不直接创建作业。 */
@@ -75,9 +78,10 @@ export async function dispatchRetester(tx: EbTransaction, principal: EbPrincipal
   const jobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=?", principal.engagementId);
   const plan = await planConcurrencyLimit(tx, principal.engagementId);
   if (plan.limit > 0 && await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs) >= plan.limit) {
+    // 容量推迟不是终态：不记忆请求结果，宿主可以在槽位释放后用同一请求号重试。
     const deferred: EbRetesterDispatchResult = { engagementId: principal.engagementId, retestRequestId: input.retestRequestId, status: "deferred_capacity", duplicate: false };
     validateContract("ebRetesterDispatchResult", deferred);
-    return rememberRequest(tx, principal, DISPATCH_OPERATION, input as unknown as JsonObject, deferred as unknown as JsonObject) as unknown as EbRetesterDispatchResult;
+    return deferred;
   }
 
   const rosterName = retesterRosterName(requestRow.candidate_id);
@@ -115,4 +119,26 @@ export async function dispatchRetester(tx: EbTransaction, principal: EbPrincipal
   const result: EbRetesterDispatchResult = { engagementId: principal.engagementId, retestRequestId: input.retestRequestId, status: "dispatched", assignmentId: String(assignment.assignmentId), jobId: String(assignment.jobId), workItemId: String(assignment.workItemId), rosterName, duplicate: false };
   validateContract("ebRetesterDispatchResult", result);
   return rememberRequest(tx, principal, DISPATCH_OPERATION, input as unknown as JsonObject, result as unknown as JsonObject) as unknown as EbRetesterDispatchResult;
+}
+
+/** 复测请求查询（宿主与操作员）：供 Manager 驱动 `requested` 请求的正式分派与推迟重试。 */
+export async function queryRetests(tx: EbTransaction, principal: EbPrincipal, input: EbRetesterQueryRequest): Promise<EbRetesterQueryResult> {
+  validateContract("ebRetesterQueryRequest", input);
+  requireHost(principal, input.engagementId, "复测请求查询只允许同项目批准主机");
+  const limit = Math.min(Math.max(input.limit ?? 100, 1), 200);
+  const rows = await tx.sql.all<{ request_id: string; candidate_id: string; status: string; retest_assignment_id: string | null; job_id: string | null; claim_body: string }>(
+    `SELECT r.request_id, r.candidate_id, r.status, r.retest_assignment_id, r.job_id, c.claim_body FROM eb_retest_requests r
+     JOIN eb_finding_candidates c ON c.engagement_id=r.engagement_id AND c.candidate_id=r.candidate_id
+     WHERE r.engagement_id=? ${input.status ? "AND r.status=?" : ""} ORDER BY r.created_at, r.request_id LIMIT ?`,
+    ...(input.status ? [principal.engagementId, input.status, limit] : [principal.engagementId, limit]),
+  );
+  const items = rows.map(row => {
+    const claim = JSON.parse(row.claim_body) as EbFindingClaim;
+    const item: EbRetesterRequestSummary = { retestRequestId: row.request_id, candidateId: row.candidate_id, status: row.status as EbRetesterRequestStatus, retestAssignmentId: row.retest_assignment_id, jobId: row.job_id, minimumEvidenceRefs: [...claim.minimumEvidenceRefs] };
+    validateContract("ebRetesterRequestSummary", item);
+    return item;
+  });
+  const result: EbRetesterQueryResult = { engagementId: principal.engagementId, items, total: items.length };
+  validateContract("ebRetesterQueryResult", result);
+  return result;
 }

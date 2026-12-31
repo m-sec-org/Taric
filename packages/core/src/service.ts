@@ -10,7 +10,7 @@ import { commitReportQa, commitReportWriter, finalizationPreflight, prepareRepor
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { queryPlannerScratchpad } from "./ez-buddy/planner-scratchpad.js";
 import { submitFindingCandidate, queryFindingCandidates, disposeFindingCandidate } from "./ez-buddy/finding-candidates.js";
-import { requestRetest, dispatchRetester } from "./ez-buddy/retester.js";
+import { requestRetest, dispatchRetester, queryRetests } from "./ez-buddy/retester.js";
 import { planStateFold, commitStateFold, expandStateFold, resurrectStateFold, queryStateFold, sealStateFold } from "./ez-buddy/state-fold.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
 import { beginToolAction, unknownToolAction, queryToolAction, rejectToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
@@ -1904,9 +1904,12 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 const eventActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
                 return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(eventActor, operation, tx => readDomainEventPage(tx, eventActor, request as unknown as import("@taric/schemas").EbDomainEventPageRequest)) as unknown as JsonObject }));
             }
-            if (operation === "eb.retester.request" || operation === "eb.retester.dispatch") {
+            if (operation === "eb.retester.request" || operation === "eb.retester.dispatch" || operation === "eb.retester.query") {
                 if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "复测操作只允许同项目身份");
                 const retesterActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
+                if (operation === "eb.retester.query") {
+                    return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(retesterActor, operation, tx => queryRetests(tx, retesterActor, request as unknown as import("@taric/schemas").EbRetesterQueryRequest)) }));
+                }
                 if (operation === "eb.retester.request") {
                     return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(retesterActor, operation, tx => requestRetest(tx, retesterActor, request as unknown as import("@taric/schemas").EbRetesterRequestRequest)) as unknown as JsonObject }));
                 }

@@ -2,7 +2,7 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:a2dcfeb8645f0d0bcffc99c2df142255ddace8b1f5a88d64df32e85bafd0995d",
+      "implementation_digest": "sha256:43410bf42dff9cb2cf0f4f29cf71dd0964d5d01109cbcdddded2fc16b398a307",
       "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/42",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
@@ -59,6 +59,7 @@
         "eb.state.fold.query",
         "eb.state.fold.seal",
         "eb.retester.request",
+        "eb.retester.query",
         "eb.retester.dispatch",
         "eb.finding-candidate.submit",
         "eb.finding-candidate.query",
@@ -1643,6 +1644,26 @@
       ],
       "idempotent": true,
       "mutates_authority": true,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.retester.query",
+      "roles": [
+        "host",
+        "operator"
+      ],
+      "request_schema": "ebRetesterQueryRequest",
+      "response_schema": "ebRetesterQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": false,
       "engagement_scoped": true
     },
     {

@@ -145,6 +145,20 @@ test("零线索项目受理报告与审核裁决后必须推进可审计业务�
         modelProfileRef: null,
       });
     }
+    // 噪声成员最终不得悬空：仍处 working 的执行成员会被 roster_dangling 阻断封板（SP-4 Task 3），这里按真实生命周期显式退役。
+    for (const name of ["solver-noise-1", "solver-noise-3"]) {
+      await local.dispatch("eb.roster.upsert", local.host, {
+        engagementId: p.engagementId,
+        requestId: `roster-noise-retired-${name}`,
+        name,
+        roleKind: "solver",
+        state: "retired",
+        workGroupId: "wg-web",
+        assignmentId: null,
+        currentNodeId: null,
+        modelProfileRef: null,
+      });
+    }
     for (let i = 0; i < 20; i += 1) {
       await local.dispatch("eb.collab.board.append", local.host, {
         engagementId: p.engagementId,

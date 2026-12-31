@@ -23225,6 +23225,106 @@
         "disposition"
       ]
     },
+    "ebRetesterRequestStatus": {
+      "enum": [
+        "requested",
+        "dispatched",
+        "cancelled"
+      ]
+    },
+    "ebRetesterRequestSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "retestRequestId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "status": {
+          "$ref": "#/$defs/ebRetesterRequestStatus"
+        },
+        "retestAssignmentId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f-]{36}$"
+        },
+        "jobId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f-]{36}$"
+        },
+        "minimumEvidenceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}@v[1-9][0-9]*$"
+          }
+        }
+      },
+      "required": [
+        "retestRequestId",
+        "candidateId",
+        "status",
+        "retestAssignmentId",
+        "jobId",
+        "minimumEvidenceRefs"
+      ]
+    },
+    "ebRetesterQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "status": {
+          "$ref": "#/$defs/ebRetesterRequestStatus"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebRetesterQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ebRetesterRequestSummary"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "engagementId",
+        "items",
+        "total"
+      ]
+    },
     "ebRetesterRequestRequest": {
       "type": "object",
       "additionalProperties": false,

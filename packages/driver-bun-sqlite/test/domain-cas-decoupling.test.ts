@@ -302,7 +302,7 @@ test("PG READ COMMITTED 并发防超卖：createAssignment 在统计占用槽位
       );
     });
     const lockIdx = executedSql.findIndex(sql => sql.includes("pg_advisory_xact_lock"));
-    const countIdx = executedSql.findIndex(sql => sql.includes("FROM eb_jobs WHERE engagement_id=? AND kind='solver'"));
+    const countIdx = executedSql.findIndex(sql => sql.includes("FROM eb_jobs WHERE engagement_id=? AND kind IN ('solver','retester')"));
     expect(lockIdx).toBeGreaterThanOrEqual(0);
     expect(countIdx).toBeGreaterThan(lockIdx);
   });

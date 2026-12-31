@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { uuidv7 } from "../../core/dist/index.js";
+import { uuidv7, retesterRosterName } from "../../core/dist/index.js";
 import { withEbAuthority, uploadEbArtifact, claimEbStop, physicalProof, signEbPhysical } from "../../core/test/helpers/ez-buddy.mjs";
 import { readyReview, applyStopDecision } from "./helpers/reviewer.js";
 import { currentEbManager } from "../../core/test/helpers/ez-buddy.mjs";
@@ -94,6 +94,8 @@ test("行政 eb.job.enqueue 不再允许 kind=retester；复测只能由 reviewe
       .rejects.toMatchObject({ code: "validation_error" });
     const requested = await f.dispatch("eb.retester.request", p.host, { engagementId: p.engagementId, requestId: `retest:${uuidv7()}`, candidateId: c.candidateId, initiatorRole: "reviewer" });
     expect(requested).toMatchObject({ status: "requested", candidateId: c.candidateId, engagementId: p.engagementId });
+    const pending = await f.dispatch("eb.retester.query", p.host, { engagementId: p.engagementId, status: "requested" });
+    expect(pending.items).toEqual([expect.objectContaining({ retestRequestId: requested.retestRequestId, candidateId: c.candidateId, status: "requested", retestAssignmentId: null, jobId: null })]);
     // 同一候选不能重复发起复测
     await expect(f.dispatch("eb.retester.request", p.host, { engagementId: p.engagementId, requestId: `retest:${uuidv7()}`, candidateId: c.candidateId, initiatorRole: "reviewer" }))
       .rejects.toMatchObject({ code: "idempotency_conflict" });
@@ -115,16 +117,16 @@ test("eb.retester.dispatch：并发槽位占满时 deferred_capacity，空闲时
     // 原 Solver 分派仍占着唯一槽位：推迟而不超卖
     expect(await dispatch(`dispatch:${uuidv7()}`)).toMatchObject({ status: "deferred_capacity", engagementId: pf.engagementId, retestRequestId: requested.retestRequestId });
     expect(await pf.driver.get("SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='retester'", pf.engagementId)).toEqual({ count: 0 });
-    expect(await rosterState(pf, "retester-" + c.candidateId)).toBeUndefined();
+    expect(await rosterState(pf, retesterRosterName(c.candidateId))).toBeUndefined();
 
     // 原分派结案释放槽位后：正式创建 retester 分派，候选进入 linked_retest，花名册名写入 taskManifest.rosterName
     await releaseSlot(pf, c.jobId);
     const dispatched = await dispatch(`dispatch:${uuidv7()}`);
-    expect(dispatched).toMatchObject({ status: "dispatched", engagementId: pf.engagementId, rosterName: `retester-${c.candidateId}` });
+    expect(dispatched).toMatchObject({ status: "dispatched", engagementId: pf.engagementId, rosterName: retesterRosterName(c.candidateId) });
     const job = await pf.driver.get("SELECT kind,status,input_body FROM eb_jobs WHERE job_id=?", dispatched.jobId);
     expect(job.kind).toBe("retester");
     expect(job.status).toBe("queued");
-    expect(JSON.parse(job.input_body).taskManifest).toMatchObject({ species: "retester", rosterName: `retester-${c.candidateId}` });
+    expect(JSON.parse(job.input_body).taskManifest).toMatchObject({ species: "retester", rosterName: retesterRosterName(c.candidateId) });
     const assignment = await pf.driver.get("SELECT assignment_id,phase FROM eb_assignments WHERE assignment_id=?", dispatched.assignmentId);
     expect(assignment.phase).toBe("executing");
     const candidate = await pf.driver.get("SELECT status,retest_assignment_id FROM eb_finding_candidates WHERE engagement_id=? AND candidate_id=?", pf.engagementId, c.candidateId);
@@ -234,6 +236,6 @@ test("retester 运行被物理收敛取消：释放槽位、分派取消、花�
     expect(await pf.dispatch("eb.retester.dispatch", pf.host, {
       engagementId: pf.engagementId, requestId: `dispatch:${uuidv7()}`, retestRequestId: otherRequested.retestRequestId,
       processingAuthorizationRef: auth.processingAuthorizationRef, budget: { tokens: 500, bytes: 5000, costMicros: 1000, currency: "USD" },
-    })).toMatchObject({ status: "dispatched", rosterName: `retester-${other}` });
+    })).toMatchObject({ status: "dispatched", rosterName: retesterRosterName(other) });
   });
 });

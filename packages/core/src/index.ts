@@ -54,7 +54,7 @@ export { plannerSnapshotDigests, validateAdvisoryBrief, validatePlannerScratchpa
 export { truncatePlannerScratchpadEntries, applyPlannerScratchpadUpdate, readPlannerScratchpadPayload, queryPlannerScratchpad } from "./ez-buddy/planner-scratchpad.js";
 export { submitFindingCandidate, queryFindingCandidates, disposeFindingCandidate, markFindingCandidateLinkedRetest, closeFindingCandidateForAssignment } from "./ez-buddy/finding-candidates.js";
 export { isTargetAssignmentJobKind } from "./ez-buddy/job-kinds.js";
-export { requestRetest, dispatchRetester, retesterRosterName } from "./ez-buddy/retester.js";
+export { requestRetest, dispatchRetester, queryRetests, retesterRosterName } from "./ez-buddy/retester.js";
 export { markExecutionRosterWaitingContinuation, retireExecutionRoster } from "./ez-buddy/collab.js";
 export { ORDERED_PLANNER_PROMPT_VERSION, serializeOrderedPlannerPrompt, serializeOrderedCompactPlannerPrompt, type OrderedPlannerPromptSnapshot } from "./ez-buddy/ordered-planner-prompt.js";
 export { EZ_STATE_FOLD_POLICY, planStateFold, commitStateFold, expandStateFold, resurrectStateFold, queryStateFold, sealStateFold, syncStateFoldNodes } from "./ez-buddy/state-fold.js";
