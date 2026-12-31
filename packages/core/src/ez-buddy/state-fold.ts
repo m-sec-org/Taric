@@ -451,7 +451,8 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
       if (actionable) mandatory.push(item);
       else if (!foldedAssets.has(String(value.assetId))) optional.push(item);
     } else if (item.domain === "test_item") {
-      optional.push(item);
+      // 测试项是规划派发引用的标识来源（dispatch.testItemIds / 覆盖单元）：必留，不进入可选裁剪区。
+      mandatory.push(item);
     } else if (item.domain === "roster") {
       optional.push(item);
     } else if (item.domain === "collab_board") {
@@ -491,12 +492,11 @@ function assembleCompact(header: PlannerSnapshotHeader, items: PlannerSnapshotIt
   const optionalCollab = [...urgentCollab.slice(MAX_COMPACT_MANDATORY_COLLAB), ...collabItems.filter(item => !isUrgentCollab(item))]
     .sort((a, b) => collabSeq(b) - collabSeq(a) || a.id.localeCompare(b.id));
   mandatory.push(...mandatoryCollab);
-  // 可选区保留优先级（尾部优先裁剪）：roster > test_item > collab_board(新->旧) > 非行动 coverage。
+  // 可选区保留优先级（尾部优先裁剪）：roster > collab_board(新->旧) > 非行动 coverage；test_item 已列入必留区。
   const optionalRank = (item: PlannerSnapshotItem): number => {
     if (item.domain === "roster") return 0;
-    if (item.domain === "test_item") return 1;
-    if (item.domain === "collab_board") return 2;
-    return 3;
+    if (item.domain === "collab_board") return 1;
+    return 2;
   };
   const prioritizedOptional = [...optional, ...optionalCollab].sort((a, b) => optionalRank(a) - optionalRank(b) || (a.domain === "collab_board" ? collabSeq(b) - collabSeq(a) : a.id.localeCompare(b.id)));
   const activeSummaries = summaries.filter(summary => summary.state === "active").sort((a, b) => b.created_at_round - a.created_at_round || (a.summary_id < b.summary_id ? -1 : 1));

@@ -1,7 +1,11 @@
 import type { EbPlannerCompactModelInput, JsonValue, PlannerSnapshotHeader, PlannerSnapshotItem } from "@taric/schemas";
 import { canonicalJson } from "./digest.js";
 
-export const ORDERED_PLANNER_PROMPT_VERSION = "eb.planner.model-input/1" as const;
+/**
+ * 完整保序视图版本：`/1` 曾在改为 { staticContext, dynamicState } 结构时未升版本；`/4` 起版本号与结构诚实对应，
+ * 且只在完整视图中把 `advisoryBrief.content`（合法 JSON 对象）投影为结构化对象；紧凑视图 `/3` 保持字符串原样。
+ */
+export const ORDERED_PLANNER_PROMPT_VERSION = "eb.planner.model-input/4" as const;
 
 const REMAINING_DOMAIN_ORDER = ["assignment", "job", "run", "effect", "action", "provider", "review", "history", "candidate", "collab_board", "roster", "action_summary", "history_summary", "provider_summary"] as const;
 
@@ -9,6 +13,8 @@ export type OrderedPlannerPromptSnapshot = {
   header: PlannerSnapshotHeader;
   items: readonly PlannerSnapshotItem[];
 };
+
+type OrderedAdvisoryBrief = Omit<NonNullable<PlannerSnapshotHeader["advisoryBrief"]>, "content"> & { content: string | Record<string, JsonValue> };
 
 type OrderedPlannerPromptObject = {
   version: typeof ORDERED_PLANNER_PROMPT_VERSION;
@@ -18,7 +24,7 @@ type OrderedPlannerPromptObject = {
     leads: PlannerSnapshotItem[];
     boards: PlannerSnapshotItem[];
     budgets: PlannerSnapshotItem[];
-    advisoryBrief?: PlannerSnapshotHeader["advisoryBrief"];
+    advisoryBrief?: OrderedAdvisoryBrief;
     scratchpad?: PlannerSnapshotHeader["scratchpad"];
     remainingDynamicItems: PlannerSnapshotItem[];
     headerMeta: Record<string, JsonValue>;
@@ -44,6 +50,16 @@ function sortById(items: readonly PlannerSnapshotItem[]): PlannerSnapshotItem[] 
 function remainingDomainRank(domain: string): number {
   const index = REMAINING_DOMAIN_ORDER.indexOf(domain as (typeof REMAINING_DOMAIN_ORDER)[number]);
   return index >= 0 ? index : REMAINING_DOMAIN_ORDER.length;
+}
+
+/** `/4` 完整视图：advisoryBrief.content 是合法 JSON 对象时投影为结构化对象，否则（裸文本/数组/标量）保留原字符串。 */
+function projectAdvisoryBrief(brief: NonNullable<PlannerSnapshotHeader["advisoryBrief"]>): OrderedAdvisoryBrief {
+  const { content, ...rest } = brief;
+  try {
+    const parsed: unknown = JSON.parse(content);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { ...rest, content: parsed as Record<string, JsonValue> };
+  } catch { /* 非 JSON 内容按原字符串投影 */ }
+  return { ...rest, content };
 }
 
 /**
@@ -83,14 +99,14 @@ function buildOrderedPlannerPromptObject(snapshot: OrderedPlannerPromptSnapshot)
     staticContext,
     dynamicState: {
       ...dynamicState,
-      ...(advisoryBrief !== undefined ? { advisoryBrief } : {}),
+      ...(advisoryBrief !== undefined ? { advisoryBrief: projectAdvisoryBrief(advisoryBrief) } : {}),
       ...(scratchpad !== undefined ? { scratchpad } : {}),
     },
   };
 }
 
 /**
- * 确定性保序序列化 Planner 模型输入（单一权威源）：顶层键序固定为
+ * 确定性保序序列化 Planner 模型输入（单一权威源，eb.planner.model-input/4）：顶层键序固定为
  * version -> staticContext(plan, scope, assets, testItems)
  * -> dynamicState(coverage, leads, boards, budgets, advisoryBrief?, scratchpad?, remainingDynamicItems, headerMeta)。
  * 逐轮易变的 headerMeta（authoritySeq/createdAt/totals/修订号/摘要）严格后置，使跨轮公共前缀能越过稳定的覆盖/线索/看板段。

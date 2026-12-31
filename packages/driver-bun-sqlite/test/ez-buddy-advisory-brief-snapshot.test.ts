@@ -330,11 +330,12 @@ test("超过 3072 UTF-8 字节或摘要不匹配的 advisoryBrief 被严格合�
 
 test("命中 state-fold 封板时 seal.prompt 仍包含 advisoryBrief 且与 planner-decision 逐字校验一致", async () => {
   await withEbAuthority(async (f: any) => {
-    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 60, promptDigest: digest(PLANNER_SYSTEM) });
+    // test_item 必留（携带全部适用资产标识）：54 个资产使必留区仍低于 48 KiB，保持紧凑封板路径。
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 54, promptDigest: digest(PLANNER_SYSTEM) });
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const auth = await p.call("eb.processing.authorize", p.authorizationInput);
     const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
-    await seedClosed(f, p, 60);
+    await seedClosed(f, p, 54);
     await seedBoard(f, p, coldAssets, 200);
     await rounds(f, p, auth, 5);
 

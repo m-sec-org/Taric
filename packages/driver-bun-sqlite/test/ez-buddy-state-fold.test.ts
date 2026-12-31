@@ -158,10 +158,11 @@ test("整体整理复用：未变化分组按source_digest复用，仅变化分�
 
 test("紧凑封板≤48KiB且Taric规划提交接受eb.planner.model-input/3", async () => {
   await withEbAuthority(async (f: any) => {
-    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 60, promptDigest: digest(PLANNER_SYSTEM) });
+    // test_item 自 SP-5 起列入必留区（携带全部适用资产标识）：54 个资产使必留区仍低于 48 KiB，保持紧凑封板路径。
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 54, promptDigest: digest(PLANNER_SYSTEM) });
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
-    await seedClosed(f, p, 60);
+    await seedClosed(f, p, 54);
     await seedBoard(f, p, coldAssets, 200);
     await rounds(f, p, 5);
     const { queued, execution } = await claimPlanner(f, p);
@@ -199,7 +200,7 @@ test("紧凑视图规划决定全链路提交 accepted（frozenPlannerInput 接�
   await withEbAuthority(async (f: any) => {
     const { p, request } = await prepareDecision(f, "hold", {
       concurrencyLimit: 8,
-      assetCount: 60,
+      assetCount: 54,
       compact: true,
       afterClaim: async (f: any, p: any, execution: any) => {
         const pending = await f.dispatch("eb.state.fold.plan", p.host, { version: "eb.state.fold.plan/1", engagementId: p.engagementId, requestId: uuidv7() });
@@ -209,7 +210,7 @@ test("紧凑视图规划决定全链路提交 accepted（frozenPlannerInput 接�
       },
       beforeTick: async (f: any, p: any) => {
         const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
-        await seedClosed(f, p, 60);
+        await seedClosed(f, p, 54);
         await seedBoard(f, p, coldAssets, 200);
         await rounds(f, p, 5);
       },
@@ -340,7 +341,7 @@ test("折叠提交拒绝跨提交复用已消费providerAttemptId", async () => 
 
 test("resume_delta降级显式声明：build失败时带degraded标记并在省略区声明", async () => {
   await withEbAuthority(async (f: any) => {
-    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 60 });
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 54 });
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
     await seedBoard(f, p, coldAssets, 200);
@@ -363,7 +364,7 @@ test("resume_delta降级显式声明：build失败时带degraded标记并在省�
 
 test("resume_delta上限裁剪显式声明：超过50条ID被截断时带truncated标记并在省略区声明", async () => {
   await withEbAuthority(async (f: any) => {
-    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 60 });
+    const p = await preparePlannerWorkbench(f, 2, 8, { assetCount: 54 });
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const coldAssets = p.assets.assets.slice(2).map((a: any) => a.assetId);
     await seedBoard(f, p, coldAssets, 200);
@@ -389,8 +390,9 @@ test("resume_delta整体裁剪显式声明：必留区逼近上限时trim路径�
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const target = p.assets.assets[0].assetId;
     await seedClosed(f, p, 1);
-    // 聚合摘要条目（action/history/provider_summary）计入必留区后必留区上移约 300 B：看板 39 条使必留区仍逼近但不超过 48 KiB。
-    await seedBoard(f, p, [target], 39);
+    // 聚合摘要条目（action/history/provider_summary）计入必留区后必留区上移约 300 B；test_item 必留后再上移约 1.8 KiB：
+    // 看板 35 条使必留区仍逼近但不超过 48 KiB。
+    await seedBoard(f, p, [target], 35);
     const boardRow = await f.driver.get("SELECT items FROM eb_boards WHERE engagement_id=? AND scope_id=?", p.engagementId, "折叠板");
     const boardItems = JSON.parse(boardRow.items);
     boardItems[boardItems.length - 1].text += "x".repeat(650);
@@ -421,7 +423,8 @@ test("封板最终字节复核：必留区≤48KiB 但 final prompt 超限时不
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
     const target = p.assets.assets[0].assetId;
     await seedClosed(f, p, 1);
-    await seedBoard(f, p, [target], 40);
+    // test_item 必留后必留区上移约 1.8 KiB：看板 36 条维持“必留区 ≤48 KiB 而最终 prompt 超限”的边界意图。
+    await seedBoard(f, p, [target], 36);
     await rounds(f, p, 5);
     // 聚合摘要条目计入必留区后，注入 80 条记录变化使必留区仍 ≤48 KiB 而最终裁剪后 prompt 仍超限，维持“最终字节复核不得 sealed”的边界意图。
     await injectRecordChanges(f, p.engagementId, 80);

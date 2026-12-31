@@ -13,7 +13,7 @@ for (const [assetCount, count] of [[1, 1], [2, 1], [10, 10]]) test(`真实${asse
     expect(messages[1].content[0].text.length).toBeLessThanOrEqual(65536);
     // 保序模型输入：覆盖单元位于 dynamicState.coverage，覆盖证明位于 dynamicState.headerMeta。
     const modelInput = JSON.parse(messages[1].content[0].text);
-    expect(modelInput.version).toBe("eb.planner.model-input/1");
+    expect(modelInput.version).toBe("eb.planner.model-input/4");
     expect(modelInput.dynamicState.headerMeta.coverageProof.returnedCount).toBe(n);
     if (n === 100) console.info(`100单元真实完整输入长度：${messages[1].content[0].text.length}；覆盖条目：${modelInput.dynamicState.headerMeta.coverageProof.returnedCount}`);
     expect(modelInput.dynamicState.coverage).toHaveLength(n);
