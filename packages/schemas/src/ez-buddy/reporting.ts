@@ -80,6 +80,8 @@ export type EbSourceSnapshot = {
   watermarks: EbSourceWatermarks;
   entries: EbSourceEntry[];
   totals: EbSourceTotals;
+  /** 封板瞬间冻结的有效残余处置限制（非过期处置 limitations 的去重并集）；只在封板事务写入的快照/来源清单中存在，受清单摘要保护。 */
+  residualLimitations?: string[];
 };
 
 export type EbSourceManifest = EbSourceSnapshot & { digest: string };

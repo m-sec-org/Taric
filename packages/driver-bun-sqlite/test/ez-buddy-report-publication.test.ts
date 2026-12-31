@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { digest, renderAuthorityMarkdown, uuidv7, validateContract } from "../../core/dist/index.js";
+import { deriveFinalReportLimitations, digest, renderAuthorityMarkdown, uuidv7, validateContract } from "../../core/dist/index.js";
 import { ackEbEffect, claimEbStop, currentEbManager, physicalProof, prepareEbReport, signEbPhysical, uploadEbArtifact, withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { PLANNER_SYSTEM, prepareDecisionFor, completeModelAuditWatermark } from "./helpers/planner-decision.js";
 import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
@@ -74,7 +74,7 @@ function buildIr(base: Awaited<ReturnType<typeof sealSuccessfulReview>>, revisio
   const bindings = base.coverage.bindings;
   const cell = bindings.find(item => base.snapshot.coverageCellRefs.includes(item.cellId)) ?? bindings[0]!;
   const finding = { findingId: "finding:非空", title: "授权边界内发现", assetRefs: [cell.assetId], category: "authorization", severity: "medium" as const, confidence: "high" as const, impact: "影响。", reproduction: "复现。", evidenceRefs: [evidenceRef], reviewVerdictRefs: [`${base.query.reviewCaseId}@${digest(base.result)}`], reportRefs: reportRef === null ? [] : [reportRef], coverageCellRefs: [cell.cellId], remediation: "修复。", status: "verified" as const };
-  return { engagementId: base.p.engagementId, finalReportRevision: revision, sourceManifestDigest: String(base.sealed.sourceManifestDigest), summary: { assets: new Set(bindings.map(item => item.assetId)).size, testItems: new Set(bindings.map(item => item.testItemId)).size, findings: 1, blockers: bindings.filter(item => item.status === "blocked").length }, scopeAndAuthorization: { scopeRevision: base.planner.request.decision.scopeRevision }, methodology: { mode: "权威复核", taskManifestRevision: base.manifest.taskManifestRevision }, coverage: bindings.map(item => ({ coverageCellRef: item.cellId, status: item.status })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1), findings: [finding], limitations: bindings.filter(item => item.status !== "tested" && item.status !== "not_applicable").map(item => `coverage:${item.cellId}:${item.status}`).sort(), remediation: [{ findingId: finding.findingId, priority: "medium", action: "修复。" }], audit: { reviewedBy: "独立审核员", representedReportRefs: reportRef === null ? [] : [reportRef], sourceReadSeq: base.manifest.sourceReadSeq } };
+  return { engagementId: base.p.engagementId, finalReportRevision: revision, sourceManifestDigest: String(base.sealed.sourceManifestDigest), summary: { assets: new Set(bindings.map(item => item.assetId)).size, testItems: new Set(bindings.map(item => item.testItemId)).size, findings: 1, blockers: bindings.filter(item => item.status === "blocked").length }, scopeAndAuthorization: { scopeRevision: base.planner.request.decision.scopeRevision }, methodology: { mode: "权威复核", taskManifestRevision: base.manifest.taskManifestRevision }, coverage: bindings.map(item => ({ coverageCellRef: item.cellId, status: item.status })).sort((a, b) => a.coverageCellRef < b.coverageCellRef ? -1 : 1), findings: [finding], limitations: deriveFinalReportLimitations({ coverage: bindings, sourceManifest: base.manifest, residualLimitations: base.manifest.residualLimitations }), remediation: [{ findingId: finding.findingId, priority: "medium", action: "修复。" }], audit: { reviewedBy: "独立审核员", representedReportRefs: reportRef === null ? [] : [reportRef], sourceReadSeq: base.manifest.sourceReadSeq } };
 }
 
 async function job(local: Awaited<ReturnType<typeof sealSuccessfulReview>>["local"], role: "writer" | "qa", authorizationRef: string, request: JsonObject) {
@@ -481,6 +481,9 @@ test("verified_blocked 分工的阻断报告允许零Finding通过QA，但禁止
     expect(forgedQa.status).toBe("qa_failed");
     expect(forgedQa.issues).toContainEqual(expect.objectContaining({ code: "finding_report_not_fully_verified", sourceRefs: [reportRef] }));
 
+    // 封板瞬间冻结操作员处置的限制说明：来源清单携带、IR 据此派生（F-23）
+    expect(manifest.residualLimitations).toEqual(["策略脱敏导致无法校验响应头"]);
+    expect(forgedFindingIr.limitations).toContain("策略脱敏导致无法校验响应头");
     // 2) 零 Finding + 保留阻断覆盖与限制说明的新修订必须通过 QA
     const validBlockedIr = { ...buildIr(base, 2, evidence.content_ref, reportRef), findings: [], summary: { ...forgedFindingIr.summary, findings: 0 }, remediation: [] };
     const writerAuth = await authorize(base, "writer");

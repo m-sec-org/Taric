@@ -26691,6 +26691,16 @@
         },
         "totals": {
           "$ref": "#/$defs/ebSourceTotals"
+        },
+        "residualLimitations": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "description": "封板瞬间冻结的有效残余处置限制（非过期处置的 limitations 并集）；报告限制说明与 QA 只从这里派生，消除 Writer 与 QA 之间的 TOCTOU。"
         }
       },
       "required": [
@@ -26748,6 +26758,16 @@
         },
         "digest": {
           "$ref": "#/$defs/sha256"
+        },
+        "residualLimitations": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "description": "封板瞬间冻结的有效残余处置限制（非过期处置的 limitations 并集）；报告限制说明与 QA 只从这里派生，消除 Writer 与 QA 之间的 TOCTOU。"
         }
       },
       "required": [

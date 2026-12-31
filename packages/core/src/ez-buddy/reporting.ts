@@ -375,6 +375,8 @@ async function createSourceSnapshot(tx: EbTransaction, principal: EbPrincipal, i
     watermarks: await sourceWatermarks(tx, principal.engagementId),
     entries,
     totals: totals(entries),
+    // 封板瞬间冻结有效残余处置的限制说明（过期/被取代的处置已由 residualState 排除）：报告 Writer 与 QA 只从这份随快照持久化、受清单摘要保护的冻结清单派生 limitations，消除二者之间的 TOCTOU。
+    residualLimitations: [...new Set((await residualState(tx, principal.engagementId, await tx.sql.now())).flatMap(subject => subject.disposition?.limitations ?? []).map(line => line.trim()).filter(Boolean))].sort(),
   };
   await tx.sql.run(
     "INSERT INTO eb_source_snapshots(snapshot_id,engagement_id,execution_generation,read_seq,body) VALUES(?,?,?,?,?)",
@@ -676,6 +678,33 @@ function requireUtc(value: string): void {
   if (!Number.isFinite(time) || new Date(time).toISOString() !== value) throw new DomainError("invalid_input", "报告时间必须是规范UTC");
 }
 
+/** 无任何覆盖/来源/残余限制时的确定性范围边界兜底句。 */
+export const FINAL_REPORT_SCOPE_BOUNDARY_SENTENCE = "本报告结论仅适用于冻结范围与任务清单，不构成对范围外资产、时间窗口或未授权操作的任何断言。";
+
+/**
+ * 正式报告限制说明的唯一派生规则（宿主 ir.ts 与权威 QA 共用）：
+ * 未闭合覆盖单元保留稳定的 `coverage:<cellId>:<status>` 引用；非 lead 的排除/未解决来源写成干净的中文说明句（不输出裸 `source:` 键，
+ * 也不吞掉被排除的观察候选）；已归并的 lead 候选不进入限制（由 audit.consolidatedLeadRefs 追踪）；并入封板时冻结的残余限制；为空时给出范围边界兜底句。
+ */
+export function deriveFinalReportLimitations(input: {
+  coverage: ReadonlyArray<{ cellId: string; status: string }>;
+  sourceManifest: { entries: ReadonlyArray<{ sourceId: string; inclusion: string; reason?: string }> };
+  residualLimitations?: readonly string[];
+}): string[] {
+  const coverageLines = input.coverage
+    .filter(cell => cell.status !== "tested" && cell.status !== "not_applicable")
+    .map(cell => `coverage:${cell.cellId}:${cell.status}`);
+  const reason = (entry: { reason?: string }) => typeof entry.reason === "string" && entry.reason.trim() ? entry.reason.trim() : "未说明";
+  const sourceLines = input.sourceManifest.entries
+    .filter(entry => (entry.inclusion === "excluded" || entry.inclusion === "unresolved") && !entry.sourceId.startsWith("lead:"))
+    .map(entry => entry.inclusion === "excluded"
+      ? `来源 ${entry.sourceId} 已排除（${reason(entry)}），其观察记录不构成本报告的结论。`
+      : `来源 ${entry.sourceId} 未解决（${reason(entry)}），相关事实需人工复核后方可采信。`);
+  const residualLines = (input.residualLimitations ?? []).map(line => line.trim()).filter(Boolean);
+  const lines = [...new Set([...coverageLines, ...sourceLines, ...residualLines])].sort();
+  return lines.length ? lines : [FINAL_REPORT_SCOPE_BOUNDARY_SENTENCE];
+}
+
 /**
  * 单源权威 Markdown 渲染（宿主 renderer.ts 直接包装本函数，不再各维护一份拷贝）：统一的可读格式——
  * 资产引用与覆盖行内联 URL 与测试项标签、发现与风险前置只读根因分组概览、无阻断项时为限制说明补充默认中文兜底，
@@ -804,8 +833,9 @@ async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFi
   const blockers = coverage.bindings.filter(cell => cell.status === "blocked").length;
   if (ir.summary.assets !== assets.size || ir.summary.testItems !== testItems.size || ir.summary.findings !== ir.findings.length || ir.summary.blockers !== blockers) issue("summary_mismatch", "报告摘要必须由权威覆盖事实派生", ["summary"]);
   const isConsolidatedLeadEntry = (entry: EbSourceEntry) => entry.kind === "candidate" && entry.inclusion === "excluded" && entry.sourceId.startsWith("lead:");
-  const limitations = [...coverage.bindings.filter(cell => cell.status !== "tested" && cell.status !== "not_applicable").map(cell => `coverage:${cell.cellId}:${cell.status}`), ...manifest.entries.filter(entry => (entry.inclusion === "excluded" || entry.inclusion === "unresolved") && !isConsolidatedLeadEntry(entry)).map(entry => `source:${entry.sourceId}:${entry.inclusion}`)].sort();
-  if (JSON.stringify(ir.limitations) !== JSON.stringify(limitations)) issue("limitation_mismatch", "限制说明必须由权威覆盖与来源状态派生", ["limitations"]);
+  // 与宿主 ir.ts 共用同一纯函数：限制说明由冻结覆盖、冻结来源清单与封板时冻结的残余限制派生（不再混入裸 source: 键）。
+  const limitations = deriveFinalReportLimitations({ coverage: coverage.bindings, sourceManifest: manifest, residualLimitations: manifest.residualLimitations ?? [] });
+  if (JSON.stringify(ir.limitations) !== JSON.stringify(limitations)) issue("limitation_mismatch", "限制说明必须由权威覆盖、冻结来源与冻结残余限制派生", ["limitations"]);
   const expectedConsolidatedLeads = [...new Set(manifest.entries.filter(isConsolidatedLeadEntry).map(entry => entry.sourceId))].sort();
   const actualConsolidatedLeads = ir.audit.consolidatedLeadRefs;
   if (actualConsolidatedLeads !== undefined) {
