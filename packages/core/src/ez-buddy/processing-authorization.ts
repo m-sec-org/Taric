@@ -15,7 +15,7 @@ import { digest } from "./digest.js";
 
 export const PROCESSING_ROLES = { review: "reviewer", planner: "planner", board: "board", writer: "writer", qa: "qa", retester: "retester" } as const;
 export type ProcessingBinding = { authorization_ref: string; role: string; job_id: string; work_item_id: string };
-export type JobRow = { job_id: string; engagement_id: string; work_item_id: string; kind: string; input_digest: string; input_body: string; active_run_ref: string | null; next_attempt_at: string | null; result_ref: string | null; budget_body: string; status: string };
+export type JobRow = { job_id: string; engagement_id: string; work_item_id: string; kind: string; input_digest: string; input_body: string; hold_reason?: string | null; active_run_ref: string | null; next_attempt_at: string | null; result_ref: string | null; budget_body: string; status: string };
 
 export async function assertActiveEngagement(sql: AuthoritySqlDriver, engagementId: string): Promise<void> {
   const row = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=? AND kind='engagement'", engagementId, engagementId);

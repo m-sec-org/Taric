@@ -321,6 +321,8 @@ function migrateCopy(db: Database): LegacyAuthorityInspection {
   if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
   if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
   if (!contextRevisionColumns.some((column) => column.name === "chain_digest")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN chain_digest TEXT NULL");
+  const jobHoldReasonColumns = db.prepare("PRAGMA table_info(eb_jobs)").all() as Array<{ name: string }>;
+  if (!jobHoldReasonColumns.some((column) => column.name === "hold_reason")) db.exec("ALTER TABLE eb_jobs ADD COLUMN hold_reason TEXT NULL");
   const auditObsColumns = db.prepare("PRAGMA table_info(eb_audit_observations)").all() as Array<{ name: string }>;
   if (!auditObsColumns.some((column) => column.name === "model_profile_ref")) db.exec("ALTER TABLE eb_audit_observations ADD COLUMN model_profile_ref TEXT");
   rebuildHistory(db);

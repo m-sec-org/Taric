@@ -178,6 +178,7 @@ function buildAdaptiveTaskManifest(
   coverageManifestRef: string,
   credentialRefs: string[],
   inheritedWorkGroupId?: string,
+  group?: { groupSlug: string; completionMode: "incremental_wake" | "quorum_wake" },
 ): EbTaskManifest {
   const effectiveWorkGroupId = shard.workGroupId ?? inheritedWorkGroupId;
   return {
@@ -203,6 +204,7 @@ function buildAdaptiveTaskManifest(
     species: "adaptive",
     assetScope: sortedAssetScope,
     directiveBrief: shard.directiveBrief,
+    ...(group !== undefined ? { groupSlug: group.groupSlug, completionMode: group.completionMode } : {}),
     predecessorAssignmentIds: [...shard.predecessorAssignmentIds],
     priorEvidenceRefs: [...shard.priorEvidenceRefs],
     contextIds: [...shard.contextIds],
@@ -755,6 +757,12 @@ export async function commitPlannerDecision(
       }
       validatedShards.push({ shard, sortedAssetScope, budget: shardBudget });
     }
+    // §7.15 工作组预算：分片预算之和不得超过 groupBudget
+    for (const key of ["tokens", "bytes", "costMicros"] as const) {
+      const groupLimit = Number(content.groupBudget[key]);
+      if (!Number.isSafeInteger(groupLimit) || groupLimit <= 0) reject(`adaptive 批量派发 groupBudget 无效（${key}）`);
+      if (totalRequested[key] > groupLimit) reject(`adaptive 批量派发分片预算之和超过 groupBudget（${key}）`);
+    }
     for (const key of ["tokens", "bytes", "costMicros"] as const) {
       const rootRemaining = root.limits[key] - root.reserved[key] - root.consumed[key];
       const authRemaining = auth.limits[key] - auth.reserved[key] - auth.consumed[key];
@@ -762,7 +770,7 @@ export async function commitPlannerDecision(
         reject(`adaptive 批量派发总预算超出项目或授权剩余预算（${key}）`);
       }
     }
-    // 逐片原子槽位预留：槽位内直接入可执行队列（queued_ready），超出槽位入 deferred_queued 等待（绝不整批拒绝、绝不超卖）。
+    // 逐片原子槽位预留：槽位内直接入可执行队列（queued_ready），超出槽位保持 queued 并以 hold_reason='capacity_deferred' 推迟（绝不整批拒绝、绝不超卖）。
     const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, jobs);
     const availableSlots = Math.max(0, context.plan.concurrencyLimit - occupied);
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
@@ -773,8 +781,11 @@ export async function commitPlannerDecision(
     const shardEffects: JsonObject[] = [];
     for (const [idx, entry] of validatedShards.entries()) {
       const effectiveWorkGroupId = entry.shard.workGroupId ?? content.workGroupId;
-      const taskManifest = buildAdaptiveTaskManifest(entry.sortedAssetScope, entry.shard, coverage.manifestRef, credentialRefs, content.workGroupId);
-      const dispatchState: "queued_ready" | "deferred_queued" = idx < availableSlots ? "queued_ready" : "deferred_queued";
+      // 未指定 rosterName 的分片按 groupSlug 顺序命名；sliceBrief 可覆盖工作组 directiveBrief
+      const rosterName = entry.shard.rosterName ?? `${content.groupSlug}-${idx + 1}`;
+      const shardWithIdentity = { ...entry.shard, rosterName, ...(entry.shard.sliceBrief !== undefined ? { directiveBrief: entry.shard.sliceBrief } : {}) };
+      const taskManifest = buildAdaptiveTaskManifest(entry.sortedAssetScope, shardWithIdentity, coverage.manifestRef, credentialRefs, content.workGroupId, { groupSlug: content.groupSlug, completionMode: content.completionMode });
+      const dispatchState: "queued_ready" | "capacity_deferred" = idx < availableSlots ? "queued_ready" : "capacity_deferred";
       const assignment = await createAssignment(tx, principal, {
         engagementId: principal.engagementId,
         requestId: `planner:adaptive-batch:${job.job_id}:${idx}`,
@@ -784,13 +795,14 @@ export async function commitPlannerDecision(
         deadlineAt,
         budget: entry.budget,
         taskManifest,
-      }, { skipConcurrencyCheck: dispatchState === "deferred_queued" });
+      }, { skipConcurrencyCheck: dispatchState === "capacity_deferred" });
       currentRevision = Number(assignment.revision);
       if (dispatchState === "queued_ready") {
         readyCount += 1;
       } else {
         deferredCount += 1;
-        const deferredJob = await tx.sql.run("UPDATE eb_jobs SET status='deferred_queued' WHERE job_id=? AND engagement_id=? AND status='queued' AND active_run_ref IS NULL", assignment.jobId!, principal.engagementId);
+        // 统一 queued + hold_reason：宿主启动队列按 hold_reason 跳过，槽位释放后由 promoteDeferredSolverJobs 清空 hold_reason
+        const deferredJob = await tx.sql.run("UPDATE eb_jobs SET hold_reason='capacity_deferred' WHERE job_id=? AND engagement_id=? AND status='queued' AND active_run_ref IS NULL AND hold_reason IS NULL", assignment.jobId!, principal.engagementId);
         if (deferredJob.changes !== 1) reject(`adaptive 批量分片[${idx}]排队状态 CAS 失败`);
         const queuedAssignment = await tx.sql.run("UPDATE eb_assignments SET phase='queued' WHERE assignment_id=? AND engagement_id=?", assignment.assignmentId!, principal.engagementId);
         if (queuedAssignment.changes !== 1) reject(`adaptive 批量分片[${idx}]分派排队状态 CAS 失败`);
@@ -802,7 +814,7 @@ export async function commitPlannerDecision(
         workItemId: assignment.workItemId!,
         assetScope: entry.sortedAssetScope,
         dispatchState,
-        ...(entry.shard.rosterName !== undefined ? { rosterName: entry.shard.rosterName } : {}),
+        rosterName,
         ...(effectiveWorkGroupId !== undefined ? { workGroupId: effectiveWorkGroupId } : {}),
         ...(entry.shard.modelProfileRef !== undefined ? { modelProfileRef: entry.shard.modelProfileRef } : {}),
       });
@@ -838,7 +850,7 @@ export async function commitPlannerDecision(
     const nextPhase = cancelImmediately ? "cancelled" : "settling";
     if (cancelImmediately) {
       const cancelledJob = await tx.sql.run(
-        "UPDATE eb_jobs SET status='cancelled' WHERE job_id=? AND engagement_id=? AND status IN ('queued','deferred_queued') AND active_run_ref IS NULL",
+        "UPDATE eb_jobs SET status='cancelled',hold_reason=NULL WHERE job_id=? AND engagement_id=? AND status IN ('queued','deferred_queued') AND active_run_ref IS NULL",
         target.job_id,
         principal.engagementId,
       );
@@ -892,7 +904,7 @@ export async function commitPlannerDecision(
       const nextPhase = cancelImmediately ? "cancelled" : "settling";
       if (cancelImmediately) {
         const cancelledJob = await tx.sql.run(
-          "UPDATE eb_jobs SET status='cancelled' WHERE job_id=? AND engagement_id=? AND status IN ('queued','deferred_queued') AND active_run_ref IS NULL",
+          "UPDATE eb_jobs SET status='cancelled',hold_reason=NULL WHERE job_id=? AND engagement_id=? AND status IN ('queued','deferred_queued') AND active_run_ref IS NULL",
           row.job_id,
           principal.engagementId,
         );

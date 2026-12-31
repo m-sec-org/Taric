@@ -115,6 +115,8 @@ export class SqliteAuthorityDriver implements AuthoritySqlDriver {
           if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
           if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
           if (!contextRevisionColumns.some((column) => column.name === "chain_digest")) db.exec("ALTER TABLE eb_context_revisions ADD COLUMN chain_digest TEXT NULL");
+          const jobColumns = db.prepare("PRAGMA table_info(eb_jobs)").all() as Array<{ name: string }>;
+          if (!jobColumns.some((column) => column.name === "hold_reason")) db.exec("ALTER TABLE eb_jobs ADD COLUMN hold_reason TEXT NULL");
           const auditObsColumns = db.prepare("PRAGMA table_info(eb_audit_observations)").all() as Array<{ name: string }>;
           if (!auditObsColumns.some((column) => column.name === "model_profile_ref")) db.exec("ALTER TABLE eb_audit_observations ADD COLUMN model_profile_ref TEXT");
           db.exec(AUTHORITY_SQL_INDEXES);
@@ -270,6 +272,7 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS body_compressed BYTEA NULL");
         await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS storage_encoding TEXT NOT NULL DEFAULT 'identity'");
         await client.query("ALTER TABLE eb_context_revisions ADD COLUMN IF NOT EXISTS chain_digest TEXT NULL");
+        await client.query("ALTER TABLE eb_jobs ADD COLUMN IF NOT EXISTS hold_reason TEXT NULL");
         await client.query("ALTER TABLE eb_audit_observations ADD COLUMN IF NOT EXISTS model_profile_ref TEXT");
         await client.query("ALTER TABLE artifact_history_index ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', normalized_text)) STORED");
         await client.query("CREATE INDEX IF NOT EXISTS artifact_history_index_fts ON artifact_history_index USING GIN(search_vector)");
@@ -287,6 +290,7 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         const contextBodyCompressed = prior.rows.some((row) => row.table_name === "eb_context_revisions" && row.column_name === "body_compressed" && row.data_type === "bytea");
         const contextStorageEncoding = prior.rows.some((row) => row.table_name === "eb_context_revisions" && row.column_name === "storage_encoding" && row.data_type === "text");
         const contextChainDigest = prior.rows.some((row) => row.table_name === "eb_context_revisions" && row.column_name === "chain_digest" && row.data_type === "text");
+        const jobHoldReason = prior.rows.some((row) => row.table_name === "eb_jobs" && row.column_name === "hold_reason" && row.data_type === "text");
         const missing = [
           ...(metadata ? [] : ["metadata.value"]),
           ...(proposals ? [] : ["proposals.expected_version"]),
@@ -296,6 +300,7 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
           ...(contextBodyCompressed ? [] : ["eb_context_revisions.body_compressed"]),
           ...(contextStorageEncoding ? [] : ["eb_context_revisions.storage_encoding"]),
           ...(contextChainDigest ? [] : ["eb_context_revisions.chain_digest"]),
+          ...(jobHoldReason ? [] : ["eb_jobs.hold_reason"]),
           ...await missingPlannerAuthorizationSelectionLayout(client, this.schema, prior.rows),
           ...missingAuditObservationsLayout(prior.rows),
           ...missingObserverAuditStateLayout(prior.rows),

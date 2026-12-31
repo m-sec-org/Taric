@@ -193,7 +193,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
       if (modelAuditJobIds.has(job.job_id)) modelAuditAuthAccountIds.add(authAccountId);
       else nonAuditAuthAccountIds.add(authAccountId);
     }
-    add("job", job.job_id, { jobId: job.job_id, planRevision: binding?.plan_revision ?? null, processingAuthorizationRef: binding?.authorization_ref ?? null, kind: job.kind, status: job.status, inputDigest: job.input_digest, activeRunRef: job.active_run_ref, nextAttemptAt: job.next_attempt_at, resultRef: job.result_ref });
+    add("job", job.job_id, { jobId: job.job_id, planRevision: binding?.plan_revision ?? null, processingAuthorizationRef: binding?.authorization_ref ?? null, kind: job.kind, status: job.status, inputDigest: job.input_digest, activeRunRef: job.active_run_ref, nextAttemptAt: job.next_attempt_at, resultRef: job.result_ref, holdReason: job.hold_reason ?? null });
   }
   for (const sharedAuth of nonAuditAuthAccountIds) modelAuditAuthAccountIds.delete(sharedAuth);
   const jobsByWork = new Map(jobs.map(job => [job.work_item_id, job]));

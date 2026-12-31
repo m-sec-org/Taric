@@ -7169,6 +7169,13 @@
             }
           ]
         },
+        "holdReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
         "nextAttemptAt": {
           "anyOf": [
             {
@@ -9158,6 +9165,21 @@
           "maxLength": 64,
           "pattern": "\\S"
         },
+        "groupSlug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "groupBudget": {
+          "$ref": "#/$defs/plannerBudgetAmounts"
+        },
+        "completionMode": {
+          "enum": [
+            "incremental_wake",
+            "quorum_wake"
+          ]
+        },
         "workGroupId": {
           "type": "string",
           "minLength": 1,
@@ -9176,7 +9198,7 @@
         "shards": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 100,
+          "maxItems": 8,
           "items": {
             "$ref": "#/$defs/plannerAdaptiveBatchShard"
           }
@@ -9490,7 +9512,10 @@
             "properties": {
               "kind": {
                 "not": {
-                  "const": "dispatch_adaptive"
+                  "enum": [
+                    "dispatch_adaptive",
+                    "dispatch_adaptive_batch"
+                  ]
                 }
               }
             },
@@ -9501,7 +9526,6 @@
           "then": {
             "properties": {
               "assetScope": false,
-              "directiveBrief": false,
               "sourceRefs": false,
               "predecessorAssignmentIds": false,
               "priorEvidenceRefs": false,
@@ -9533,14 +9557,48 @@
               "shards": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": 100,
+                "maxItems": 8,
                 "items": {
                   "$ref": "#/$defs/plannerAdaptiveBatchShard"
                 }
-              }
+              },
+              "groupSlug": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              },
+              "directiveBrief": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "\\S"
+              },
+              "groupBudget": {
+                "$ref": "#/$defs/plannerBudgetAmounts"
+              },
+              "completionMode": {
+                "enum": [
+                  "incremental_wake",
+                  "quorum_wake"
+                ]
+              },
+              "assetScope": false,
+              "sourceRefs": false,
+              "predecessorAssignmentIds": false,
+              "priorEvidenceRefs": false,
+              "contextIds": false,
+              "budget": false,
+              "modelProfileRef": false,
+              "forkSource": false,
+              "positiveTargetCellRefs": false
             },
             "required": [
-              "shards"
+              "shards",
+              "groupSlug",
+              "directiveBrief",
+              "groupBudget",
+              "completionMode"
             ]
           }
         },
@@ -9559,7 +9617,10 @@
           },
           "then": {
             "properties": {
-              "shards": false
+              "shards": false,
+              "groupSlug": false,
+              "groupBudget": false,
+              "completionMode": false
             }
           }
         },
@@ -10213,6 +10274,21 @@
           "maxLength": 64,
           "pattern": "\\S"
         },
+        "groupSlug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "groupBudget": {
+          "$ref": "#/$defs/plannerBudgetAmounts"
+        },
+        "completionMode": {
+          "enum": [
+            "incremental_wake",
+            "quorum_wake"
+          ]
+        },
         "workGroupId": {
           "type": "string",
           "minLength": 1,
@@ -10231,7 +10307,7 @@
         "shards": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 100,
+          "maxItems": 8,
           "items": {
             "$ref": "#/$defs/plannerAdaptiveBatchShard"
           }
@@ -10535,7 +10611,10 @@
             "properties": {
               "kind": {
                 "not": {
-                  "const": "dispatch_adaptive"
+                  "enum": [
+                    "dispatch_adaptive",
+                    "dispatch_adaptive_batch"
+                  ]
                 }
               }
             },
@@ -10546,7 +10625,6 @@
           "then": {
             "properties": {
               "assetScope": false,
-              "directiveBrief": false,
               "sourceRefs": false,
               "predecessorAssignmentIds": false,
               "priorEvidenceRefs": false,
@@ -10578,14 +10656,48 @@
               "shards": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": 100,
+                "maxItems": 8,
                 "items": {
                   "$ref": "#/$defs/plannerAdaptiveBatchShard"
                 }
-              }
+              },
+              "groupSlug": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              },
+              "directiveBrief": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "\\S"
+              },
+              "groupBudget": {
+                "$ref": "#/$defs/plannerBudgetAmounts"
+              },
+              "completionMode": {
+                "enum": [
+                  "incremental_wake",
+                  "quorum_wake"
+                ]
+              },
+              "assetScope": false,
+              "sourceRefs": false,
+              "predecessorAssignmentIds": false,
+              "priorEvidenceRefs": false,
+              "contextIds": false,
+              "budget": false,
+              "modelProfileRef": false,
+              "forkSource": false,
+              "positiveTargetCellRefs": false
             },
             "required": [
-              "shards"
+              "shards",
+              "groupSlug",
+              "directiveBrief",
+              "groupBudget",
+              "completionMode"
             ]
           }
         },
@@ -10604,7 +10716,10 @@
           },
           "then": {
             "properties": {
-              "shards": false
+              "shards": false,
+              "groupSlug": false,
+              "groupBudget": false,
+              "completionMode": false
             }
           }
         },
@@ -11198,7 +11313,7 @@
                 "shards": {
                   "type": "array",
                   "minItems": 1,
-                  "maxItems": 100,
+                  "maxItems": 8,
                   "items": {
                     "type": "object",
                     "additionalProperties": false,
@@ -11229,7 +11344,7 @@
                       "dispatchState": {
                         "enum": [
                           "queued_ready",
-                          "deferred_queued"
+                          "capacity_deferred"
                         ]
                       },
                       "rosterName": {
@@ -11821,7 +11936,7 @@
                   "shards": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 100,
+                    "maxItems": 8,
                     "items": {
                       "type": "object",
                       "additionalProperties": false,
@@ -11852,7 +11967,7 @@
                         "dispatchState": {
                           "enum": [
                             "queued_ready",
-                            "deferred_queued"
+                            "capacity_deferred"
                           ]
                         },
                         "rosterName": {
@@ -13129,6 +13244,18 @@
           "maxLength": 64,
           "pattern": "\\S"
         },
+        "groupSlug": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "completionMode": {
+        "enum": [
+          "incremental_wake",
+          "quorum_wake"
+        ]
+      },
         "workGroupId": {
           "type": "string",
           "minLength": 1,
@@ -31069,6 +31196,12 @@
             "bytes",
             "costMicros"
           ]
+        },
+        "sliceBrief": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
         },
         "rosterName": {
           "type": "string",

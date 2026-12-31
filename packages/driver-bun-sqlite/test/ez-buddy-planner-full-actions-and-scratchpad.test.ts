@@ -14,6 +14,14 @@ const makeShard = (assetId: string, idx: number, overrides: Record<string, unkno
   ...overrides,
 });
 
+/** §7.15 工作组必填组级字段：groupBudget 取各分片预算之和（恰好覆盖）。 */
+const groupFields = (groupSlug: string, shards: Array<{ budget: { tokens: number; bytes: number; costMicros: number } }>) => ({
+  groupSlug,
+  directiveBrief: `${groupSlug} 组级指令`,
+  groupBudget: shards.reduce((sum, shard) => ({ tokens: sum.tokens + shard.budget.tokens, bytes: sum.bytes + shard.budget.bytes, costMicros: sum.costMicros + shard.budget.costMicros }), { tokens: 0, bytes: 0, costMicros: 0 }),
+  completionMode: "quorum_wake",
+});
+
 const makeScratchpad = (revision: number, entries: Array<{ id: string; text: string }>, maxBytes = 4096) => ({
   revision,
   entries,
@@ -68,7 +76,7 @@ test("dispatch_adaptive_batch 逐片原子槽位预留与排队且不超卖并�
     const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 3, assetCount: 2 });
     const assetId = p.assets.assets[0].assetId;
     const shards = Array.from({ length: 5 }, (_, i) => makeShard(assetId, i, { workGroupId: "wg-b3", rosterName: `b3-${i}` }));
-    const content = { kind: "dispatch_adaptive_batch", targets: [], reason: "批量下发 5 片，仅剩 2 槽", workGroupId: "wg-b3", shards };
+    const content = { kind: "dispatch_adaptive_batch", targets: [], reason: "批量下发 5 片，仅剩 2 槽", workGroupId: "wg-b3", ...groupFields("wg-b3", shards), shards };
     const { request } = await prepareDecisionFor(f, p, "dispatch_adaptive_batch", {
       content,
       afterClaim: async (_f: any, pp: any) => {
@@ -82,9 +90,11 @@ test("dispatch_adaptive_batch 逐片原子槽位预留与排队且不超卖并�
     expect(receipt.effect.readyCount).toBe(2);
     expect(receipt.effect.deferredCount).toBe(3);
     expect(receipt.effect.shards.slice(0, 2).map((s: any) => s.dispatchState)).toEqual(["queued_ready", "queued_ready"]);
-    expect(receipt.effect.shards.slice(2).map((s: any) => s.dispatchState)).toEqual(["deferred_queued", "deferred_queued", "deferred_queued"]);
+    // 排队分片统一为 queued + hold_reason=capacity_deferred（不再写入 deferred_queued 状态），且不占并发槽
+    expect(receipt.effect.shards.slice(2).map((s: any) => s.dispatchState)).toEqual(["capacity_deferred", "capacity_deferred", "capacity_deferred"]);
+    expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND status='deferred_queued'", p.engagementId)).toEqual({ count: 0 });
     const occupiedRow = await f.driver.get(
-      "SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='solver' AND status IN ('queued','running')",
+      "SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='solver' AND status IN ('queued','running') AND hold_reason IS NULL",
       p.engagementId,
     );
     expect(occupiedRow.count).toBe(3);
@@ -105,6 +115,7 @@ test("stop_assignment、stop_work_group 与 switch_model_profile 合同与检查
         targets: [],
         reason: "创建工作组",
         workGroupId: "wg-s",
+        ...groupFields("wg-s", [makeShard(assetId, 0), makeShard(assetId, 1)]),
         shards: [makeShard(assetId, 0), makeShard(assetId, 1)],
       },
     }, queued);
@@ -288,6 +299,8 @@ test("I3: dispatch_adaptive_batch 在 clamp 软上限下仍先核验 solverCap �
         kind: "dispatch_adaptive_batch",
         targets: [],
         reason: "超 solverCap 分片在 clamp 模式下也必须拒绝",
+        // groupBudget 恰好覆盖分片预算：拒绝只能来自 solverCap，而不是组级预算
+        ...groupFields("wg-cap", [makeShard(assetId, 0, { budget: { tokens: solverTokenCap + 1, bytes: 2000, costMicros: 2000 } })]),
         shards: [makeShard(assetId, 0, { budget: { tokens: solverTokenCap + 1, bytes: 2000, costMicros: 2000 } })],
       },
     }, queued);
@@ -304,6 +317,7 @@ test("I4: switch_model_profile 拒绝与花名册成员当前绑定不一致的 
         kind: "dispatch_adaptive_batch",
         targets: [],
         reason: "创建分派用于验证 assignmentId 绑定一致性",
+        ...groupFields("wg-bind", [makeShard(p.assets.assets[0].assetId, 0)]),
         shards: [makeShard(p.assets.assets[0].assetId, 0)],
       },
     }, queued);
@@ -344,7 +358,7 @@ test("I4: switch_model_profile 拒绝与花名册成员当前绑定不一致的 
   });
 });
 
-test("deferred_queued 在并发槽位空闲时按 FIFO 提升为 queued/executing（含 not_due、due 与 dead-solver 同 tick 清理）", async () => {
+test("queued+hold_reason=capacity_deferred 在并发槽位空闲时按 FIFO 清空 hold_reason 提升为可执行（含 not_due、due 与 dead-solver 同 tick 清理）", async () => {
   await withEbAuthority(async (f: any) => {
     const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 3, assetCount: 1 });
     const assetId = p.assets.assets[0].assetId;
@@ -354,8 +368,9 @@ test("deferred_queued 在并发槽位空闲时按 FIFO 提升为 queued/executin
       content: {
         kind: "dispatch_adaptive_batch",
         targets: [],
-        reason: "批量下发 5 片验证 deferred_queued FIFO 提升",
+        reason: "批量下发 5 片验证 capacity_deferred FIFO 提升",
         workGroupId: "wg-promote",
+        ...groupFields("wg-promote", shards),
         shards,
       },
       afterClaim: async (_f: any, pp: any) => {
@@ -398,7 +413,7 @@ test("deferred_queued 在并发槽位空闲时按 FIFO 提升为 queued/executin
     // 释放 1 个并发槽位（seeded solver 终态），occupied 降至 2 < 3
     await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", seededJobId);
 
-    // 1) 在 not_due 时调用 eb.planner.tick：仍应返回 hold(not_due)，且只按 FIFO 提升 1 个 deferred_queued（d0）
+    // 1) 在 not_due 时调用 eb.planner.tick：仍应返回 hold(not_due)，且只按 FIFO 提升 1 个 capacity_deferred（d0）
     const ctrl1 = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     const auth1 = await p.call("eb.processing.authorize", p.authorizationInput);
     const tickNotDue = await f.dispatch("eb.planner.tick", p.host, {
@@ -413,12 +428,12 @@ test("deferred_queued 在并发槽位空闲时按 FIFO 提升为 queued/executin
     });
     expect(tickNotDue).toMatchObject({ outcome: "hold", reason: "not_due" });
 
-    const jobD0 = await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", d0.jobId);
-    const jobD1 = await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", d1.jobId);
-    const jobD2 = await f.driver.get<{ status: string }>("SELECT status FROM eb_jobs WHERE job_id=?", d2.jobId);
-    expect(jobD0?.status).toBe("queued");
-    expect(jobD1?.status).toBe("deferred_queued");
-    expect(jobD2?.status).toBe("deferred_queued");
+    const jobD0 = await f.driver.get<{ status: string; hold_reason: string | null }>("SELECT status,hold_reason FROM eb_jobs WHERE job_id=?", d0.jobId);
+    const jobD1 = await f.driver.get<{ status: string; hold_reason: string | null }>("SELECT status,hold_reason FROM eb_jobs WHERE job_id=?", d1.jobId);
+    const jobD2 = await f.driver.get<{ status: string; hold_reason: string | null }>("SELECT status,hold_reason FROM eb_jobs WHERE job_id=?", d2.jobId);
+    expect(jobD0).toEqual({ status: "queued", hold_reason: null });
+    expect(jobD1).toEqual({ status: "queued", hold_reason: "capacity_deferred" });
+    expect(jobD2).toEqual({ status: "queued", hold_reason: "capacity_deferred" });
 
     const afterD0 = await f.driver.get<{ phase: string; revision: number }>(
       "SELECT phase,revision FROM eb_assignments WHERE assignment_id=?",
@@ -427,7 +442,7 @@ test("deferred_queued 在并发槽位空闲时按 FIFO 提升为 queued/executin
     expect(afterD0).toEqual({ phase: "executing", revision: beforeD0!.revision + 1 });
 
     const occupiedAfter1 = await f.driver.get<{ count: number }>(
-      "SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='solver' AND status IN ('queued','running')",
+      "SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='solver' AND status IN ('queued','running') AND hold_reason IS NULL",
       p.engagementId,
     );
     expect(occupiedAfter1?.count).toBe(3);
@@ -437,7 +452,7 @@ test("deferred_queued 在并发槽位空闲时按 FIFO 提升为 queued/executin
     expect(claimedD0.jobId).toBe(d0.jobId);
 
     // 2) 推进时钟至 due，释放 1 个槽位（ready0 完成），再把 running 的 d0 标为 dead work_run + stop=applied，
-    //    验证同 tick 内 dead-solver 清理 + 剩余 2 个 deferred_queued（d1、d2）同时提升并触发 capacity_full
+    //    验证同 tick 内 dead-solver 清理 + 剩余 2 个 capacity_deferred（d1、d2）同时提升并触发 capacity_full
     await f.driver.run("UPDATE eb_jobs SET status='completed' WHERE job_id=?", ready0.jobId);
     await f.driver.run("UPDATE eb_assignments SET phase='verified_complete' WHERE assignment_id=?", ready0.assignmentId);
 
@@ -486,7 +501,7 @@ test("deferred_queued 在并发槽位空闲时按 FIFO 提升为 queued/executin
     expect((await f.driver.get<{ phase: string }>("SELECT phase FROM eb_assignments WHERE assignment_id=?", d2.assignmentId))?.phase).toBe("executing");
 
     const occupiedAfter2 = await f.driver.get<{ count: number }>(
-      "SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='solver' AND status IN ('queued','running')",
+      "SELECT COUNT(*) AS count FROM eb_jobs WHERE engagement_id=? AND kind='solver' AND status IN ('queued','running') AND hold_reason IS NULL",
       p.engagementId,
     );
     expect(occupiedAfter2?.count).toBe(3);

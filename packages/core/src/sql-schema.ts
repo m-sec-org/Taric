@@ -3,7 +3,7 @@ import type { PostgresQueryable } from "./sql-driver.js";
 import { ContractValidationError } from "./validation.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/43";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/44";
 /** 本地单租户 SQLite 模式的缺省租户；企业模式必须显式绑定。 */
 export const EZ_DEFAULT_TENANT_ID = "local-single-tenant";
 /** PostgreSQL 会话租户设置名：RLS 策略与 assertTenantBinding 共用；未设置时策略过滤全部行（fail-closed）。 */
@@ -142,7 +142,7 @@ CREATE TABLE IF NOT EXISTS eb_report_publications (publication_id TEXT PRIMARY K
 CREATE TABLE IF NOT EXISTS eb_residual_dispositions (disposition_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, subject_id TEXT NOT NULL, subject_revision TEXT NOT NULL, operator_id TEXT NOT NULL, request_id TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(engagement_id,request_id));
 CREATE TABLE IF NOT EXISTS eb_residual_watermarks (engagement_id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_processing_authorizations (authorization_ref TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, body TEXT NOT NULL, approved_by TEXT NOT NULL, source_hashes TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS eb_jobs (job_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, work_item_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, input_digest TEXT NOT NULL, input_body TEXT NOT NULL, active_run_ref TEXT, next_attempt_at TEXT, result_ref TEXT, budget_body TEXT NOT NULL, status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS eb_jobs (job_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, work_item_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, input_digest TEXT NOT NULL, input_body TEXT NOT NULL, active_run_ref TEXT, next_attempt_at TEXT, result_ref TEXT, budget_body TEXT NOT NULL, status TEXT NOT NULL, hold_reason TEXT NULL);
 CREATE TABLE IF NOT EXISTS eb_processing_bindings (job_id TEXT PRIMARY KEY, work_item_id TEXT NOT NULL UNIQUE, authorization_ref TEXT NOT NULL, role TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_assignments (assignment_id TEXT PRIMARY KEY, job_id TEXT NOT NULL UNIQUE, engagement_id TEXT NOT NULL, scope_revision TEXT NOT NULL, deadline_at TEXT NOT NULL, task_manifest TEXT NOT NULL, control_revision INTEGER NOT NULL, phase TEXT NOT NULL DEFAULT 'executing', revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS eb_job_results (result_ref TEXT PRIMARY KEY, job_id TEXT NOT NULL UNIQUE, execution_body TEXT NOT NULL, result_body TEXT NOT NULL, result_digest TEXT NOT NULL, submitted_by TEXT NOT NULL);

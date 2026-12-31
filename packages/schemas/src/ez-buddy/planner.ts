@@ -19,6 +19,9 @@ export type PlannerContextForkSource = {
   redacted: true;
   forkDepth: number;
 };
+/** §7.15 WorkGroup 分片上限（与 core.schema.json dispatch_adaptive_batch.shards.maxItems 及 plannerCommitResult.shards.maxItems 一致）。 */
+export const MAX_WORK_GROUP_SHARDS = 8;
+
 export type PlannerAdaptiveBatchShard = {
   assetScope: string[];
   directiveBrief: string;
@@ -27,6 +30,8 @@ export type PlannerAdaptiveBatchShard = {
   priorEvidenceRefs: string[];
   contextIds: string[];
   budget: PlannerBudgetAmounts;
+  /** 可选覆盖工作组 directiveBrief 的分片简报（§7.15）。 */
+  sliceBrief?: string;
   rosterName?: string;
   workGroupId?: string;
   modelProfileRef?: string;
@@ -39,7 +44,7 @@ export type PlannerAdaptiveBatchShardEffect = {
   jobId: string;
   workItemId: string;
   assetScope: string[];
-  dispatchState: "queued_ready" | "deferred_queued";
+  dispatchState: "queued_ready" | "capacity_deferred";
   rosterName?: string;
   workGroupId?: string;
   modelProfileRef?: string;
@@ -78,6 +83,11 @@ export type PlannerDecisionContent = { scratchpadUpdate?: PlannerScratchpadUpdat
       reason: string;
       shards: PlannerAdaptiveBatchShard[];
       workGroupId?: string;
+      /** §7.15 工作组字段：分片预算之和不得超过 groupBudget；未指定 rosterName 的分片按 `${groupSlug}-${idx + 1}` 命名。 */
+      groupSlug: string;
+      directiveBrief: string;
+      groupBudget: PlannerBudgetAmounts;
+      completionMode: "incremental_wake" | "quorum_wake";
     }
   | {
       kind: "stop_assignment";
@@ -141,7 +151,7 @@ export type PlannerSnapshotAsset = { assetId: string; kind: "url" | "domain" | "
 export type PlannerSnapshotTestItem = { testItemId: string; actionCategory: string; applicableAssetIds: (string)[]; acceptanceCriteria: (string)[]; requiredEvidenceKinds: (string)[]; riskTags: (string)[]; version: number };
 export type PlannerSnapshotCoverage = { cellId: string; assetId: string; testItemId: string; version: number; status: string; gaps: (string)[] };
 export type PlannerSnapshotAssignment = { assignmentId: string; jobId: string; scopeRevision: string; phase: string; revision: number; deadlineAt: string; coverageCellRefs: (string)[]; species?: "coverage" | "adaptive"; assetScope?: string[] };
-export type PlannerSnapshotJob = { jobId: string; planRevision: string | null; processingAuthorizationRef: string | null; kind: string; status: string; inputDigest: string; activeRunRef: string | null; nextAttemptAt: string | null; resultRef: string | null };
+export type PlannerSnapshotJob = { jobId: string; planRevision: string | null; processingAuthorizationRef: string | null; kind: string; status: string; inputDigest: string; activeRunRef: string | null; nextAttemptAt: string | null; resultRef: string | null; holdReason?: string | null };
 export type PlannerSnapshotRun = { runId: string; jobId: string | null; status: string; generation: number; leaseExpiresAt: string | null; attemptId: string | null };
 export type PlannerSnapshotEffect = { effectId: string; runId: string; attemptId: string; kind: string; status: string; managerEpoch: number; receiptRef: string | null; claimExpiresAt: string | null };
 export type PlannerSnapshotAction = { actionId: string; runId: string; generation: number; status: string };
