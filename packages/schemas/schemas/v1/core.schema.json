@@ -28317,6 +28317,32 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "httpEvidenceMetadata": {
+          "type": "object",
+          "description": "HTTP 证据元数据（按证据 Artifact 引用键控）：由 Authority 从 action_intents 的 tool_binding 回执精确提取，供宿主做只读根因分组。",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "endpointPath": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "primaryParam": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "endpointPath",
+              "primaryParam"
+            ]
+          }
         }
       },
       "required": [

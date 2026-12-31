@@ -267,4 +267,6 @@ export type EbReportInput = {
   reviewResults: import("../types.js").EbReviewerShardResult[];
   reportMarkdown: string; reportContentHash: string;
 };
-export type EbReportInputs = { nextReportRevision: number; manifest: EbSourceManifest; coverageBindings: import("./engagement.js").CoverageCellBinding[]; reports: EbReportInput[] };
+/** HTTP 证据元数据：endpointPath 为回执最终 URL（或缺省时的许可目标），primaryParam 为该 URL 查询串中字典序最小的参数名（无查询参数为 null）。 */
+export type EbHttpEvidenceMetadata = { endpointPath: string; primaryParam: string | null };
+export type EbReportInputs = { nextReportRevision: number; manifest: EbSourceManifest; coverageBindings: import("./engagement.js").CoverageCellBinding[]; reports: EbReportInput[]; httpEvidenceMetadata?: Record<string, EbHttpEvidenceMetadata> };

@@ -49,7 +49,7 @@ export { EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_
 
 export { buildScopeArtifact, nativeScopePolicy, DEFAULT_TRANSPORT_POLICY } from "./ez-buddy/engagement-scope.js";
 export { coverageStatus } from "./ez-buddy/engagement-coverage.js";
-export { renderAuthorityMarkdown } from "./ez-buddy/reporting.js";
+export { extractHttpEvidenceMetadata, renderAuthorityMarkdown } from "./ez-buddy/reporting.js";
 export { plannerSnapshotDigests, validateAdvisoryBrief, validatePlannerScratchpad, ADVISORY_BRIEF_MAX_BYTES, PLANNER_SCRATCHPAD_MAX_BYTES, PLANNER_SNAPSHOT_DOMAINS } from "./ez-buddy/planner-snapshot.js";
 export { truncatePlannerScratchpadEntries, applyPlannerScratchpadUpdate, readPlannerScratchpadPayload, queryPlannerScratchpad } from "./ez-buddy/planner-scratchpad.js";
 export { submitFindingCandidate, queryFindingCandidates, disposeFindingCandidate, markFindingCandidateLinkedRetest, closeFindingCandidateForAssignment } from "./ez-buddy/finding-candidates.js";

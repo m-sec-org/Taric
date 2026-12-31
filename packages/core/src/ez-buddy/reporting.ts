@@ -676,6 +676,11 @@ function requireUtc(value: string): void {
   if (!Number.isFinite(time) || new Date(time).toISOString() !== value) throw new DomainError("invalid_input", "报告时间必须是规范UTC");
 }
 
+/**
+ * 单源权威 Markdown 渲染（宿主 renderer.ts 直接包装本函数，不再各维护一份拷贝）：统一的可读格式——
+ * 资产引用与覆盖行内联 URL 与测试项标签、发现与风险前置只读根因分组概览、无阻断项时为限制说明补充默认中文兜底，
+ * 并单列已归并线索。排序比较器在相等时返回 0（旧实现对相等元素返回 1，可能交换等价元素）。
+ */
 export function renderAuthorityMarkdown(input: EbFinalReportIr): string {
   const canonical = (value: unknown): string => {
     if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
@@ -684,23 +689,105 @@ export function renderAuthorityMarkdown(input: EbFinalReportIr): string {
   };
   const text = (value: string) => value.replaceAll("\\", "\\\\").replaceAll("\n", " ").replaceAll("`", "\\`");
   const fenced = (value: unknown) => "```json\n" + canonical(value).replaceAll("```", "`\u200b``") + "\n```";
-  const findings = [...input.findings].sort((a, b) => a.findingId < b.findingId ? -1 : a.findingId > b.findingId ? 1 : 0);
-  const coverage = [...input.coverage].sort((a, b) => String(a.coverageCellRef) < String(b.coverageCellRef) ? -1 : 1);
-  const limitations = [...input.limitations].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-  const remediation = [...input.remediation].sort((a, b) => String(a.findingId) < String(b.findingId) ? -1 : 1);
+  const compare = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
+  const findings = [...input.findings].sort((a, b) => compare(a.findingId, b.findingId));
+  const coverage = [...input.coverage].sort((a, b) => compare(String(a.coverageCellRef), String(b.coverageCellRef)));
+  const limitations = [...input.limitations].sort(compare);
+  const remediation = [...input.remediation].sort((a, b) => compare(String(a.findingId), String(b.findingId)));
+  const assetTargetById = new Map<string, string>();
+  for (const cell of coverage) {
+    const record = cell as unknown as { assetId?: unknown; assetTarget?: unknown };
+    if (typeof record.assetId === "string" && typeof record.assetTarget === "string" && record.assetTarget) assetTargetById.set(record.assetId, record.assetTarget);
+  }
+  const formatAssetRef = (ref: string) => {
+    const target = assetTargetById.get(ref);
+    return target ? `${target} (${ref})` : ref;
+  };
+  const labelParts = (cell: EbFinalReportIr["coverage"][number]) => {
+    const record = cell as unknown as { assetTarget?: unknown; testItemLabel?: unknown };
+    return [typeof record.assetTarget === "string" && record.assetTarget ? record.assetTarget : null, typeof record.testItemLabel === "string" && record.testItemLabel ? record.testItemLabel : null]
+      .filter((part): part is string => part !== null);
+  };
+  const formatCoverage = (cell: EbFinalReportIr["coverage"][number]) => {
+    const parts = labelParts(cell);
+    const label = parts.length ? `（${parts.map(text).join(" / ")}）` : "";
+    return `- ${text(String(cell.coverageCellRef ?? ""))}${label}：${text(String(cell.status ?? ""))}；来源=${canonical(cell.sourceRefs ?? [])}`;
+  };
+  const rawGroups: readonly unknown[] = Array.isArray(input.audit.rootCauseGroups) ? input.audit.rootCauseGroups : [];
+  const rootCauseGroupLines = rawGroups.length > 0
+    ? [
+        "### 根因分组概览（只读视图）",
+        ...rawGroups
+          .filter((group): group is Record<string, unknown> => group !== null && typeof group === "object" && !Array.isArray(group))
+          .sort((left, right) => compare(String(left.groupKey ?? ""), String(right.groupKey ?? "")))
+          .map(group => {
+            const sorted = (value: unknown) => Array.isArray(value) ? value.map(String).sort(compare) : [];
+            const endpoint = typeof group.endpointPath === "string" && group.endpointPath ? group.endpointPath : "无结构化端点";
+            const param = typeof group.primaryParam === "string" && group.primaryParam ? group.primaryParam : "无主参数";
+            return `- ${text(String(group.groupKey ?? ""))}：资产=${text(String(group.assetRef ?? ""))}；端点=${text(endpoint)}；参数=${text(param)}；类别=${text(String(group.category ?? ""))}；发现=${canonical(sorted(group.findingIds))}；严重性=${canonical(sorted(group.severities))}；审核=${canonical(sorted(group.reviewVerdictRefs))}`;
+          }),
+        "",
+      ]
+    : [];
+  const consolidatedLeadRefs = Array.isArray(input.audit.consolidatedLeadRefs)
+    ? [...new Set(input.audit.consolidatedLeadRefs.filter((ref): ref is string => typeof ref === "string"))].sort(compare)
+    : [];
+  const limitationLines = limitations.length
+    ? limitations.map(value => `- ${text(value)}`)
+    : ["- 本次授权范围内未记录额外阻断或未覆盖限制事项。"];
+  if (consolidatedLeadRefs.length > 0) limitationLines.push(`- 已归并线索（仅审计追踪）：${canonical(consolidatedLeadRefs)}`);
   return [
     "# 授权渗透测试正式报告", "", "## 摘要",
     `- 资产数量：${input.summary.assets}`, `- 测试项目：${input.summary.testItems}`, `- 发现数量：${input.summary.findings}`, `- 阻断事项：${input.summary.blockers}`,
     "", "## 范围与授权记录", fenced(input.scopeAndAuthorization), "", "## 测试方法与覆盖", fenced(input.methodology), "",
-    ...coverage.map(cell => `- ${text(String(cell.coverageCellRef ?? ""))}：${text(String(cell.status ?? ""))}；来源=${canonical(cell.sourceRefs ?? [])}`), "",
-    "## 发现与风险", ...findings.flatMap(finding => [
+    ...coverage.map(formatCoverage), "",
+    "## 发现与风险", ...rootCauseGroupLines, ...findings.flatMap(finding => [
       `### ${text(finding.findingId)} ${text(finding.title)}`, `- 严重性：${finding.severity}`, `- 置信度：${finding.confidence}`,
-      `- 资产：${canonical(finding.assetRefs)}`, `- 影响：${text(finding.impact)}`, `- 复现：${text(finding.reproduction)}`,
+      `- 资产：${canonical(finding.assetRefs.map(formatAssetRef))}`, `- 影响：${text(finding.impact)}`, `- 复现：${text(finding.reproduction)}`,
       `- 证据：${canonical(finding.evidenceRefs)}`, `- 审核：${canonical(finding.reviewVerdictRefs)}`, `- 状态：${finding.status}`,
     ]), "", "## 修复建议", ...remediation.map(item => `- ${text(String(item.findingId ?? ""))}：${text(String(item.priority ?? ""))}；${text(String(item.action ?? ""))}`),
-    "", "## 限制说明", ...limitations.map(value => `- ${text(value)}`), "", "## 审核与来源追踪",
+    "", "## 限制说明", ...limitationLines, "", "## 审核与来源追踪",
     `- 来源清单摘要：${input.sourceManifestDigest}`, `- 报告修订：${input.finalReportRevision}`, fenced(input.audit),
   ].join("\n") + "\n";
+}
+
+/**
+ * 从本项目已执行动作的 tool_binding 回执按精确路径提取 HTTP 证据元数据（不跑递归 UUID 正则）：
+ * 端点 = receipt.result.finalUrl ?? permit.scopeInput.target ?? target；键 = receipt.result.body.artifactRef。
+ * 同一证据引用出现多次时取字典序最小的端点，保证确定性。
+ */
+export async function extractHttpEvidenceMetadata(tx: EbTransaction, engagementId: string): Promise<Record<string, import("@taric/schemas").EbHttpEvidenceMetadata>> {
+  const rows = await tx.sql.all<{ body: string }>("SELECT a.body FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='executed' ORDER BY a.action_id", engagementId);
+  const metadata: Record<string, import("@taric/schemas").EbHttpEvidenceMetadata> = {};
+  const sorted = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
+  for (const row of rows) {
+    let parsed: JsonObject;
+    try { parsed = JSON.parse(row.body) as JsonObject; } catch { continue; }
+    const binding = parsed.tool_binding;
+    if (!binding || typeof binding !== "object" || Array.isArray(binding)) continue;
+    const receipt = (binding as JsonObject).receipt, permit = (binding as JsonObject).permit;
+    const result = receipt && typeof receipt === "object" && !Array.isArray(receipt) ? (receipt as JsonObject).result : undefined;
+    const resultRecord = result && typeof result === "object" && !Array.isArray(result) ? result as JsonObject : undefined;
+    const body = resultRecord?.body;
+    const artifactRef = body && typeof body === "object" && !Array.isArray(body) ? (body as JsonObject).artifactRef : undefined;
+    if (typeof artifactRef !== "string" || !artifactRef) continue;
+    const permitScope = permit && typeof permit === "object" && !Array.isArray(permit) ? (permit as JsonObject).scopeInput : undefined;
+    const endpoint = typeof resultRecord?.finalUrl === "string" && resultRecord.finalUrl
+      ? resultRecord.finalUrl
+      : permitScope && typeof permitScope === "object" && !Array.isArray(permitScope) && typeof (permitScope as JsonObject).target === "string" && (permitScope as JsonObject).target
+        ? (permitScope as JsonObject).target as string
+        : typeof parsed.target === "string" ? parsed.target : "";
+    if (!endpoint) continue;
+    let primaryParam: string | null = null;
+    try {
+      const names = [...new URL(endpoint).searchParams.keys()].sort(sorted);
+      primaryParam = names[0] ?? null;
+    } catch { primaryParam = null; }
+    const candidate = { endpointPath: endpoint, primaryParam };
+    const existing = metadata[artifactRef];
+    if (!existing || sorted(candidate.endpointPath, existing.endpointPath) < 0) metadata[artifactRef] = candidate;
+  }
+  return metadata;
 }
 
 async function authoritativeQa(tx: EbTransaction, engagementId: string, ir: EbFinalReportIr, manifest: EbSourceManifest): Promise<EbQaIssue[]> {
@@ -1075,7 +1162,8 @@ export async function prepareReportInputs(tx: EbTransaction, principal: EbPrinci
   }
   const coverage = await queryCoverage(tx, input.engagementId, manifest.scopeRevision, manifest.taskManifestRevision);
   const latest = await tx.sql.get<{ value: number }>("SELECT COALESCE(MAX(report_revision),0) AS value FROM eb_report_revisions WHERE engagement_id=?", input.engagementId);
-  return { nextReportRevision: Number(latest?.value ?? 0) + 1, manifest, coverageBindings: coverage.bindings, reports };
+  const httpEvidenceMetadata = await extractHttpEvidenceMetadata(tx, input.engagementId);
+  return { nextReportRevision: Number(latest?.value ?? 0) + 1, manifest, coverageBindings: coverage.bindings, reports, ...(Object.keys(httpEvidenceMetadata).length ? { httpEvidenceMetadata } : {}) };
 }
 
 
