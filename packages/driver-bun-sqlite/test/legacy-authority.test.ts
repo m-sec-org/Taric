@@ -145,7 +145,7 @@ test("preserves an existing destination byte for byte", () => {
 
 test.each([
   ["pending_artifact_uploads", `INSERT INTO artifact_uploads VALUES('upload', '${engagementId}', '${sessionId}', '{}', '${now}')`],
-  ["pending_jobs", `INSERT INTO eb_jobs VALUES('job','${engagementId}','work','planner','hash','{}',NULL,NULL,NULL,'{}','queued')`],
+  ["pending_jobs", `INSERT INTO eb_jobs(job_id,engagement_id,work_item_id,kind,input_digest,input_body,active_run_ref,next_attempt_at,result_ref,budget_body,status) VALUES('job','${engagementId}','work','planner','hash','{}',NULL,NULL,NULL,'{}','queued')`],
   ["pending_effects", `INSERT INTO eb_runtime_effects(effect_id,engagement_id,run_id,attempt_id,fence_body,kind,status,manager_epoch,request_revision,identity_body,identity_hash,idempotency_key) VALUES('effect','${engagementId}','run','attempt','{}','stop','requested',1,1,'{}','hash','key')`],
   ["invalid_history_head", "UPDATE eb_history_heads SET head_hash='changed'"],
   ["invalid_history_segment", `UPDATE eb_history_segments SET body='{"text": "Synthetic operator note"}'`],
