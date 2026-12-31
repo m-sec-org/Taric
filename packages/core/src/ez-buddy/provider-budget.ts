@@ -1,4 +1,5 @@
 import type { EbPrincipal, JsonObject, ProviderApprovalRole } from "@taric/schemas";
+import { isTargetAssignmentJobKind } from "./job-kinds.js";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
@@ -40,7 +41,7 @@ export async function bindProviderJob(tx: EbTransaction, principal: EbPrincipal,
   const plan = JSON.parse(stored.body);
   const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", principal.engagementId, authorizationRef);
   const authorization = row ? JSON.parse(row.body) : undefined;
-  if (job.kind !== "solver" && !authorization?.approvalRef) return;
+  if (!isTargetAssignmentJobKind(job.kind) && !authorization?.approvalRef) return;
   const authRole = authorizationRoleForJobKind(job.kind);
   const approvalRole = approvalRoleForJobKind(job.kind);
   if (!authorization || !authorization.roles.includes(authRole) || authorization.approvalRef !== planApprovalFor(plan, approvalRole).approvalRef || Date.parse(authorization.expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("authorization_error", "处理授权角色、模型或期限不符");

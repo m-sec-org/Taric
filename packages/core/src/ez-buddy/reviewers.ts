@@ -12,6 +12,8 @@ import type {
   EbReviewerExecutionUnknownRequest,
   JsonObject,
 } from "@taric/schemas";
+import { retireExecutionRoster } from "./collab.js";
+import { closeFindingCandidateForAssignment } from "./finding-candidates.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { canonicalJson, digest } from "./digest.js";
 import { transactionStore, type EbTransaction } from "./transaction.js";
@@ -534,5 +536,10 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
     },
   });
   tx.auditMetadata = { assignment_id: decision.assignmentId, decision_id: decision.decisionId, decision_digest: decisionDigest, phase };
+  // 花名册终态与候选屏障闭环：终态结案把绑定该分派的执行成员置为 retired，并结清其复测绑定的候选发现与配对 eb_candidates。
+  if (["verified_complete", "verified_blocked", "manual_review"].includes(phase)) {
+    await retireExecutionRoster(tx, principal.engagementId, decision.assignmentId);
+    await closeFindingCandidateForAssignment(tx, principal.engagementId, decision.assignmentId, phase === "verified_complete" ? "confirmed" : "dismissed", `assignment_decision:${decision.decisionId}:${phase}`);
+  }
   return rememberRequest(tx, principal, "eb.assignment.decision.apply", request as unknown as JsonObject, receipt);
 }

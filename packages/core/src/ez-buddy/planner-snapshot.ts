@@ -1,4 +1,5 @@
 import type { AdvisoryBriefPayload, EbPrincipal, EbProcessingAuthorizeRequest, EbPlannerSnapshotRequest, EbPlannerSnapshotResult, PlannerScratchpadPayload, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCoverageProof, PlannerSnapshotBudget, JsonObject } from "@taric/schemas";
+import { isTargetAssignmentJobKind } from "./job-kinds.js";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { evaluateCoverageGate } from "../coverage.js";
@@ -98,7 +99,7 @@ export async function plannerBudgetItems(tx: EbTransaction, engagementId: string
       if (digest(input) !== job.input_digest || !binding || binding.authorization_ref !== input.processingAuthorizationRef || binding.plan_revision !== input.planRevision || binding.deadline_at !== input.deadlineAt) throw new DomainError("conflict", "Planner 固定模型任务的输入或 Provider 绑定丢失损坏");
     }
     if (!binding) {
-      if (job.kind === "solver") throw new DomainError("conflict", "Planner Solver 任务缺少固定预算绑定");
+      if (isTargetAssignmentJobKind(job.kind)) throw new DomainError("conflict", "Planner Solver/Retester 任务缺少固定预算绑定");
       continue;
     }
     const historicalPlan = await queryPlan(tx, engagementId, binding.plan_revision);

@@ -1,4 +1,5 @@
 import type { EbPlannerTickRequest, EbProcessingAuthorizeRequest, EbPrincipal, JsonObject, PlannerSnapshotBudget, PlannerSnapshotHeader, PlannerTickHoldReason } from "@taric/schemas";
+import { isTargetAssignmentJobKind } from "./job-kinds.js";
 import { uuidv7 } from "../identity.js";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import type { EbTransaction } from "./transaction.js";
@@ -12,6 +13,7 @@ import { queryPlan, queryScope } from "./engagement-scope.js";
 import { enqueueJob, inputDigest } from "./jobs.js";
 import { requireReclaimCleanup } from "./effects.js";
 import { autoDeferExhaustedLeads } from "./leads.js";
+import { retireCancelledAssignment } from "./finding-candidates.js";
 
 /** 调度周期和调度租约共用产品常量，不替代执行 Fence。 */
 export const PLANNER_TICK_INTERVAL_MS = 30000;
@@ -260,14 +262,17 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   evaluated = true;
   // Solver Run 已物理终止且从未提交结果时释放并发槽并关闭分派，交由新规划决定按权威事实重派。
   for (const job of jobs) {
-    if (job.kind !== "solver" || job.status !== "running" || !job.active_run_ref) continue;
+    if (!isTargetAssignmentJobKind(job.kind) || job.status !== "running" || !job.active_run_ref) continue;
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
     if (!run || !["failed", "cancelled", "lost"].includes(run.status)) continue;
     const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL WHERE job_id=? AND status='running'", job.job_id);
     if (changed.changes === 1) { job.status = "failed"; job.active_run_ref = null; }
     await tx.sql.run("UPDATE eb_assignments SET phase='cancelled',revision=revision+1 WHERE engagement_id=? AND job_id=? AND phase='executing'", principal.engagementId, job.job_id);
     const cancelled = await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_assignments WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
-    if (cancelled) await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
+    if (cancelled) {
+      await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
+      await retireCancelledAssignment(tx, principal.engagementId, cancelled.assignment_id, `planner_tick_cleanup:${job.job_id}`);
+    }
   }
   await promoteDeferredSolverJobs(tx.sql, principal.engagementId, plan.concurrencyLimit, jobs);
   const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200, ...(request.advisoryBrief !== undefined ? { advisoryBrief: request.advisoryBrief } : {}) }, config);

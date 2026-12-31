@@ -1,4 +1,5 @@
 import { validatePlannerJob } from "./planner-decision.js";
+import { isTargetAssignmentJobKind } from "./job-kinds.js";
 import { assertWorkbenchActive, productEngagement, assertCurrentProductPlan } from "./engagement.js";
 import { budgetWithin, providerLimits } from "./provider-budget.js";
 import type { ProviderApproval, ProviderApprovals, ProviderApprovalRole, ProviderRates, ProviderRatesByRole } from "@taric/schemas";
@@ -128,9 +129,9 @@ export async function validateProcessingBinding(sql: AuthoritySqlDriver, job: Jo
 export async function processingRunBinding(sql: AuthoritySqlDriver, body: Record<string, unknown>, hostId: string): Promise<boolean> {
   const job = await sql.get<JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", body.work_item_id);
   if (!job) return false;
-  const control = await requireControl(sql, job.engagement_id, hostId, job.kind === "solver" || job.kind === "retester");
+  const control = await requireControl(sql, job.engagement_id, hostId, isTargetAssignmentJobKind(job.kind));
   if (job.active_run_ref !== body.run_id || body.eb_manager_epoch !== control.manager_epoch || job.status === "completed" || digest(JSON.parse(job.input_body)) !== job.input_digest) throw new DomainError("stale_version", "任务执行绑定、epoch 或冻结输入已失效");
-  if (job.kind === "solver") return false;
+  if (isTargetAssignmentJobKind(job.kind)) return false;
   await validateProcessingBinding(sql, job, hostId);
   return true;
 }

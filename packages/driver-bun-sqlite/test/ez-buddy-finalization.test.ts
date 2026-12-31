@@ -154,6 +154,16 @@ test("封板完整校验候选未知停止与残余后冻结来源", async () =>
     }
     const beforeSeal = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     const intent = { ...baseIntent, expectedRevision: beforeSeal.revision, candidateIntakeWatermark: 402, dispositionWatermark: 402, residualManifestDigest: residualManifest };
+    // 悬空执行花名册成员（queued/working/settling 的 Solver/Retester）在封板路径上硬阻断，而不只是 preflight 提示
+    await f.dispatch("eb.roster.upsert", p.host, {
+      engagementId: p.engagementId, requestId: "roster:seal-dangling", name: "solver-seal-ghost", roleKind: "solver", state: "queued",
+      workGroupId: null, assignmentId: "01900000-0000-7000-8000-0000000000fe", currentNodeId: null, modelProfileRef: null,
+    });
+    await expect(f.dispatch("eb.finalization.seal", p.host, intent)).rejects.toMatchObject({ code: "conflict", message: "roster_dangling:solver-seal-ghost" });
+    await f.dispatch("eb.roster.upsert", p.host, {
+      engagementId: p.engagementId, requestId: "roster:seal-dangling-retired", name: "solver-seal-ghost", roleKind: "solver", state: "retired",
+      workGroupId: null, assignmentId: "01900000-0000-7000-8000-0000000000fe", currentNodeId: null, modelProfileRef: null,
+    });
     const sealed = await f.dispatch("eb.finalization.seal", p.host, intent);
     expect(sealed).toMatchObject({ phase: "source_set_frozen", launchGate: "closed", executionGeneration: control.executionGeneration });
     expect(String(sealed.sourceManifestDigest)).toMatch(/^sha256:/);

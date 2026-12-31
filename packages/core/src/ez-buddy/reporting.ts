@@ -429,6 +429,11 @@ function compareEntry(left: EbSourceEntry, right: string[]): number {
   return JSON.stringify(value) < JSON.stringify(right) ? -1 : JSON.stringify(value) > JSON.stringify(right) ? 1 : 0;
 }
 
+/** 悬空执行花名册：仍处于 queued/working/settling 的 Solver/Retester 成员（系统成员不参与）。 */
+async function danglingExecutionRoster(tx: EbTransaction, engagementId: string): Promise<Array<{ name: string }>> {
+  return tx.sql.all<{ name: string }>("SELECT name FROM eb_roster_members WHERE engagement_id=? AND role_kind IN ('solver','retester') AND state IN ('queued','working','settling') ORDER BY name", engagementId);
+}
+
 export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal, input: EbSealIntent): Promise<EbFinalizationState> {
   requireHost(principal, input.engagementId);
   const prior = await priorRequest(tx, principal, "eb.finalization.seal", input as unknown as JsonObject);
@@ -450,6 +455,8 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   await validatePhysicalAndSpool(tx, input.engagementId, control, now);
   const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','deferred_queued','running') OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
   if (pendingJob) throw new DomainError("conflict", `任务未完成或仍绑定活动执行：${pendingJob.job_id}`);
+  const dangling = await danglingExecutionRoster(tx, input.engagementId);
+  if (dangling.length > 0) throw new DomainError("conflict", `roster_dangling:${dangling.map(member => member.name).join(",")}`);
   const [pendingRetry] = await unresolvedPlannerRetries(tx, input.engagementId, intent.jobId);
   if (pendingRetry) throw new DomainError("conflict", `存在待重试规划任务：${pendingRetry.root_job_id}`);
   const auditBarrier = await observerAuditBarrierState(tx, input.engagementId, input.executionGeneration);
@@ -1028,6 +1035,8 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   try { await validatePhysicalAndSpool(tx, input.engagementId, state, now); } catch (error) { if (error instanceof DomainError) blockers.push(`${error.code}:${error.message}`); else throw error; }
   const pendingJobs = await tx.sql.all<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','deferred_queued','running') OR active_run_ref IS NOT NULL) ORDER BY job_id", input.engagementId);
   blockers.push(...pendingJobs.map(job => `job_incomplete:${job.job_id}`));
+  // 悬空执行花名册（queued/working/settling 的 Solver/Retester 成员）阻断封板，杜绝 Manager 侧幽灵成员与 lost 执行逃逸终态。
+  blockers.push(...(await danglingExecutionRoster(tx, input.engagementId)).map(member => `roster_dangling:${member.name}`));
   const pendingRetries = await unresolvedPlannerRetries(tx, input.engagementId, validIntent ? intent!.job_id : null);
   blockers.push(...pendingRetries.map(job => `planner_retry:${job.root_job_id}`));
   const auditBarrier = await observerAuditBarrierState(tx, input.engagementId, input.executionGeneration);

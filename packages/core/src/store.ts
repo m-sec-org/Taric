@@ -3218,7 +3218,7 @@ export class AuthorityStore {
             if (ebClaim) { body.eb_manager_epoch = ebClaim.managerEpoch; body.eb_recovery_incarnation = ebClaim.recoveryIncarnation; }
             let scopeRevisionRef: string | undefined;
             let scopePolicyDigest: string | undefined;
-            if (!ebClaim || ebClaim.job.kind === "solver") {
+            if (!ebClaim || ebClaim.job.kind === "solver" || ebClaim.job.kind === "retester") {
                 const engagementState = engagement ?? {};
                 const scopeRef = typeof item.scope_ref === "string" ? item.scope_ref : typeof engagementState.scope_ref === "string" ? engagementState.scope_ref : undefined;
                 const scopeVersion = scopeRef ? Number(((await this.sql.get("SELECT version FROM records WHERE id=? AND kind='scope' AND engagement_id=?", scopeRef, input.engagement_id)) as {

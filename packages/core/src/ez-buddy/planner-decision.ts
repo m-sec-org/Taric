@@ -1,4 +1,5 @@
 import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PerAssignmentSoftCap, PlannerAdaptiveBatchShard, PlannerContextForkSource, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
+import { retireCancelledAssignment } from "./finding-candidates.js";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { scopeTargetContains } from "../scope-revision.js";
@@ -809,6 +810,7 @@ export async function commitPlannerDecision(
         principal.engagementId,
       );
       if (cancelledJob.changes !== 1) reject("stop_assignment 目标作业取消 CAS 失败");
+      await retireCancelledAssignment(tx, principal.engagementId, target.assignment_id, `planner_stop_assignment:${request.requestId}`);
     }
     const updated = await tx.sql.run(
       "UPDATE eb_assignments SET phase=?,revision=revision+1 WHERE assignment_id=? AND engagement_id=? AND revision=?",
@@ -863,6 +865,7 @@ export async function commitPlannerDecision(
         );
         if (cancelledJob.changes !== 1) reject(`stop_work_group 目标作业取消 CAS 失败：${row.job_id}`);
         cancelledAssignmentIds.push(row.assignment_id);
+        await retireCancelledAssignment(tx, principal.engagementId, row.assignment_id, `planner_stop_work_group:${request.requestId}`);
       } else {
         settlingAssignmentIds.push(row.assignment_id);
       }
@@ -1002,6 +1005,7 @@ export async function commitPlannerDecision(
     const successor = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:continuation:${job.job_id}:${predecessor.assignment_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: input.solverProcessingAuthorizationRef, deadlineAt, budget, taskManifest });
     const handedOff = await tx.sql.run("UPDATE eb_assignments SET phase='handed_off',revision=revision+1 WHERE engagement_id=? AND assignment_id=? AND revision=? AND phase='awaiting_planner'", principal.engagementId, predecessor.assignment_id, predecessor.revision);
     if (handedOff.changes !== 1) reject("continuation前身分派移交CAS失败");
+    await retireCancelledAssignment(tx, principal.engagementId, predecessor.assignment_id, `continuation_handed_off:${successor.assignmentId}`);
     await autoDeferExhaustedLeads(tx, principal, predecessor.assignment_id);
     await tx.sql.run("INSERT INTO eb_assignment_continuations(engagement_id,predecessor_assignment_id,predecessor_job_id,predecessor_run_id,successor_assignment_id,successor_job_id,review_case_id,snapshot_hash,decision_id,missing_item_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", principal.engagementId, predecessor.assignment_id, predecessor.job_id, fence.runId, successor.assignmentId, successor.jobId, content.reviewCaseId, review.snapshot_hash, decisionId, canonicalJson(json(content.missingItemIds)), await tx.sql.now());
     effect = { kind: "assignment_continuation", predecessorAssignmentId: predecessor.assignment_id, successorAssignmentId: successor.assignmentId!, jobId: successor.jobId!, workItemId: successor.workItemId!, reviewCaseId: content.reviewCaseId, missingItemIds: [...content.missingItemIds].sort() };

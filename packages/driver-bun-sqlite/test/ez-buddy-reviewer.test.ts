@@ -429,12 +429,27 @@ test("reconcile 对已开始执行的 review 任务 fail-closed 标记 unknown �
   });
 }, 30_000);
 
-test("reconcile 释放 retester 与 board 任务行", async () => {
+test("reconcile 释放 board 任务行；retester 不再允许行政入队", async () => {
   await withEbAuthority(async (f: Fixture) => {
     const { claimEbStop, physicalProof, readyEbAuthority, signEbPhysical } = await import("../../core/test/helpers/ez-buddy.mjs");
     await readyEbAuthority(f);
+    // Retester 只能经 eb.retester.request -> eb.retester.dispatch 正式分派（见 retester-assignment-closure.test.ts）
+    const retesterAuth = await f.dispatch("eb.processing.authorize", f.operator, {
+      engagementId: f.engagementId,
+      requestId: uuidv7(),
+      roles: ["retester"],
+      sourceRefs: [],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      budget: { tokens: 1000, bytes: 10000, costMicros: 1000, currency: "USD" },
+      policyDigest: policyDigest,
+      approvalRef: "测试批准模型",
+    });
+    const retesterInput = { source: "reconcile-retester", isolation: { isolationProfile: "clean_verify", inheritCookies: false, inheritSession: false, inheritFilesystem: false } };
+    await expect(f.dispatch("eb.job.enqueue", f.host, {
+      engagementId: f.engagementId, requestId: uuidv7(), kind: "retester", input: retesterInput, inputDigest: sha(retesterInput),
+      processingAuthorizationRef: retesterAuth.processingAuthorizationRef, budget: { tokens: 1000, bytes: 10000, costMicros: 1000, currency: "USD" },
+    })).rejects.toMatchObject({ code: "authorization_error" });
     for (const [kind, role, extra, needsApproval] of [
-      ["retester", "retester", { isolation: { isolationProfile: "clean_verify", inheritCookies: false, inheritSession: false, inheritFilesystem: false } }, true],
       ["board", "board", {}, false],
     ] as const) {
       const auth = await f.dispatch("eb.processing.authorize", f.operator, {

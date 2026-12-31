@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
+import { isTargetAssignmentJobKind } from "./job-kinds.js";
 import type { EbPrincipal, EbFence, EbCurrentManager, EbRuntimeIdentity, EbPhysicalProof, EbPhysicalObservation, EbEffectTarget, EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecutionReconcileRequest, JsonObject } from "@taric/schemas";
 import type { AuthoritySqlDriver } from "../sql-driver.js";
 import type { EbTransaction } from "./transaction.js";
@@ -6,6 +7,7 @@ import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { transactionStore } from "./transaction.js";
 import { requireNewExecution, requireControl, priorRequest, rememberRequest, validateJobProcessingBinding } from "./processing-authorization.js";
 import { autoDeferExhaustedLeads } from "./leads.js";
+import { retireCancelledAssignment } from "./finding-candidates.js";
 import { canonicalJson, digest } from "./digest.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 
@@ -43,7 +45,7 @@ async function launchFence(tx: EbTransaction, principal: EbPrincipal, fence: EbF
   const store = transactionStore(tx);
   const run = await store.getWorkRun(fence.runId);
   const { validateSolverJob } = await import("./jobs.js");
-  if (job.kind === "solver") await validateSolverJob(tx.sql, job);
+  if (isTargetAssignmentJobKind(job.kind)) await validateSolverJob(tx.sql, job);
   else await validateJobProcessingBinding(tx, principal, job);
   if (!run) throw new DomainError("stale_version", "启动执行不存在");
 }
@@ -114,7 +116,7 @@ export async function requestEffect(tx: EbTransaction, principal: EbPrincipal, r
     const job = await tx.sql.get<{ kind: string }>("SELECT kind FROM eb_jobs WHERE work_item_id=? AND engagement_id=?", request.fence.workItemId, principal.engagementId);
     if (request.mode !== "ensure" || request.kind !== "stop" || !job || request.physicalIdentity.state !== "unbound" || request.runId !== request.fence.runId || execution.runBody.attempt_ref !== request.fence.attemptId) throw new DomainError("authorization_error", "只能为真实历史执行补建停止意图");
     const assignment = await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE j.work_item_id=? AND a.engagement_id=?", request.fence.workItemId, principal.engagementId);
-    if (job.kind === "solver" && !assignment) throw new DomainError("authorization_error", "Solver 历史执行缺少真实分派");
+    if (isTargetAssignmentJobKind(job.kind) && !assignment) throw new DomainError("authorization_error", "Solver 历史执行缺少真实分派");
     await insertEffect(tx.sql, { effectId: request.effectId, engagementId: principal.engagementId, assignmentId: assignment?.assignment_id ?? null, fence: request.fence, kind: "stop", revision: control.revision, identity: { state: "unbound" }, idempotencyKey: `cleanup:${request.fence.attemptId}` });
   }
   let row = await syncStopIdentity(tx, await readEffect(tx, principal, request));
@@ -212,13 +214,16 @@ export async function reconcileExecution(tx: EbTransaction, principal: EbPrincip
   }
   // Solver 物理确认后的即时收口：释放并发槽并关闭分派（与 planner-tick 的兜底清理幂等互补）。
   // 只在持久物理清理证明核验通过后执行；线索按既有 autoDefer 合同保留，绝不删除。
-  const solverJob = await tx.sql.get<{ job_id: string; status: string }>("SELECT job_id,status FROM eb_jobs WHERE engagement_id=? AND active_run_ref=? AND kind='solver'", principal.engagementId, request.fence.runId);
+  const solverJob = await tx.sql.get<{ job_id: string; status: string }>("SELECT job_id,status FROM eb_jobs WHERE engagement_id=? AND active_run_ref=? AND kind IN ('solver','retester')", principal.engagementId, request.fence.runId);
   if (solverJob && solverJob.status !== "completed") {
     const changed = await tx.sql.run("UPDATE eb_jobs SET status='failed',active_run_ref=NULL,next_attempt_at=NULL WHERE job_id=? AND status<>'completed'", solverJob.job_id);
     if (changed.changes === 1) {
       await tx.sql.run("UPDATE eb_assignments SET phase='cancelled',revision=revision+1 WHERE engagement_id=? AND job_id=? AND phase='executing'", principal.engagementId, solverJob.job_id);
       const cancelled = await tx.sql.get<{ assignment_id: string }>("SELECT assignment_id FROM eb_assignments WHERE engagement_id=? AND job_id=?", principal.engagementId, solverJob.job_id);
-      if (cancelled) await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
+      if (cancelled) {
+        await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
+        await retireCancelledAssignment(tx, principal.engagementId, cancelled.assignment_id, `execution_reconcile:${request.effectId}`);
+      }
     }
   }
   // Review 物理确认后的收口：

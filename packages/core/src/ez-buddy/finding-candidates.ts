@@ -5,7 +5,7 @@ import { canonicalJson, digest } from "./digest.js";
 import type { EbTransaction } from "./transaction.js";
 import { priorRequest, rememberRequest, requireNewExecution } from "./processing-authorization.js";
 import { completeLeadCandidate } from "./candidates.js";
-import { appendCollabBoardMessage } from "./collab.js";
+import { appendCollabBoardMessage, retireExecutionRoster } from "./collab.js";
 
 /** 配对 eb_candidates 的消费策略版本：Retester/Reviewer 独立核验候选发现。 */
 const FINDING_CANDIDATE_POLICY_REVISION = "finding-candidate/1";
@@ -213,6 +213,15 @@ export async function markFindingCandidateLinkedRetest(tx: EbTransaction, engage
 }
 
 /** Retester 分派结案（applyAssignmentDecision 终态）时关闭其绑定的全部候选并结清配对屏障；返回被关闭的候选标识。 */
+/**
+ * 分派被取消或移交（物理收敛、规划兜底清理、stop_*、continuation）时的统一收口：
+ * 绑定该分派的执行花名册成员退役，其复测绑定的候选发现以 dismissed 结清并同步解除配对 eb_candidates 屏障。
+ */
+export async function retireCancelledAssignment(tx: EbTransaction, engagementId: string, assignmentId: string, reason: string): Promise<void> {
+  await retireExecutionRoster(tx, engagementId, assignmentId);
+  await closeFindingCandidateForAssignment(tx, engagementId, assignmentId, "dismissed", reason);
+}
+
 export async function closeFindingCandidateForAssignment(tx: EbTransaction, engagementId: string, retestAssignmentId: string, disposition: EbFindingCandidateDisposition, reason: string): Promise<string[]> {
   const rows = await tx.sql.all<{ candidate_id: string }>("SELECT candidate_id FROM eb_finding_candidates WHERE engagement_id=? AND retest_assignment_id=? AND status<>'closed' ORDER BY created_at,candidate_id", engagementId, retestAssignmentId);
   for (const row of rows) await closeRegisteredCandidate(tx, engagementId, row.candidate_id, undefined, disposition, reason);

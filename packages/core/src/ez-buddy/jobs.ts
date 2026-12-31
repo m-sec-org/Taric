@@ -1,4 +1,5 @@
 import { assertCurrentProductPlan } from "./engagement.js";
+import { isTargetAssignmentJobKind } from "./job-kinds.js";
 import { bindProviderJob } from "./provider-budget.js";
 import { credentialMetadata } from "./credentials.js";
 import type { EbPrincipal, EbFence, EbJobExecution, EbJobEnqueueRequest, EbJobCommitRequest, EbAssignmentCreateRequest, EbTaskManifest, JsonObject, JsonValue } from "@taric/schemas";
@@ -37,22 +38,8 @@ export async function enqueueJob(tx: EbTransaction, principal: EbPrincipal, requ
   if (prior) return prior;
   await requireControl(tx.sql, principal.engagementId, principal.id);
   const role = Object.hasOwn(PROCESSING_ROLES, request.kind) ? PROCESSING_ROLES[request.kind as keyof typeof PROCESSING_ROLES] : undefined;
-  if (!role) throw new DomainError("authorization_error", "该任务种类没有行政处理权限，Solver 必须经过分派");
+  if (!role || request.kind === "retester") throw new DomainError("authorization_error", "该任务种类没有行政处理权限，Solver 与 Retester 必须经过正式分派");
   if (request.inputDigest !== inputDigest(request.input)) throw new DomainError("validation_error", "冻结输入摘要不符");
-  if (request.kind === "retester") {
-    const isolation = request.input.isolation;
-    if (
-      !isolation
-      || typeof isolation !== "object"
-      || Array.isArray(isolation)
-      || (isolation as JsonObject).isolationProfile !== "clean_verify"
-      || (isolation as JsonObject).inheritCookies !== false
-      || (isolation as JsonObject).inheritSession !== false
-      || (isolation as JsonObject).inheritFilesystem !== false
-    ) {
-      throw new DomainError("validation_error", "Retester 任务必须声明 clean_verify 零前置继承隔离策略");
-    }
-  }
   const job = await insertJob(tx, principal, request.kind, request.input, request.budget, { title: "行政处理任务", acceptance_criteria: ["按批准来源和策略完成处理"] });
   await tx.sql.run("INSERT INTO eb_processing_bindings(job_id,work_item_id,authorization_ref,role) VALUES(?,?,?,?)", job.job_id, job.work_item_id, request.processingAuthorizationRef, role);
   await validateJobProcessingBinding(tx, principal, job);
@@ -61,6 +48,7 @@ export async function enqueueJob(tx: EbTransaction, principal: EbPrincipal, requ
 }
 
 const TERMINAL_SOLVER_ASSIGNMENT_PHASES = new Set(["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"]);
+export { isTargetAssignmentJobKind } from "./job-kinds.js";
 type AssignmentRow = { assignment_id: string; engagement_id: string; job_id: string; scope_revision: string; deadline_at: string; task_manifest: string; control_revision: number; phase: string };
 async function record(sql: AuthoritySqlDriver, engagementId: string, id: string, kind: string): Promise<JsonObject> {
   const row = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=? AND kind=?", id, engagementId, kind);
@@ -88,7 +76,16 @@ export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: 
   if (roe.version !== revision.roe_artifact_version || roe.content_hash !== revision.roe_content_hash) throw new DomainError("stale_version", "分派授权正文摘要或版本已失效");
   const manifest = await record(sql, engagementId, taskManifest.coverageManifestRef, "coverage_manifest");
   if (manifest.scope_revision_ref !== scopeRevision || manifest.policy_digest !== revision.policy_digest) throw new DomainError("stale_version", "覆盖清单与固定范围不符");
-  if (taskManifest.species === "adaptive") {
+  if (taskManifest.species === "retester") {
+    // Retester 分派：零静态覆盖单元，assetScope 冻结复测资产，retest 由 FindingCandidate 投影，rosterName 由 Authority 唯一分配。
+    if (!Array.isArray(taskManifest.coverageCellRefs) || taskManifest.coverageCellRefs.length !== 0) throw new DomainError("validation_error", "retester 分派不能绑定静态覆盖单元");
+    if (!Array.isArray(taskManifest.assetScope) || taskManifest.assetScope.length !== 1) throw new DomainError("validation_error", "retester 分派必须冻结唯一复测资产");
+    const currentScope = await sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? AND scope_revision=?", engagementId, scopeRevision);
+    const scopeAssetIds = currentScope ? JSON.parse(currentScope.body).assetIds as string[] : [];
+    await record(sql, engagementId, taskManifest.assetScope[0]!, "resource");
+    if (!Array.isArray(scopeAssetIds) || !scopeAssetIds.includes(taskManifest.assetScope[0]!)) throw new DomainError("authorization_error", "retester 复测资产不在当前范围修订内");
+    if (!taskManifest.retest || typeof taskManifest.retest.candidateId !== "string" || !taskManifest.rosterName?.trim()) throw new DomainError("validation_error", "retester 分派缺少复测输入或花名册名");
+  } else if (taskManifest.species === "adaptive") {
     if (!Array.isArray(taskManifest.coverageCellRefs) || taskManifest.coverageCellRefs.length !== 0) throw new DomainError("validation_error", "adaptive 分派不能绑定静态覆盖单元");
     if (!Array.isArray(taskManifest.assetScope) || taskManifest.assetScope.length === 0) throw new DomainError("validation_error", "adaptive 分派必须冻结非空 assetScope");
     const currentScope = await sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? AND scope_revision=?", engagementId, scopeRevision);
@@ -140,7 +137,7 @@ export async function createAssignment(
   tx: EbTransaction,
   principal: EbPrincipal,
   request: EbAssignmentCreateRequest,
-  options?: { skipConcurrencyCheck?: boolean },
+  options?: { skipConcurrencyCheck?: boolean; jobKind?: "solver" | "retester" },
 ): Promise<JsonObject> {
   const prior = await priorRequest(tx, principal, "eb.assignment.create", request);
   if (prior) return prior;
@@ -157,14 +154,14 @@ export async function createAssignment(
         if (tx.sql.backend === "postgresql") {
           await tx.sql.get("SELECT pg_advisory_xact_lock(hashtextextended(?,0)) AS locked", `eb-capacity:${principal.engagementId}`);
         }
-        const solverJobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=? AND kind='solver'", principal.engagementId);
+        const solverJobs = await tx.sql.all<JobRow>("SELECT * FROM eb_jobs WHERE engagement_id=? AND kind IN ('solver','retester')", principal.engagementId);
         const occupied = await countOccupiedSolverJobs(tx.sql, principal.engagementId, solverJobs);
         if (occupied + 1 > limit) throw new DomainError("conflict", "分派并发容量不足");
       }
     }
   }
   const input: JsonObject = { taskManifest: request.taskManifest, scopeRevision: request.scopeRevision, deadlineAt: request.deadlineAt };
-  const job = await insertJob(tx, principal, "solver", input, request.budget, { title: request.taskManifest.title, goal: request.taskManifest.objective, acceptance_criteria: request.taskManifest.acceptanceCriteria, scope_ref: revision.scope_ref, scope_revision_ref: request.scopeRevision, policy_digest: revision.policy_digest });
+  const job = await insertJob(tx, principal, options?.jobKind ?? "solver", input, request.budget, { title: request.taskManifest.title, goal: request.taskManifest.objective, acceptance_criteria: request.taskManifest.acceptanceCriteria, scope_ref: revision.scope_ref, scope_revision_ref: request.scopeRevision, policy_digest: revision.policy_digest });
   await bindProviderJob(tx, principal, job, request.processingAuthorizationRef);
   const assignmentId = uuidv7();
   await tx.sql.run("INSERT INTO eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision,revision) VALUES(?,?,?,?,?,?,?,?)", assignmentId, job.job_id, principal.engagementId, request.scopeRevision, request.deadlineAt, JSON.stringify(request.taskManifest), control.revision, control.revision);
@@ -188,7 +185,7 @@ export async function claimJobWorkRun(tx: EbTransaction, principal: EbPrincipal,
   if (job.status === "cancelled") throw new DomainError("conflict", "已取消任务不能重新领取");
   if (job.status === "deferred_queued") throw new DomainError("conflict", "排队等待并发槽位的分派尚未就绪（deferred_queued）");
   if (job.next_attempt_at && job.next_attempt_at > await tx.sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
-  const assignment = job.kind === "solver" ? await validateSolverJob(tx.sql, job) : undefined;
+  const assignment = isTargetAssignmentJobKind(job.kind) ? await validateSolverJob(tx.sql, job) : undefined;
   if (!assignment) await validateJobProcessingBinding(tx, principal, job);
   if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1" && job.active_run_ref) throw new DomainError("stale_version", "正式规划任务不能重新领取旧执行");
   const active = job.active_run_ref ? await transactionStore(tx).getWorkRun(job.active_run_ref) : undefined;
@@ -207,7 +204,7 @@ export async function validateExecution(tx: EbTransaction, principal: EbPrincipa
   if (job.engagement_id !== principal.engagementId || job.kind !== execution.kind || job.work_item_id !== execution.workItemId || execution.fence.workItemId !== execution.workItemId || job.input_digest !== inputDigest(execution.input)) throw new DomainError("stale_version", "提交执行与冻结任务类别或输入不符");
   await tx.assertFence(principal, execution.fence, job.input_digest);
   await requireControl(tx.sql, principal.engagementId, principal.id);
-  if (job.kind === "solver") await validateSolverJob(tx.sql, job);
+  if (isTargetAssignmentJobKind(job.kind)) await validateSolverJob(tx.sql, job);
   else await validateJobProcessingBinding(tx, principal, job);
   return job;
 }
@@ -280,7 +277,7 @@ export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: strin
     if (active && !["completed", "failed", "cancelled", "lost"].includes(active.status) && active.lease_expires_at <= await sql.now()) await requireReclaimCleanup(sql, job.active_run_ref);
     if (active && (!["failed", "cancelled"].includes(active.status) && job.active_run_ref !== runId || active.status === "completed" || active.status === "lost")) throw new DomainError("conflict", "当前任务只能接管未终结的原执行");
   }
-  if (job.kind === "solver") await validateSolverJob(sql, job);
+  if (isTargetAssignmentJobKind(job.kind)) await validateSolverJob(sql, job);
   else await validateProcessingBinding(sql, job, hostId);
   return { job, managerEpoch: control.manager_epoch, recoveryIncarnation: control.recovery_incarnation, supervisorIncarnation: control.supervisor_incarnation };
 }
@@ -310,8 +307,8 @@ function isModelAuditBoardJob(job: JobRow): boolean {
 export async function finishJobClaim(sql: AuthoritySqlDriver, job: JobRow, runId: string): Promise<void> {
   await requireNewExecution(sql, job.engagement_id);
   await bindJobRun(sql, job.job_id, runId);
-  const assignment = job.kind === "solver" ? await validateSolverJob(sql, job) : undefined;
-  const control = await requireNewExecution(sql, job.engagement_id, undefined, job.kind === "solver" || job.kind === "retester");
+  const assignment = isTargetAssignmentJobKind(job.kind) ? await validateSolverJob(sql, job) : undefined;
+  const control = await requireNewExecution(sql, job.engagement_id, undefined, isTargetAssignmentJobKind(job.kind));
   // 启动门关闭时的行政处理、宿主进程内候选消费作业与宿主机直通 board 作业无物理 Worker，不写 launch effect；
   // 具备批准 Provider 绑定的 model_audit 作业经 WorkerChannel + inherit_readonly 运行，必须写持久 launch effect。
   const isHostDirectBoardJob = job.kind === "board"

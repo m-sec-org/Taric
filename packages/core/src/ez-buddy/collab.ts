@@ -22,7 +22,7 @@ import { priorRequest, rememberRequest } from "./processing-authorization.js";
 const ALLOWED_ROSTER_TRANSITIONS: Record<EbRosterMemberState, readonly EbRosterMemberState[]> = {
   waiting: ["working", "retired"],
   queued: ["working", "retired"],
-  working: ["waiting", "waiting_approval", "settling", "stopped", "retired"],
+  working: ["waiting", "waiting_approval", "waiting_continuation", "settling", "stopped", "retired"],
   waiting_approval: ["working", "settling", "stopped"],
   waiting_continuation: ["queued", "retired"],
   settling: ["waiting_continuation", "retired"],
@@ -403,4 +403,16 @@ export async function queryRosterMembers(
     engagementId: principal.engagementId,
     members: rows.map(projectRosterRow),
   };
+}
+
+/** 执行成员提交终态报告进入审核：绑定该分派的 Solver/Retester 花名册成员置为 waiting_continuation（幂等，仅 Authority 事务内调用）。 */
+export async function markExecutionRosterWaitingContinuation(tx: EbTransaction, engagementId: string, assignmentId: string): Promise<void> {
+  const now = await tx.sql.now();
+  await tx.sql.run("UPDATE eb_roster_members SET state='waiting_continuation',revision=revision+1,updated_at=? WHERE engagement_id=? AND assignment_id=? AND role_kind IN ('solver','retester') AND state IN ('queued','working','waiting')", now, engagementId, assignmentId);
+}
+
+/** Authority 统一掌握执行花名册终态：结案/移交/取消/崩溃收敛时把绑定该分派的 Solver/Retester 成员置为 retired（幂等，仅 Authority 事务内调用）。 */
+export async function retireExecutionRoster(tx: EbTransaction, engagementId: string, assignmentId: string): Promise<void> {
+  const now = await tx.sql.now();
+  await tx.sql.run("UPDATE eb_roster_members SET state='retired',revision=revision+1,updated_at=? WHERE engagement_id=? AND assignment_id=? AND role_kind IN ('solver','retester') AND state<>'retired'", now, engagementId, assignmentId);
 }
