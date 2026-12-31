@@ -105,7 +105,7 @@ test("dispatch_adaptive_batch 逐片原子槽位预留与排队且不超卖并�
   });
 });
 
-test("stop_assignment、stop_work_group 与 switch_model_profile 合同与检查点边界校验", async () => {
+test("stop_assignment 与 stop_work_group 合同与检查点边界校验", async () => {
   await withEbAuthority(async (f: any) => {
     const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 3, assetCount: 1 });
     const assetId = p.assets.assets[0].assetId;
@@ -157,62 +157,6 @@ test("stop_assignment、stop_work_group 与 switch_model_profile 合同与检查
     });
     await stopPlannerAndResetSchedule(f, p, stopGrp.request.execution, stopGrpReceipt.currentControlRevision);
 
-    // 切至 waiting 检查点后允许 switch_model_profile
-    await f.dispatch("eb.roster.upsert", p.host, {
-      engagementId: p.engagementId,
-      requestId: uuidv7(),
-      name: "worker-a",
-      roleKind: "solver",
-      state: "waiting",
-      workGroupId: "wg-s",
-      assignmentId: null,
-      currentNodeId: null,
-      modelProfileRef: "solver-fast",
-    });
-    const okSwitch = await prepareDecisionFor(f, p, "switch_model_profile", {
-      content: {
-        kind: "switch_model_profile",
-        targets: [],
-        reason: "检查点切换档位",
-        rosterName: "worker-a",
-        targetModelProfileRef: "solver-deep",
-        checkpointRef: "ckpt-1",
-      },
-    });
-    const okReceipt = await f.dispatch("eb.planner.commit", p.host, okSwitch.request);
-    expect(okReceipt.effect).toMatchObject({
-      kind: "model_profile_switched",
-      rosterName: "worker-a",
-      previousModelProfileRef: "solver-fast",
-      targetModelProfileRef: "solver-deep",
-      memberRevision: 2,
-    });
-    await stopPlannerAndResetSchedule(f, p, okSwitch.request.execution, okReceipt.currentControlRevision);
-
-    // switch_model_profile 在 working 状态被拒绝（推进控制修订避免命中上一 semanticDigest）
-    await f.dispatch("eb.roster.upsert", p.host, {
-      engagementId: p.engagementId,
-      requestId: uuidv7(),
-      name: "worker-a",
-      roleKind: "solver",
-      state: "working",
-      workGroupId: "wg-s",
-      assignmentId: null,
-      currentNodeId: null,
-      modelProfileRef: "solver-deep",
-    });
-    await f.driver.run("DELETE FROM eb_planner_semantics WHERE engagement_id=?", p.engagementId);
-    const badSwitch = await prepareDecisionFor(f, p, "switch_model_profile", {
-      content: {
-        kind: "switch_model_profile",
-        targets: [],
-        reason: "尝试回合中切换模型",
-        rosterName: "worker-a",
-        targetModelProfileRef: "solver-fast",
-        checkpointRef: "ckpt-2",
-      },
-    });
-    await expect(f.dispatch("eb.planner.commit", p.host, badSwitch.request)).rejects.toMatchObject({ code: "conflict" });
   });
 });
 
@@ -306,55 +250,6 @@ test("I3: dispatch_adaptive_batch 在 clamp 软上限下仍先核验 solverCap �
     }, queued);
     await expect(f.dispatch("eb.planner.commit", p.host, request)).rejects.toMatchObject({ code: "conflict" });
     expect(await f.driver.get("SELECT COUNT(*) AS count FROM eb_assignments")).toEqual({ count: 0 });
-  });
-});
-
-test("I4: switch_model_profile 拒绝与花名册成员当前绑定不一致的 assignmentId", async () => {
-  await withEbAuthority(async (f: any) => {
-    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 3, assetCount: 1 });
-    const batch = await prepareDecisionFor(f, p, "dispatch_adaptive_batch", {
-      content: {
-        kind: "dispatch_adaptive_batch",
-        targets: [],
-        reason: "创建分派用于验证 assignmentId 绑定一致性",
-        ...groupFields("wg-bind", [makeShard(p.assets.assets[0].assetId, 0)]),
-        shards: [makeShard(p.assets.assets[0].assetId, 0)],
-      },
-    }, queued);
-    const batchReceipt = await f.dispatch("eb.planner.commit", p.host, batch.request);
-    await stopPlannerAndResetSchedule(f, p, batch.request.execution, batchReceipt.currentControlRevision);
-    const assignmentId = batchReceipt.effect.shards[0].assignmentId;
-
-    await f.dispatch("eb.roster.upsert", p.host, {
-      engagementId: p.engagementId,
-      requestId: uuidv7(),
-      name: "worker-bind",
-      roleKind: "solver",
-      state: "waiting",
-      workGroupId: null,
-      assignmentId: null,
-      currentNodeId: null,
-      modelProfileRef: "solver-fast",
-    });
-    const mismatched = await prepareDecisionFor(f, p, "switch_model_profile", {
-      content: {
-        kind: "switch_model_profile",
-        targets: [],
-        reason: "提交不匹配的 assignmentId 应拒绝",
-        rosterName: "worker-bind",
-        targetModelProfileRef: "solver-deep",
-        checkpointRef: "ckpt-mismatch",
-        assignmentId,
-      },
-    });
-    await expect(f.dispatch("eb.planner.commit", p.host, mismatched.request)).rejects.toMatchObject({
-      code: "conflict",
-    });
-    const member = await f.driver.get<{ model_profile_ref: string; revision: number }>(
-      "SELECT model_profile_ref,revision FROM eb_roster_members WHERE engagement_id=? AND name='worker-bind'",
-      p.engagementId,
-    );
-    expect(member).toEqual({ model_profile_ref: "solver-fast", revision: 1 });
   });
 });
 

@@ -225,10 +225,15 @@ async function readContext(tx: EbTransaction, principal: EbPrincipal, sessionId:
   await ensureHistorySession(tx, principal, sessionId);
   const head = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_context_heads WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
   if (!head) { const empty: JsonValue[] = []; return { sessionId, revision: 0, digest: digest(empty), sourceWatermark: 0, messages: empty }; }
-  const row = await tx.sql.get<ContextRevisionStorageRow>("SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", principal.engagementId, sessionId, head.revision);
+  return readContextRevision(tx, principal.engagementId, sessionId, head.revision);
+}
+
+/** 读取并核验指定会话修订（head 或历史 revision）的上下文原文：标识、摘要或原文损坏一律 fail-closed；eb.checkpoint.get 据此按检查点回读历史修订而非 head。 */
+export async function readContextRevision(tx: EbTransaction, engagementId: string, sessionId: string, revision: number): Promise<EbContextQueryResult> {
+  const row = await tx.sql.get<ContextRevisionStorageRow>("SELECT body,body_compressed,storage_encoding FROM eb_context_revisions WHERE engagement_id=? AND session_id=? AND revision=?", engagementId, sessionId, revision);
   if (!row) throw new DomainError("conflict", "上下文指针缺少对应修订原文");
   const body = await decodeContextRevisionRow(row) as { sessionId: string; revision: number; sourceWatermark: number; digest: string; messages: JsonValue[]; summaryManifestId?: string; originalEventIds?: string[] };
-  if (body.sessionId !== sessionId || body.revision !== head.revision || !Array.isArray(body.messages) || !/^sha256:[a-f0-9]{64}$/.test(body.digest)) throw new DomainError("conflict", "上下文修订原文损坏");
+  if (body.sessionId !== sessionId || body.revision !== revision || !Array.isArray(body.messages) || !/^sha256:[a-f0-9]{64}$/.test(body.digest)) throw new DomainError("conflict", "上下文修订原文损坏");
   assertJsonValue(body.messages);
   if (body.digest !== digest(body.messages)) throw new DomainError("conflict", "上下文修订摘要不一致");
   if (body.summaryManifestId !== undefined && !body.summaryManifestId.trim()) throw new DomainError("conflict", "上下文摘要标识无效");

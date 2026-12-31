@@ -1,4 +1,4 @@
-import type { Asset, AssetInput, CommitScopeInput, CommitTestPlanInput, EbPrincipal, EngagementRecord, EbScopeRevision, TestItem, TestPlanRevision, JsonValue } from "@taric/schemas";
+import type { Asset, AssetInput, CommitScopeInput, CommitTestPlanInput, EbPrincipal, EngagementRecord, EbScopeRevision, ProviderApproval, TestItem, TestPlanRevision, JsonValue } from "@taric/schemas";
 import type { EzBuddyConfiguration } from "./types.js";
 import type { ArtifactContentStore } from "../artifact-content-store.js";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -144,13 +144,26 @@ export async function commitPlan(tx: EbTransaction, actor: EbPrincipal, input: C
   const deadline = Date.parse(input.revision.budgets.deadlineAt);
   if (deadline <= Date.parse(await tx.sql.now()) || deadline > Date.parse(scope.validUntil!)) throw new DomainError("validation_error", "计划期限超出范围有效期");
   // 缺省批准与每个角色键控批准都必须与部署批准清单逐字段一致（B3-6 异构档位），并按角色持久化各自费率。
-  const planApprovals = [input.revision.providerApproval, ...Object.values(input.revision.providerApprovals ?? {})];
-  const approvedEntries = planApprovals.map((approval) => {
+  const approvedEntryFor = (approval: ProviderApproval) => {
     const approved = config?.approvedProviders?.find((provider) => provider.approvalRef === approval.approvalRef);
     if (!approved || approved.modelDigest !== approval.modelDigest || approved.endpointDigest !== approval.endpointDigest || approved.rateVersion !== approval.rateVersion || approved.currency !== approval.currency || approved.contextLimit !== approval.contextLimit || approved.maxOutputTokens !== approval.maxOutputTokens || approved.thinking !== approval.thinking || input.revision.budgets.currency !== approved.currency || !Number.isSafeInteger(approved.rates.inputMicrosPerMillion) || !Number.isSafeInteger(approved.rates.outputMicrosPerMillion) || approved.rates.inputMicrosPerMillion < 0 || approved.rates.outputMicrosPerMillion < 0) throw new DomainError("authorization_error", "计划模型或费率不在可信部署批准清单中");
     if (Object.values(approved.rates).length !== 4 || Object.values(approved.rates).some(rate => !Number.isSafeInteger(rate) || rate < 0)) throw new DomainError("authorization_error", "批准价格必须是非负安全整数");
     return approved;
+  };
+  const approvedEntries = [input.revision.providerApproval, ...Object.values(input.revision.providerApprovals ?? {})].map(approvedEntryFor);
+  // §7.2 异构模型档位：档位键控批准同样逐字段对照部署批准清单；档位的摘要与费率版本必须与其批准一致，输出/输入上限不得超过批准
+  const modelProfiles = input.revision.modelProfiles ?? [];
+  if (new Set(modelProfiles.map(profile => profile.profileId)).size !== modelProfiles.length) throw new DomainError("validation_error", "模型档位 profileId 重复");
+  const profileApprovals = Object.entries(input.revision.providerApprovalsByProfile ?? {}).map(([profileId, approval]) => {
+    if (!modelProfiles.some(profile => profile.profileId === profileId)) throw new DomainError("validation_error", "档位批准引用了未声明的模型档位");
+    return [profileId, approvedEntryFor(approval)] as const;
   });
+  const profileApproved: Record<string, (typeof profileApprovals)[number][1]> = Object.fromEntries(profileApprovals);
+  for (const profile of modelProfiles) {
+    const bound = profileApproved[profile.profileId] ?? approvedEntryFor(input.revision.providerApproval);
+    if (profile.modelDigest !== bound.modelDigest || profile.rateVersion !== bound.rateVersion) throw new DomainError("authorization_error", "模型档位的模型摘要或费率版本与批准不符");
+    if (profile.maxInputTokens > bound.contextLimit || profile.maxOutputTokens > bound.maxOutputTokens) throw new DomainError("validation_error", "模型档位的输入或输出上限超过批准值");
+  }
   const approved = approvedEntries[0]!;
   if (input.revision.priorities.some(p => !input.revision.testItemIds.includes(p.testItemId))) throw new DomainError("validation_error", "优先级引用了计划外测试项");
   const assetVersions: Record<string, number> = {}, testItemVersions: Record<string, number> = {};
@@ -162,9 +175,10 @@ export async function commitPlan(tx: EbTransaction, actor: EbPrincipal, input: C
   }
   // 费率只能来自部署批准清单：丢弃输入携带的 providerRates / providerRatesByRole，按角色批准逐个写入已批准费率。
   const keyedRoles = Object.keys(input.revision.providerApprovals ?? {});
-  const { providerRates: _inputRates, providerRatesByRole: _inputRatesByRole, ...revision } = input.revision as CommitTestPlanInput["revision"] & Partial<Pick<TestPlanRevision, "providerRates" | "providerRatesByRole">>;
+  const { providerRates: _inputRates, providerRatesByRole: _inputRatesByRole, providerRatesByProfile: _inputRatesByProfile, ...revision } = input.revision as CommitTestPlanInput["revision"] & Partial<Pick<TestPlanRevision, "providerRates" | "providerRatesByRole" | "providerRatesByProfile">>;
   const providerRatesByRole = Object.fromEntries(approvedEntries.slice(1).map((entry, index) => [keyedRoles[index]!, { ...entry.rates }]));
-  const plan = { ...revision, providerRates: { ...approved.rates }, providerRatesByRole, planRevision: uuidv7(), scopeRevision: scope.scopeRevision, assetVersions, testItemVersions };
+  const providerRatesByProfile = Object.fromEntries(profileApprovals.map(([profileId, entry]) => [profileId, { ...entry.rates }]));
+  const plan = { ...revision, ...(profileApprovals.length ? { providerRatesByProfile } : {}), providerRates: { ...approved.rates }, providerRatesByRole, planRevision: uuidv7(), scopeRevision: scope.scopeRevision, assetVersions, testItemVersions };
   await tx.sql.run("INSERT INTO eb_test_plans(plan_revision,engagement_id,body) VALUES(?,?,?)", plan.planRevision, actor.engagementId, JSON.stringify(plan));
   metadata.currentPlanRevision = plan.planRevision;
   return { plan };

@@ -1,8 +1,9 @@
-import type { EbPrincipal, EbCheckpointCommitRequest, EbCheckpointLatestRequest, JsonObject, JsonValue } from "@taric/schemas";
+import type { EbPrincipal, EbCheckpointCommitRequest, EbCheckpointGetRequest, EbCheckpointLatestRequest, JsonObject, JsonValue } from "@taric/schemas";
 import type { AuthorityStore } from "../store.js";
 import type { EbTransaction } from "./transaction.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 import { canonicalJson, digest } from "./digest.js";
+import { readContextRevision } from "./history.js";
 
 /** 单份检查点严格上限：64 KiB（canonical JSON 字节）。 */
 export const CHECKPOINT_MAX_BYTES = 65_536;
@@ -88,4 +89,35 @@ export async function latestEbCheckpoint(tx: EbTransaction, principal: EbPrincip
   const content = checkpointContentOf(saved);
   const recomputed = digest(content);
   return { found: true, runId: input.runId, checkpointRef: row.checkpoint_id, generation: row.generation, checkpoint: content, digest: recomputed, verified: typeof saved.checkpoint_digest === "string" && saved.checkpoint_digest === recomputed, createdAt: row.created_at };
+}
+
+type RelayBinding = { predecessor_run_id: string; decision: string; checkpoint_id: string | null };
+
+/**
+ * eb.checkpoint.get：接力后继 Run 按检查点读取历史上下文修订（而非 head）。
+ * 调用方必须是该 relay 登记的 successorJobId 且 checkpointRef 与登记一致；按检查点 context_manifest.adapter_manifest 记录的
+ * sessionId / contextRevision / contextDigest 从 eb_context_revisions 精确读取并复核摘要，返回已验证的脱敏上下文。
+ */
+export async function getEbCheckpoint(tx: EbTransaction, principal: EbPrincipal, input: EbCheckpointGetRequest): Promise<JsonObject> {
+  if (principal.role !== "host") throw new DomainError("authorization_error", "检查点读取只能由批准宿主代理");
+  if (principal.engagementId !== input.engagementId) throw new DomainError("authorization_error", "检查点读取身份与项目绑定不符");
+  const relay = await tx.sql.get<RelayBinding>("SELECT predecessor_run_id,decision,checkpoint_id FROM eb_run_relays WHERE engagement_id=? AND successor_job_id=?", input.engagementId, input.successorJobId);
+  if (!relay || relay.decision !== "relay" || relay.checkpoint_id !== input.checkpointRef) throw new DomainError("authorization_error", "检查点读取未被接力登记授权");
+  const row = await tx.sql.get<{ run_id: string; generation: number; body: string; created_at: string }>("SELECT run_id,generation,body,created_at FROM checkpoints WHERE checkpoint_id=?", input.checkpointRef);
+  if (!row || row.run_id !== relay.predecessor_run_id) throw new DomainError("conflict", "检查点不存在或不属于接力前身 Run");
+  const saved = JSON.parse(row.body) as JsonObject;
+  const content = checkpointContentOf(saved);
+  const recomputed = digest(content);
+  if (typeof saved.checkpoint_digest === "string" && saved.checkpoint_digest !== recomputed) throw new DomainError("conflict", "检查点摘要与持久化内容不符");
+  const adapter = (content.context_manifest as JsonObject | undefined)?.adapter_manifest as JsonObject | undefined;
+  const sessionId = adapter?.sessionId, revision = adapter?.contextRevision, contextDigest = adapter?.contextDigest;
+  if (typeof sessionId !== "string" || !sessionId || !Number.isSafeInteger(revision) || (revision as number) < 0 || typeof contextDigest !== "string") throw new DomainError("conflict", "检查点未记录上下文修订定位");
+  const context = await readContextRevision(tx, input.engagementId, sessionId, revision as number);
+  if (context.digest !== contextDigest) throw new DomainError("conflict", "检查点上下文摘要与历史修订不符");
+  const completedSteps = Array.isArray(content.completed_steps) ? content.completed_steps.filter((step): step is string => typeof step === "string") : [];
+  return {
+    engagementId: input.engagementId, checkpointRef: input.checkpointRef, successorJobId: input.successorJobId, predecessorRunId: relay.predecessor_run_id,
+    generation: row.generation, digest: recomputed, verified: true, sessionId, contextRevision: context.revision, contextDigest: context.digest,
+    sourceWatermark: context.sourceWatermark, context, completedSteps, checkpoint: content, createdAt: row.created_at,
+  } as JsonObject;
 }

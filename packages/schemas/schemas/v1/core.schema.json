@@ -2388,6 +2388,21 @@
               "type": "boolean"
             }
           }
+        },
+        "modelProfiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/ebModelProfile"
+          }
+        },
+        "providerApprovalsByProfile": {
+          "type": "object",
+          "maxProperties": 8,
+          "additionalProperties": {
+            "$ref": "#/$defs/ebProviderApproval"
+          }
         }
       },
       "required": [
@@ -2817,6 +2832,57 @@
             "allowPositiveLeadRetest": {
               "type": "boolean"
             }
+          }
+        },
+        "modelProfiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/ebModelProfile"
+          }
+        },
+        "providerApprovalsByProfile": {
+          "type": "object",
+          "maxProperties": 8,
+          "additionalProperties": {
+            "$ref": "#/$defs/ebProviderApproval"
+          }
+        },
+        "providerRatesByProfile": {
+          "type": "object",
+          "maxProperties": 8,
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "inputMicrosPerMillion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "outputMicrosPerMillion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cacheReadMicrosPerMillion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cacheWriteMicrosPerMillion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "inputMicrosPerMillion",
+              "outputMicrosPerMillion",
+              "cacheReadMicrosPerMillion",
+              "cacheWriteMicrosPerMillion"
+            ],
+            "additionalProperties": false
           }
         }
       },
@@ -6920,6 +6986,57 @@
               "type": "boolean"
             }
           }
+        },
+        "modelProfiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/ebModelProfile"
+          }
+        },
+        "providerApprovalsByProfile": {
+          "type": "object",
+          "maxProperties": 8,
+          "additionalProperties": {
+            "$ref": "#/$defs/ebProviderApproval"
+          }
+        },
+        "providerRatesByProfile": {
+          "type": "object",
+          "maxProperties": 8,
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "inputMicrosPerMillion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "outputMicrosPerMillion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cacheReadMicrosPerMillion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cacheWriteMicrosPerMillion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "inputMicrosPerMillion",
+              "outputMicrosPerMillion",
+              "cacheReadMicrosPerMillion",
+              "cacheWriteMicrosPerMillion"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
@@ -7656,6 +7773,13 @@
               "verdict"
             ]
           }
+        },
+        "latestCheckpointRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
         }
       },
       "required": [
@@ -9014,8 +9138,7 @@
             "dispose_leads",
             "dispatch_adaptive_batch",
             "stop_assignment",
-            "stop_work_group",
-            "switch_model_profile"
+            "stop_work_group"
           ]
         },
         "targets": {
@@ -9211,12 +9334,6 @@
           "minimum": 1,
           "maximum": 8
         },
-        "targetModelProfileRef": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "\\S"
-        },
         "checkpointRef": {
           "type": "string",
           "minLength": 1,
@@ -9327,6 +9444,18 @@
                 "minItems": 1,
                 "maxItems": 100,
                 "uniqueItems": true
+              },
+              "modelProfileRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "checkpointRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
               }
             },
             "required": [
@@ -9531,7 +9660,6 @@
               "priorEvidenceRefs": false,
               "contextIds": false,
               "budget": false,
-              "modelProfileRef": false,
               "forkSource": false,
               "positiveTargetCellRefs": false
             }
@@ -9693,54 +9821,8 @@
           "if": {
             "properties": {
               "kind": {
-                "const": "switch_model_profile"
-              }
-            },
-            "required": [
-              "kind"
-            ]
-          },
-          "then": {
-            "properties": {
-              "targets": {
-                "type": "array",
-                "maxItems": 0
-              },
-              "rosterName": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 64,
-                "pattern": "\\S"
-              },
-              "targetModelProfileRef": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128,
-                "pattern": "\\S"
-              },
-              "checkpointRef": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256,
-                "pattern": "\\S"
-              },
-              "assignmentId": {
-                "$ref": "#/$defs/uuidV7"
-              }
-            },
-            "required": [
-              "rosterName",
-              "targetModelProfileRef",
-              "checkpointRef"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "kind": {
                 "not": {
-                  "const": "switch_model_profile"
+                  "const": "continue_assignment"
                 }
               }
             },
@@ -9750,7 +9832,6 @@
           },
           "then": {
             "properties": {
-              "targetModelProfileRef": false,
               "checkpointRef": false
             }
           }
@@ -9760,10 +9841,7 @@
             "properties": {
               "kind": {
                 "not": {
-                  "enum": [
-                    "dispatch_adaptive",
-                    "switch_model_profile"
-                  ]
+                  "const": "dispatch_adaptive"
                 }
               }
             },
@@ -9805,10 +9883,7 @@
             "properties": {
               "kind": {
                 "not": {
-                  "enum": [
-                    "stop_assignment",
-                    "switch_model_profile"
-                  ]
+                  "const": "stop_assignment"
                 }
               }
             },
@@ -9841,6 +9916,28 @@
           "then": {
             "properties": {
               "settlementRounds": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "dispatch_adaptive",
+                    "continue_assignment"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "modelProfileRef": false
             }
           }
         }
@@ -10128,8 +10225,7 @@
             "dispose_leads",
             "dispatch_adaptive_batch",
             "stop_assignment",
-            "stop_work_group",
-            "switch_model_profile"
+            "stop_work_group"
           ]
         },
         "targets": {
@@ -10320,12 +10416,6 @@
           "minimum": 1,
           "maximum": 8
         },
-        "targetModelProfileRef": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "\\S"
-        },
         "checkpointRef": {
           "type": "string",
           "minLength": 1,
@@ -10426,6 +10516,18 @@
                 "minItems": 1,
                 "maxItems": 100,
                 "uniqueItems": true
+              },
+              "modelProfileRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "checkpointRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
               }
             },
             "required": [
@@ -10630,7 +10732,6 @@
               "priorEvidenceRefs": false,
               "contextIds": false,
               "budget": false,
-              "modelProfileRef": false,
               "forkSource": false,
               "positiveTargetCellRefs": false
             }
@@ -10792,54 +10893,8 @@
           "if": {
             "properties": {
               "kind": {
-                "const": "switch_model_profile"
-              }
-            },
-            "required": [
-              "kind"
-            ]
-          },
-          "then": {
-            "properties": {
-              "targets": {
-                "type": "array",
-                "maxItems": 0
-              },
-              "rosterName": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 64,
-                "pattern": "\\S"
-              },
-              "targetModelProfileRef": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128,
-                "pattern": "\\S"
-              },
-              "checkpointRef": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256,
-                "pattern": "\\S"
-              },
-              "assignmentId": {
-                "$ref": "#/$defs/uuidV7"
-              }
-            },
-            "required": [
-              "rosterName",
-              "targetModelProfileRef",
-              "checkpointRef"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "kind": {
                 "not": {
-                  "const": "switch_model_profile"
+                  "const": "continue_assignment"
                 }
               }
             },
@@ -10849,7 +10904,6 @@
           },
           "then": {
             "properties": {
-              "targetModelProfileRef": false,
               "checkpointRef": false
             }
           }
@@ -10859,10 +10913,7 @@
             "properties": {
               "kind": {
                 "not": {
-                  "enum": [
-                    "dispatch_adaptive",
-                    "switch_model_profile"
-                  ]
+                  "const": "dispatch_adaptive"
                 }
               }
             },
@@ -10904,10 +10955,7 @@
             "properties": {
               "kind": {
                 "not": {
-                  "enum": [
-                    "stop_assignment",
-                    "switch_model_profile"
-                  ]
+                  "const": "stop_assignment"
                 }
               }
             },
@@ -10940,6 +10988,28 @@
           "then": {
             "properties": {
               "settlementRounds": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "dispatch_adaptive",
+                    "continue_assignment"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "modelProfileRef": false
             }
           }
         }
@@ -11041,8 +11111,7 @@
             "dispose_leads",
             "dispatch_adaptive_batch",
             "stop_assignment",
-            "stop_work_group",
-            "switch_model_profile"
+            "stop_work_group"
           ]
         },
         "resultRef": {
@@ -11196,6 +11265,21 @@
                   "minItems": 1,
                   "maxItems": 100,
                   "uniqueItems": true
+                },
+                "modelProfileRef": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "checkpointRef": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "relayReclaimId": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -11205,7 +11289,10 @@
                 "jobId",
                 "workItemId",
                 "reviewCaseId",
-                "missingItemIds"
+                "missingItemIds",
+                "modelProfileRef",
+                "checkpointRef",
+                "relayReclaimId"
               ]
             },
             {
@@ -11486,59 +11573,6 @@
                 "settlingAssignmentIds",
                 "revision"
               ]
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "const": "model_profile_switched"
-                },
-                "rosterName": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64,
-                  "pattern": "\\S"
-                },
-                "previousModelProfileRef": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 128,
-                      "pattern": "\\S"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "targetModelProfileRef": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128,
-                  "pattern": "\\S"
-                },
-                "checkpointRef": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 256,
-                  "pattern": "\\S"
-                },
-                "memberRevision": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
-                }
-              },
-              "required": [
-                "kind",
-                "rosterName",
-                "previousModelProfileRef",
-                "targetModelProfileRef",
-                "checkpointRef",
-                "memberRevision"
-              ]
             }
           ]
         }
@@ -11771,6 +11805,21 @@
                     "minItems": 1,
                     "maxItems": 100,
                     "uniqueItems": true
+                  },
+                  "modelProfileRef": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "checkpointRef": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "relayReclaimId": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -11780,7 +11829,10 @@
                   "jobId",
                   "workItemId",
                   "reviewCaseId",
-                  "missingItemIds"
+                  "missingItemIds",
+                  "modelProfileRef",
+                  "checkpointRef",
+                  "relayReclaimId"
                 ]
               }
             }
@@ -12140,75 +12192,6 @@
                   "cancelledAssignmentIds",
                   "settlingAssignmentIds",
                   "revision"
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "kind": {
-                "const": "switch_model_profile"
-              }
-            },
-            "required": [
-              "kind"
-            ]
-          },
-          "then": {
-            "properties": {
-              "effect": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "const": "model_profile_switched"
-                  },
-                  "rosterName": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64,
-                    "pattern": "\\S"
-                  },
-                  "previousModelProfileRef": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128,
-                        "pattern": "\\S"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "targetModelProfileRef": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128,
-                    "pattern": "\\S"
-                  },
-                  "checkpointRef": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 256,
-                    "pattern": "\\S"
-                  },
-                  "memberRevision": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 9007199254740991
-                  }
-                },
-                "required": [
-                  "kind",
-                  "rosterName",
-                  "previousModelProfileRef",
-                  "targetModelProfileRef",
-                  "checkpointRef",
-                  "memberRevision"
                 ]
               }
             }
@@ -12763,6 +12746,14 @@
         },
         "deadlineAt": {
           "$ref": "#/$defs/timestamp"
+        },
+        "modelProfileAuthorizations": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ebModelProfileAuthorization"
+          }
         }
       },
       "required": [
@@ -12816,6 +12807,14 @@
         },
         "modelRef": {
           "$ref": "#/$defs/sha256"
+        },
+        "modelProfileAuthorizations": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ebModelProfileAuthorization"
+          }
         }
       }
     },
@@ -30711,6 +30710,30 @@
         "runId"
       ]
     },
+    "ebCheckpointGetRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checkpointRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "successorJobId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "checkpointRef",
+        "successorJobId"
+      ]
+    },
     "ebRunReclaimRequest": {
       "type": "object",
       "additionalProperties": false,
@@ -30744,6 +30767,63 @@
         "recoveryIncarnation",
         "runId"
       ]
+    },
+    "ebModelProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileId",
+        "provider",
+        "modelId",
+        "modelDigest",
+        "rateVersion",
+        "maxInputTokens",
+        "maxOutputTokens",
+        "allowedRoles"
+      ],
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "provider": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "modelId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "modelDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "rateVersion": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "maxInputTokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "allowedRoles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "planner",
+              "solver",
+              "reviewer",
+              "retester",
+              "observer"
+            ]
+          }
+        }
+      }
     },
     "ebRunRelayRequest": {
       "type": "object",
@@ -30790,6 +30870,25 @@
         "decision",
         "reason"
       ]
+    },
+    "ebModelProfileAuthorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileId",
+        "processingAuthorizationRef"
+      ],
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "processingAuthorizationRef": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      }
     },
     "ebRunRelayQueryRequest": {
       "type": "object",

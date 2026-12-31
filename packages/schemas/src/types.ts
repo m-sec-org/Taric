@@ -19,7 +19,7 @@ export type EbAssignmentStateProjection = { product: EbProductAssignmentState; a
 export type EbPrincipal = { role: "operator" | "host" | "model" | "reviewer" | "writer"; id: string; engagementId: string; tenantId?: string };
 export type EbFence = { workItemId: string; runId: string; attemptId: string; generation: number; owner: string; managerEpoch: number };
 export type EbJobExecution = { jobId: string; workItemId: string; kind: EbCanonicalJobKind; fence: EbFence; input: JsonObject };
-export type PlannerSnapshotPolicy = { version: "eb.planner.input-policy/1"; scopeRevision: string; planRevision: string; promptDigest: string; modelRef: string; solverProcessingAuthorizationRef: string };
+export type PlannerSnapshotPolicy = { version: "eb.planner.input-policy/1"; scopeRevision: string; planRevision: string; promptDigest: string; modelRef: string; solverProcessingAuthorizationRef: string; modelProfileAuthorizations?: import("./ez-buddy/planner.js").ModelProfileAuthorization[] };
 export type EbProcessingAuthorizeRequest = { engagementId: string; requestId: string; roles: ("solver" | "reviewer" | "planner" | "board" | "writer" | "qa" | "retester")[]; sourceRefs: string[]; expiresAt: string; budget: JsonObject; policyDigest: string; approvalRef?: string; subjectPrincipal?: string; plannerSnapshotPolicy?: PlannerSnapshotPolicy };
 export type EbProcessingAuthorizeResult = { processingAuthorizationRef: string };
 export type EbJobInput = { kind: string; engagementId: string; input: JsonObject; inputDigest: string; processingAuthorizationRef: string; budget: JsonObject };
@@ -1781,6 +1781,9 @@ export interface ContractTypeMap {
   ebExecutionReconcileResult: EbExecutionReconcileResult;
   ebCheckpointCommitRequest: EbCheckpointCommitRequest;
   ebCheckpointLatestRequest: EbCheckpointLatestRequest;
+  ebCheckpointGetRequest: EbCheckpointGetRequest;
+  ebModelProfile: import("./ez-buddy/engagement.js").ModelProfile;
+  ebModelProfileAuthorization: import("./ez-buddy/planner.js").ModelProfileAuthorization;
   ebRunReclaimRequest: EbRunReclaimRequest;
   ebRunRelayRequest: EbRunRelayRequest;
   ebRunRelayQueryRequest: EbRunRelayQueryRequest;
@@ -1925,6 +1928,8 @@ export type EbExecutionReconcileRequest = EbCurrentManager & { fence: EbFence; e
 export type EbExecutionReconcileResult = { executionTerminal: true; launchAllowed: false; receiptRef: string; runStatus: "completed" | "failed" | "cancelled" | "lost" };
 export type EbCheckpointCommitRequest = { engagementId: string; runId: string; generation: number; checkpoint: JsonObject };
 export type EbCheckpointLatestRequest = { engagementId: string; runId: string };
+/** 按检查点读取历史 ContextRevision（非 head）：只允许该 relay 的 successorJobId 读取。 */
+export type EbCheckpointGetRequest = { engagementId: string; checkpointRef: string; successorJobId: string };
 export type EbRunReclaimRequest = EbCurrentManager & { runId: string };
 export type EbRunRelayRequest = EbCurrentManager & { predecessorRunId: string; decision: "relay" | "block"; reason: string };
 export type EbRunRelayQueryRequest = { engagementId: string; predecessorRunId?: string; successorJobId?: string };

@@ -10,7 +10,7 @@ import type { EbTransaction } from "./transaction.js";
 import { transactionStore } from "./transaction.js";
 import { requireControl, priorRequest, rememberRequest, requireProcessingSource, validatePlannerPolicy, planApprovalFor, planRatesFor } from "./processing-authorization.js";
 import type { JobRow } from "./processing-authorization.js";
-import { approvalRoleForJobKind, authorizationRoleForJobKind, providerLimits } from "./provider-budget.js";
+import { approvalRoleForJobKind, authorizationRoleForJobKind, jobModelProfileRef, providerLimits } from "./provider-budget.js";
 import type { ProviderAccount, ProviderBinding, ProviderLimits } from "./provider-budget.js";
 import { queryTestItems, queryPlan } from "./engagement-scope.js";
 import { encodeCursor, decodeCursor } from "./manager-snapshot.js";
@@ -92,6 +92,13 @@ export async function plannerBudgetItems(tx: EbTransaction, engagementId: string
   const initializedRoot = Boolean(await tx.sql.get("SELECT job_id FROM eb_provider_job_bindings WHERE engagement_id=? LIMIT 1", engagementId));
   expected.set(engagementId, { parent: null, limits: { tokens: context.plan.budgets.tokenLimit, bytes: context.plan.budgets.bytesLimit, costMicros: context.plan.budgets.costLimitMicros, currency: context.plan.budgets.currency }, required: initializedRoot });
   for (const [ref, authorization] of [[authorizationRef, context.authorization], [context.authorization.plannerSnapshotPolicy!.solverProcessingAuthorizationRef, context.solver]] as const) expected.set(`authorization:${ref}`, { parent: engagementId, limits: providerLimits(authorization.budget), required: Boolean(await tx.sql.get("SELECT job_id FROM eb_provider_job_bindings WHERE engagement_id=? AND authorization_ref=? LIMIT 1", engagementId, ref)) });
+  // 档位键控 Solver 授权账户：一旦有作业绑定到该授权就必须存在，并作为其父链的一部分参与预算快照
+  for (const entry of context.authorization.plannerSnapshotPolicy?.modelProfileAuthorizations ?? []) {
+    if (expected.has(`authorization:${entry.processingAuthorizationRef}`)) continue;
+    const stored = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, entry.processingAuthorizationRef);
+    if (!stored) throw new DomainError("conflict", "Planner 档位授权账户祖先丢失");
+    expected.set(`authorization:${entry.processingAuthorizationRef}`, { parent: engagementId, limits: providerLimits((JSON.parse(stored.body) as EbProcessingAuthorizeRequest).budget), required: Boolean(await tx.sql.get("SELECT job_id FROM eb_provider_job_bindings WHERE engagement_id=? AND authorization_ref=? LIMIT 1", engagementId, entry.processingAuthorizationRef)) });
+  }
   for (const job of jobs) {
     const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE job_id=? AND engagement_id=?", job.job_id, engagementId);
     const input = JSON.parse(job.input_body) as JsonObject;
@@ -107,12 +114,14 @@ export async function plannerBudgetItems(tx: EbTransaction, engagementId: string
     const historicalPlan = await queryPlan(tx, engagementId, binding.plan_revision);
     const approvalRole = approvalRoleForJobKind(job.kind);
     const authRole = authorizationRoleForJobKind(job.kind);
-    if (canonicalJson(JSON.parse(binding.approval_body)) !== canonicalJson(planApprovalFor(historicalPlan, approvalRole)) || canonicalJson(JSON.parse(binding.rates_body)) !== canonicalJson(planRatesFor(historicalPlan, approvalRole))) throw new DomainError("conflict", "Planner 任务历史模型或费率绑定损坏");
+    // 声明了 taskManifest.modelProfileRef 的作业按该档位的历史批准与费率核对（§7.2 切档后继 Run）
+    const profileId = jobModelProfileRef(job);
+    if (canonicalJson(JSON.parse(binding.approval_body)) !== canonicalJson(planApprovalFor(historicalPlan, approvalRole, profileId)) || canonicalJson(JSON.parse(binding.rates_body)) !== canonicalJson(planRatesFor(historicalPlan, approvalRole, profileId))) throw new DomainError("conflict", "Planner 任务历史模型或费率绑定损坏");
     const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, binding.authorization_ref);
     if (!row) throw new DomainError("conflict", "Planner 任务预算授权祖先丢失");
     const authorization = JSON.parse(row.body) as EbProcessingAuthorizeRequest;
     const authorized = providerLimits(authorization.budget), allocated = providerLimits(JSON.parse(job.budget_body));
-    if (!authorization.roles.includes(authRole as EbProcessingAuthorizeRequest["roles"][number]) || authorization.approvalRef !== planApprovalFor(historicalPlan, approvalRole).approvalRef || authorized.currency !== historicalPlan.budgets.currency || allocated.currency !== authorized.currency || authorized.tokens > historicalPlan.budgets.tokenLimit || authorized.bytes > historicalPlan.budgets.bytesLimit || authorized.costMicros > historicalPlan.budgets.costLimitMicros || allocated.tokens > authorized.tokens || allocated.bytes > authorized.bytes || allocated.costMicros > authorized.costMicros) throw new DomainError("conflict", "Planner 任务历史授权或预算分配损坏");
+    if (!authorization.roles.includes(authRole as EbProcessingAuthorizeRequest["roles"][number]) || authorization.approvalRef !== planApprovalFor(historicalPlan, approvalRole, profileId).approvalRef || authorized.currency !== historicalPlan.budgets.currency || allocated.currency !== authorized.currency || authorized.tokens > historicalPlan.budgets.tokenLimit || authorized.bytes > historicalPlan.budgets.bytesLimit || authorized.costMicros > historicalPlan.budgets.costLimitMicros || allocated.tokens > authorized.tokens || allocated.bytes > authorized.bytes || allocated.costMicros > authorized.costMicros) throw new DomainError("conflict", "Planner 任务历史授权或预算分配损坏");
     expected.set(`authorization:${binding.authorization_ref}`, { parent: engagementId, limits: authorized, required: true });
     expected.set(`job:${job.job_id}`, { parent: `authorization:${binding.authorization_ref}`, limits: allocated, required: true });
     expected.get(engagementId)!.required = true;
@@ -248,7 +257,16 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
         }
       }
     }
-    add("review", baseReview.reviewCaseId, { ...baseReview, ...extra });
+    // §7.2：待规划的审核暴露前身 Run 最新已提交检查点，供 continue_assignment.checkpointRef 引用（无检查点为 null）
+    let latestCheckpointRef: string | null = null;
+    if (row.phase === "awaiting_planner" && snapshotBody) {
+      const solverRunId = (JSON.parse(snapshotBody) as { solverFence?: { runId?: unknown } }).solverFence?.runId;
+      if (typeof solverRunId === "string") {
+        const run = await tx.sql.get<{ checkpoint_id: string | null }>("SELECT checkpoint_id FROM work_runs WHERE run_id=? AND engagement_id=?", solverRunId, principal.engagementId);
+        latestCheckpointRef = run?.checkpoint_id ?? null;
+      }
+    }
+    add("review", baseReview.reviewCaseId, { ...baseReview, ...extra, latestCheckpointRef });
   }
   items.push(...await plannerBudgetItems(tx, principal.engagementId, context, authorizationRef, jobs));
   const histories = await tx.sql.all<{ session_id: string; sequence: number; head_hash: string | null; job_id: string | null; job_kind: string | null }>("SELECT h.session_id,h.sequence,h.head_hash,j.job_id,j.kind AS job_kind FROM eb_history_heads h JOIN artifact_sessions s ON s.engagement_id=h.engagement_id AND s.session_id=h.session_id LEFT JOIN work_runs w ON w.run_id=s.work_run_id LEFT JOIN eb_jobs j ON j.work_item_id=w.work_item_id WHERE h.engagement_id=?", principal.engagementId);

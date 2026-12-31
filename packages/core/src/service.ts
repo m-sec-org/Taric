@@ -24,7 +24,7 @@ import type { CreateEngagementInput } from "@taric/schemas";
 import { recoveryBinding, prepareRecoveryIngest, completeRecoveryIngest, prepareRecoveryCommit, verifyRecoveryBytes, commitRecovery } from "./ez-buddy/recovery.js";
 import type { EbRecoveryIngestRequest, EbRecoveryCommitRequest } from "@taric/schemas";
 import { requestEffect, claimEffect, ackEffect, reconcileExecution } from "./ez-buddy/effects.js";
-import { commitEbCheckpoint, latestEbCheckpoint } from "./ez-buddy/checkpoint.js";
+import { commitEbCheckpoint, getEbCheckpoint, latestEbCheckpoint } from "./ez-buddy/checkpoint.js";
 import { reclaimExpiredRun, decideRunRelay, queryRunRelay, recoverCandidateConsumers, queryProcessingAuthorization } from "./ez-buddy/control.js";
 import type { EbEffectRequest, EbEffectClaimRequest, EbEffectAckRequest, EbExecutionReconcileRequest } from "@taric/schemas";
 import { queryAssignment } from "./ez-buddy/assignments.js";
@@ -2217,6 +2217,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                         if (operation === "eb.effect.ack") return ackEffect(tx, actor, request as unknown as EbEffectAckRequest, ezBuddy);
                         if (operation === "eb.execution.reconcile") return reconcileExecution(tx, actor, request as unknown as EbExecutionReconcileRequest, ezBuddy);
                         if (operation === "eb.checkpoint.latest") return latestEbCheckpoint(tx, actor, request as unknown as import("@taric/schemas").EbCheckpointLatestRequest);
+                        if (operation === "eb.checkpoint.get") return getEbCheckpoint(tx, actor, request as unknown as import("@taric/schemas").EbCheckpointGetRequest);
                         if (operation === "eb.run.reclaim") return reclaimExpiredRun(tx, actor, request as unknown as import("@taric/schemas").EbRunReclaimRequest);
                         if (operation === "eb.run.relay") return decideRunRelay(tx, actor, request as unknown as import("@taric/schemas").EbRunRelayRequest);
                         if (operation === "eb.run.relay.query") return queryRunRelay(tx, actor, request as unknown as import("@taric/schemas").EbRunRelayQueryRequest);

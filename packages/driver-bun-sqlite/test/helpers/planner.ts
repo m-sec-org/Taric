@@ -2,7 +2,14 @@ import { join } from "node:path";
 import { createPrincipal, uuidv7, digest } from "../../../core/dist/index.js";
 import { uploadEbArtifact, completeEbRecovery, signedReceipt } from "../../../core/test/helpers/ez-buddy.mjs";
 
-export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1, options: { promptDigest?: string; assetCount?: number; credential?: boolean } = {}) {
+export const DEEP_PROFILE = { profileId: "deep", approvalRef: "测试批准模型-深度", modelDigest: `sha256:${"d".repeat(64)}` };
+/** §7.2 异构档位测试配置：在部署批准清单中追加深度档位（需与 preparePlannerWorkbench 的 profiles 选项一起使用）。 */
+export function approvedProvidersWithDeep(approvedProviders) {
+  return [...approvedProviders, { ...approvedProviders[0], approvalRef: DEEP_PROFILE.approvalRef, modelDigest: DEEP_PROFILE.modelDigest, rateVersion: "测试费率二", rates: { inputMicrosPerMillion: 3000000, outputMicrosPerMillion: 6000000, cacheReadMicrosPerMillion: 3000000, cacheWriteMicrosPerMillion: 3000000 } }];
+}
+
+/** 规划工作台夹具：profiles 选项在计划中声明异构模型档位目录（§7.2），并为每个档位创建独立 Solver 授权写入 plannerSnapshotPolicy.modelProfileAuthorizations。 */
+export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1, options: { promptDigest?: string; assetCount?: number; credential?: boolean; profiles?: Array<{ profileId: string; approvalRef: string; modelDigest: string }> } = {}) {
   const engagement = await f.dispatch("eb.engagement.create", f.operator, { requestId: uuidv7(), expectedRevision: 0, name: "覆盖项目", clientProjectId: "客户一", testWindow: { startsAt: new Date(Date.now()-60000).toISOString(), endsAt: new Date(Date.now()+3600000).toISOString() }, authorizationMaterialRefs: [], roeRefs: [] });
   const engagementId = engagement.engagementId;
   const actor = createPrincipal("operator", f.operator.id, engagementId);
@@ -26,7 +33,12 @@ export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1
   const artifact = await uploadEbArtifact({ ...f, engagementId }, session, bytes, host);
   const scope = await call("eb.scope.commit", { ...request, artifactRef: artifact.content_ref, artifactVersion: artifact.version });
   const deadlineAt = new Date(Date.now()+600000).toISOString();
-  const plan = await call("eb.plan.commit", { requestId: uuidv7(), expectedRevision: scope.revision, revision: { testItemIds: items.testItems.map((i) => i.testItemId), priorities: items.testItems.map((i) => ({ testItemId: i.testItemId, priority: 1 })), plannerPolicy: { promptDigest: options.promptDigest ?? `sha256:${"a".repeat(64)}`, modelRef: `sha256:${"b".repeat(64)}` }, providerApproval: { approvalRef: "测试批准模型", modelDigest: `sha256:${"b".repeat(64)}`, endpointDigest: `sha256:${"c".repeat(64)}`, rateVersion: "测试费率一", currency: "USD", contextLimit: 10000, maxOutputTokens: 1000, thinking: "required" }, concurrencyLimit, budgets: { deadlineAt, tokenLimit: 10000, bytesLimit: 100000, costLimitMicros: 500000, currency: "USD" }, autoDispatch: true, pausePolicy: { onBudgetExhausted: "pause", onScopeExpiry: "pause" } } });
+  const profiles = options.profiles ?? [];
+  const profilePlanFields = profiles.length ? {
+    modelProfiles: profiles.map((profile) => ({ profileId: profile.profileId, provider: "测试提供方", modelId: `模型-${profile.profileId}`, modelDigest: profile.modelDigest, rateVersion: profile.approvalRef === DEEP_PROFILE.approvalRef ? "测试费率二" : "测试费率一", maxInputTokens: 10000, maxOutputTokens: 1000, allowedRoles: ["solver"] })),
+    providerApprovalsByProfile: Object.fromEntries(profiles.map((profile) => [profile.profileId, { approvalRef: profile.approvalRef, modelDigest: profile.modelDigest, endpointDigest: `sha256:${"c".repeat(64)}`, rateVersion: profile.approvalRef === DEEP_PROFILE.approvalRef ? "测试费率二" : "测试费率一", currency: "USD", contextLimit: 10000, maxOutputTokens: 1000, thinking: "required" }])),
+  } : {};
+  const plan = await call("eb.plan.commit", { requestId: uuidv7(), expectedRevision: scope.revision, revision: { testItemIds: items.testItems.map((i) => i.testItemId), ...profilePlanFields, priorities: items.testItems.map((i) => ({ testItemId: i.testItemId, priority: 1 })), plannerPolicy: { promptDigest: options.promptDigest ?? `sha256:${"a".repeat(64)}`, modelRef: `sha256:${"b".repeat(64)}` }, providerApproval: { approvalRef: "测试批准模型", modelDigest: `sha256:${"b".repeat(64)}`, endpointDigest: `sha256:${"c".repeat(64)}`, rateVersion: "测试费率一", currency: "USD", contextLimit: 10000, maxOutputTokens: 1000, thinking: "required" }, concurrencyLimit, budgets: { deadlineAt, tokenLimit: 10000, bytesLimit: 100000, costLimitMicros: 500000, currency: "USD" }, autoDispatch: true, pausePolicy: { onBudgetExhausted: "pause", onScopeExpiry: "pause" } } });
   const projected = await call("eb.coverage.project", { requestId: uuidv7(), expectedRevision: plan.revision, scopeRevision: scope.scope.scopeRevision, planRevision: plan.plan.planRevision });
   await f.dispatch("eb.engagement.activate", f.operator, { engagementId, requestId: uuidv7(), expectedRevision: projected.revision, expectedSlotRevision: 0 });
   const activated = await f.dispatch("eb.authority.activate", host, { ...f.activation(), engagementId });
@@ -35,9 +47,13 @@ export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1
   const ready = await f.dispatch("eb.authority.ready", host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context) });
   const budget = { tokens: 1000, bytes: 10000, costMicros: 10000, currency: "USD" };
   const solver = await call("eb.processing.authorize", { requestId: uuidv7(), roles: ["solver"], sourceRefs: [], expiresAt: deadlineAt, budget, policyDigest: digest({ purpose: "solver" }), approvalRef: "测试批准模型" });
-  const policy = { version: "eb.planner.input-policy/1", scopeRevision: scope.scope.scopeRevision, planRevision: plan.plan.planRevision, ...plan.plan.plannerPolicy, solverProcessingAuthorizationRef: solver.processingAuthorizationRef };
+  const profileSolvers = [];
+  for (const profile of profiles) {
+    profileSolvers.push(await call("eb.processing.authorize", { requestId: uuidv7(), roles: ["solver"], sourceRefs: [], expiresAt: deadlineAt, budget, policyDigest: digest({ purpose: "solver", profileId: profile.profileId }), approvalRef: profile.approvalRef }));
+  }
+  const policy = { version: "eb.planner.input-policy/1", scopeRevision: scope.scope.scopeRevision, planRevision: plan.plan.planRevision, ...plan.plan.plannerPolicy, solverProcessingAuthorizationRef: solver.processingAuthorizationRef, ...(profileSolvers.length ? { modelProfileAuthorizations: profiles.map((profile, index) => ({ profileId: profile.profileId, processingAuthorizationRef: profileSolvers[index].processingAuthorizationRef })) } : {}) };
   const authorizationInput = { requestId: uuidv7(), roles: ["planner"], sourceRefs: [], expiresAt: deadlineAt, budget, policyDigest: digest(policy), approvalRef: "测试批准模型", plannerSnapshotPolicy: policy };
-  return { projected, ready, budget, solver, policy, authorizationInput, engagement, engagementId, actor, host, assets, items, scope, plan, artifact, bytes, credentialRef, query, call, request };
+  return { projected, ready, budget, solver, profileSolvers, policy, authorizationInput, engagement, engagementId, actor, host, assets, items, scope, plan, artifact, bytes, credentialRef, query, call, request };
 }
 
 export async function createPlannerAssignment(f, p, cellIndex = 0) {

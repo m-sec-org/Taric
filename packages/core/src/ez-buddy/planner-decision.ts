@@ -24,9 +24,20 @@ import { changeEngagementState } from "./engagement-control.js";
 import { plannerAssignLead, plannerDisposeLead, autoDeferExhaustedLeads, MAX_LEAD_ATTEMPTS } from "./leads.js";
 import { appendDomainEvent } from "./events.js";
 import { assertTenantBinding } from "./tenant.js";
+import { appendCollabBoardMessage } from "./collab.js";
+import type { EbCollabBoardAppendRequest, PlannerJobInput as PlannerJobInputType } from "@taric/schemas";
+import { declaredModelProfile, planRatesFor } from "./processing-authorization.js";
+import { retesterRosterName } from "./retester.js";
 
 const TERMINAL_ASSIGNMENT_PHASES = ["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"];
-const MODEL_SWITCH_CHECKPOINT_STATES = new Set(["queued", "waiting", "waiting_continuation", "stopped"]);
+/** §7.2 检查点边界：continue_assignment 只允许前身花名册成员处于 waiting / waiting_continuation。 */
+const CONTINUATION_CHECKPOINT_STATES = new Set(["waiting", "waiting_continuation"]);
+/** 按新档位费率收敛后，后继 Run 至少可用的 token 数。 */
+export const MIN_SUCCESSOR_TOKENS = 1000;
+/** 分片/续跑声明的 modelProfileRef 解析为该档位的 Solver 处理授权（PlannerJobInput.modelProfileAuthorizations）；未声明或无档位授权时沿用默认 Solver 授权。 */
+function processingAuthorizationForProfile(input: PlannerJobInputType, profileRef: string | null | undefined): string {
+  return (profileRef && input.modelProfileAuthorizations?.find(item => item.profileId === profileRef)?.processingAuthorizationRef) || input.solverProcessingAuthorizationRef;
+}
 const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
 function validateForkSourceContent(forkSource: PlannerContextForkSource, label: string): void {
@@ -383,14 +394,6 @@ export function plannerContentFromAssistant(message: JsonObject): PlannerDecisio
       reject("stop_work_group settlementRounds 必须在 1 至 8 之间");
     }
   }
-  if (value.kind === "switch_model_profile") {
-    if (!value.rosterName.trim() || !value.targetModelProfileRef.trim() || !value.checkpointRef.trim()) {
-      reject("switch_model_profile 标识与检查点引用不能为空");
-    }
-    if (value.assignmentId !== undefined && !value.assignmentId.trim()) {
-      reject("switch_model_profile assignmentId 不能为空白");
-    }
-  }
   if (value.kind === "dispose_leads") {
     const leadIds = new Set<string>();
     for (const disposition of value.dispositions) {
@@ -683,7 +686,9 @@ export async function commitPlannerDecision(
     if (occupied + 1 > context.plan.concurrencyLimit) reject("规划派发并发容量不足");
     if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
     const root = budgets.find(b => b.accountId === principal.engagementId)!;
-    const auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`);
+    // 声明了 modelProfileRef 的自适应分片从该档位的 Solver 授权账户扣减预算
+    const solverAuthorizationRef = processingAuthorizationForProfile(input, content.modelProfileRef);
+    const auth = budgets.find(b => b.accountId === `authorization:${solverAuthorizationRef}`);
     if (!auth) reject("adaptive 派发缺少 Solver 授权预算账户");
     const currency = context.solver.budget.currency!;
     if (currency !== root.limits.currency || currency !== auth.limits.currency) reject("adaptive 派发预算币种不匹配");
@@ -708,7 +713,7 @@ export async function commitPlannerDecision(
       requestId: `planner:adaptive:${job.job_id}`,
       expectedRevision: control.revision,
       scopeRevision: input.scopeRevision,
-      processingAuthorizationRef: input.solverProcessingAuthorizationRef,
+      processingAuthorizationRef: solverAuthorizationRef,
       deadlineAt,
       budget,
       taskManifest,
@@ -736,7 +741,7 @@ export async function commitPlannerDecision(
     if (!auth) reject("adaptive 批量派发缺少 Solver 授权预算账户");
     const currency = context.solver.budget.currency!;
     if (currency !== root.limits.currency || currency !== auth.limits.currency) reject("adaptive 批量派发预算币种不匹配");
-    const validatedShards: Array<{ shard: PlannerAdaptiveBatchShard; sortedAssetScope: string[]; budget: { tokens: number; bytes: number; costMicros: number; currency: string } }> = [];
+    const validatedShards: Array<{ shard: PlannerAdaptiveBatchShard; sortedAssetScope: string[]; budget: { tokens: number; bytes: number; costMicros: number; currency: string }; processingAuthorizationRef: string }> = [];
     const totalRequested = { tokens: 0, bytes: 0, costMicros: 0 };
     for (const [idx, shard] of content.shards.entries()) {
       const sortedAssetScope = await validateAdaptiveShardRefs(tx, principal, frozen, context, assets, coverage, projection, shard, `adaptive 批量分片[${idx}]`);
@@ -752,10 +757,15 @@ export async function commitPlannerDecision(
         { tokens: shard.budget.tokens, bytes: shard.budget.bytes, costMicros: shard.budget.costMicros, currency },
         effectiveSoftCap,
       );
+      // 声明了 modelProfileRef 的分片必须落在该档位 Solver 授权的剩余预算内
+      const shardAuthorizationRef = processingAuthorizationForProfile(input, shard.modelProfileRef);
+      const shardAuth = budgets.find(b => b.accountId === `authorization:${shardAuthorizationRef}`);
+      if (!shardAuth) reject(`adaptive 批量分片[${idx}]缺少档位 Solver 授权预算账户`);
       for (const key of ["tokens", "bytes", "costMicros"] as const) {
+        if (shardBudget[key] > shardAuth.limits[key] - shardAuth.reserved[key] - shardAuth.consumed[key]) reject(`adaptive 批量分片[${idx}]预算超出档位授权剩余预算（${key}）`);
         totalRequested[key] += shardBudget[key];
       }
-      validatedShards.push({ shard, sortedAssetScope, budget: shardBudget });
+      validatedShards.push({ shard, sortedAssetScope, budget: shardBudget, processingAuthorizationRef: shardAuthorizationRef });
     }
     // §7.15 工作组预算：分片预算之和不得超过 groupBudget
     for (const key of ["tokens", "bytes", "costMicros"] as const) {
@@ -791,7 +801,7 @@ export async function commitPlannerDecision(
         requestId: `planner:adaptive-batch:${job.job_id}:${idx}`,
         expectedRevision: currentRevision,
         scopeRevision: input.scopeRevision,
-        processingAuthorizationRef: input.solverProcessingAuthorizationRef,
+        processingAuthorizationRef: entry.processingAuthorizationRef,
         deadlineAt,
         budget: entry.budget,
         taskManifest,
@@ -933,67 +943,6 @@ export async function commitPlannerDecision(
       settlingAssignmentIds,
       revision: control.revision,
     };
-  } else if (content.kind === "switch_model_profile") {
-    if (!Number.isSafeInteger(control.revision + 1)) reject("规划控制修订已经超出安全整数范围");
-    if (content.assignmentId !== undefined) {
-      const target = await tx.sql.get<{ engagement_id: string }>(
-        "SELECT engagement_id FROM eb_assignments WHERE assignment_id=?",
-        content.assignmentId,
-      );
-      if (!target || target.engagement_id !== principal.engagementId) {
-        throw new DomainError("authorization_error", `switch_model_profile 分派不存在或不属于当前项目：${content.assignmentId}`);
-      }
-    }
-    const tenantId = await assertTenantBinding(tx.sql, principal.engagementId, principal.tenantId);
-    const member = await tx.sql.get<{ name: string; role_kind: string; state: string; work_group_id: string | null; assignment_id: string | null; current_node_id: string | null; model_profile_ref: string | null; revision: number }>(
-      "SELECT name,role_kind,state,work_group_id,assignment_id,current_node_id,model_profile_ref,revision FROM eb_roster_members WHERE engagement_id=? AND tenant_id=? AND name=?",
-      principal.engagementId,
-      tenantId,
-      content.rosterName,
-    );
-    if (!member) reject(`switch_model_profile 花名册成员不存在：${content.rosterName}`);
-    if (content.assignmentId !== undefined && content.assignmentId !== member.assignment_id) {
-      reject(`switch_model_profile assignmentId 与花名册成员当前绑定不一致：${content.rosterName}`);
-    }
-    if (!MODEL_SWITCH_CHECKPOINT_STATES.has(member.state)) {
-      reject(`switch_model_profile 仅允许在检查点边界切换模型档位，当前状态：${member.state}`);
-    }
-    const nextMemberRevision = Number(member.revision) + 1;
-    const updated = await tx.sql.run(
-      "UPDATE eb_roster_members SET model_profile_ref=?,revision=?,updated_at=? WHERE engagement_id=? AND tenant_id=? AND name=? AND revision=?",
-      content.targetModelProfileRef,
-      nextMemberRevision,
-      await tx.sql.now(),
-      principal.engagementId,
-      tenantId,
-      member.name,
-      member.revision,
-    );
-    if (updated.changes !== 1) reject("switch_model_profile 花名册修订 CAS 失败");
-    await appendDomainEvent(tx, { ...principal, tenantId }, {
-      domain: "roster",
-      entityId: member.name,
-      revision: nextMemberRevision,
-      idempotencyKey: `${request.requestId}:switch-model-profile:${member.name}`,
-      payload: {
-        name: member.name,
-        roleKind: member.role_kind,
-        state: member.state,
-        workGroupId: member.work_group_id,
-        assignmentId: member.assignment_id,
-        currentNodeId: member.current_node_id,
-        modelProfileRef: content.targetModelProfileRef,
-        checkpointRef: content.checkpointRef,
-      },
-    });
-    effect = {
-      kind: "model_profile_switched",
-      rosterName: member.name,
-      previousModelProfileRef: member.model_profile_ref,
-      targetModelProfileRef: content.targetModelProfileRef,
-      checkpointRef: content.checkpointRef,
-      memberRevision: nextMemberRevision,
-    };
   } else if (content.kind === "dispose_leads") {
     const dispositions: JsonObject[] = [];
     for (const disposition of content.dispositions) {
@@ -1034,7 +983,34 @@ export async function commitPlannerDecision(
     if (!stop || stop.status !== "applied" || !stop.receipt_ref) reject("continuation旧Run缺少已确认物理停止");
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE engagement_id=? AND run_id=?", principal.engagementId, fence.runId);
     if (!run || !["completed", "failed", "cancelled", "lost"].includes(run.status)) reject("continuation旧Run仍未终结");
-    const root = budgets.find(b => b.accountId === principal.engagementId)!, auth = budgets.find(b => b.accountId === `authorization:${input.solverProcessingAuthorizationRef}`)!;
+    // §7.2 检查点边界：前身花名册成员必须处于 waiting / waiting_continuation（working、retired 等一律拒绝）
+    const offBoundary = (await tx.sql.all<{ name: string; state: string }>("SELECT name,state FROM eb_roster_members WHERE engagement_id=? AND assignment_id=?", principal.engagementId, predecessor.assignment_id)).filter(member => !CONTINUATION_CHECKPOINT_STATES.has(member.state));
+    if (offBoundary.length) reject(`continuation 前身花名册成员不在检查点边界：${offBoundary.map(member => `${member.name}=${member.state}`).join("、")}`);
+    const predecessorRun = await tx.sql.get<{ generation: number; body: string; checkpoint_id: string | null }>("SELECT generation,body,checkpoint_id FROM work_runs WHERE run_id=?", fence.runId);
+    if (!predecessorRun) reject("continuation 前身 Run 不存在");
+    // checkpointRef 必须是前身 Run 已提交的真实检查点；缺省沿用前身 Run 最新检查点（无检查点则不带 resume 续跑）
+    let checkpointRef: string | null;
+    if (content.checkpointRef !== undefined) {
+      const owned = await tx.sql.get<{ run_id: string }>("SELECT run_id FROM checkpoints WHERE checkpoint_id=?", content.checkpointRef);
+      if (!owned || owned.run_id !== fence.runId) reject("continuation checkpointRef 不存在或不属于前身 Run");
+      checkpointRef = content.checkpointRef;
+    } else checkpointRef = predecessorRun.checkpoint_id;
+    let completedSteps: string[] = [];
+    if (checkpointRef) {
+      const saved = await tx.sql.get<{ body: string }>("SELECT body FROM checkpoints WHERE checkpoint_id=?", checkpointRef);
+      const parsed = saved ? JSON.parse(saved.body) as JsonObject : {};
+      completedSteps = Array.isArray(parsed.completed_steps) ? parsed.completed_steps.filter((step): step is string => typeof step === "string") : [];
+    }
+    // 目标档位：显式 modelProfileRef（切档）或沿用前身 taskManifest.modelProfileRef；二者都从该档位的 Solver 授权扣减，避免 approvalRef 错配
+    const oldManifest = JSON.parse(predecessor.task_manifest) as EbTaskManifest;
+    const predecessorProfile = typeof oldManifest.modelProfileRef === "string" && oldManifest.modelProfileRef ? oldManifest.modelProfileRef : null;
+    // 显式切档只能指向计划声明的档位；前身沿用的档位标签若未在计划中声明，则只是标签，按默认批准处理
+    if (content.modelProfileRef !== undefined && !declaredModelProfile(context.plan, content.modelProfileRef)) reject(`continuation 目标模型档位未在当前计划声明：${content.modelProfileRef}`);
+    const inheritedProfile = declaredModelProfile(context.plan, predecessorProfile) ? predecessorProfile : undefined;
+    const targetProfile = content.modelProfileRef ?? inheritedProfile;
+    const switched = targetProfile !== undefined && targetProfile !== inheritedProfile;
+    const solverAuthorizationRef = processingAuthorizationForProfile(input, targetProfile);
+    const root = budgets.find(b => b.accountId === principal.engagementId)!, auth = budgets.find(b => b.accountId === `authorization:${solverAuthorizationRef}`)!;
     const budget = applyPerAssignmentSoftCap(
       (() => {
         const raw = { tokens: 0, bytes: 0, costMicros: 0, currency: context.solver.budget.currency! };
@@ -1044,16 +1020,54 @@ export async function commitPlannerDecision(
       effectiveSoftCap,
     );
     if (budget.currency !== root.limits.currency || budget.currency !== auth.limits.currency || [budget.tokens, budget.bytes, budget.costMicros].some(value => !Number.isSafeInteger(value) || value <= 0)) reject("continuation独立Solver预算不可用");
+    // 按目标档位费率收敛 tokens：授权剩余成本 ÷ 输出费率，且不低于 MIN_SUCCESSOR_TOKENS
+    const outputMicrosPerMillion = planRatesFor(context.plan, "solver", targetProfile).outputMicrosPerMillion;
+    if (outputMicrosPerMillion > 0) {
+      const remainingCostMicros = auth.limits.costMicros - auth.reserved.costMicros - auth.consumed.costMicros;
+      budget.tokens = Math.min(budget.tokens, Number((BigInt(remainingCostMicros) * 1_000_000n) / BigInt(outputMicrosPerMillion)));
+    }
+    if (budget.tokens < MIN_SUCCESSOR_TOKENS) reject("continuation 目标档位剩余成本预算不足以按新费率启动后继 Run");
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
-    const oldManifest = JSON.parse(predecessor.task_manifest) as JsonObject;
-    const taskManifest = { ...oldManifest, title: `continuation：${predecessor.assignment_id}`, objective: `${String(oldManifest.objective ?? "")}；本任务是权威审核确认missing后的新执行，前身为${predecessor.assignment_id}/${predecessor.job_id}/${fence.runId}。` } as EbTaskManifest;
-    const successor = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:continuation:${job.job_id}:${predecessor.assignment_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: input.solverProcessingAuthorizationRef, deadlineAt, budget, taskManifest });
+    // 前身花名册成员随移交置 retired（终态），后继不得复用其名称：普通分片由宿主在启动时分配新成员，retester 分派按合同重新命名
+    const { rosterName: _previousRosterName, ...manifestFields } = oldManifest;
+    const taskManifest = {
+      ...manifestFields,
+      ...(oldManifest.species === "retester" ? { rosterName: retesterRosterName(uuidv7()) } : {}),
+      ...(targetProfile ? { modelProfileRef: targetProfile } : {}),
+      title: `continuation：${predecessor.assignment_id}`,
+      objective: `${String(oldManifest.objective ?? "")}；本任务是权威审核确认missing后的新执行，前身为${predecessor.assignment_id}/${predecessor.job_id}/${fence.runId}。`,
+    } as EbTaskManifest;
+    const successor = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:continuation:${job.job_id}:${predecessor.assignment_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: solverAuthorizationRef, deadlineAt, budget, taskManifest });
     const handedOff = await tx.sql.run("UPDATE eb_assignments SET phase='handed_off',revision=revision+1 WHERE engagement_id=? AND assignment_id=? AND revision=? AND phase='awaiting_planner'", principal.engagementId, predecessor.assignment_id, predecessor.revision);
     if (handedOff.changes !== 1) reject("continuation前身分派移交CAS失败");
     await retireCancelledAssignment(tx, principal.engagementId, predecessor.assignment_id, `continuation_handed_off:${successor.assignmentId}`);
     await autoDeferExhaustedLeads(tx, principal, predecessor.assignment_id);
     await tx.sql.run("INSERT INTO eb_assignment_continuations(engagement_id,predecessor_assignment_id,predecessor_job_id,predecessor_run_id,successor_assignment_id,successor_job_id,review_case_id,snapshot_hash,decision_id,missing_item_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", principal.engagementId, predecessor.assignment_id, predecessor.job_id, fence.runId, successor.assignmentId, successor.jobId, content.reviewCaseId, review.snapshot_hash, decisionId, canonicalJson(json(content.missingItemIds)), await tx.sql.now());
-    effect = { kind: "assignment_continuation", predecessorAssignmentId: predecessor.assignment_id, successorAssignmentId: successor.assignmentId!, jobId: successor.jobId!, workItemId: successor.workItemId!, reviewCaseId: content.reviewCaseId, missingItemIds: [...content.missingItemIds].sort() };
+    // 带检查点的续跑同时登记为接力（全部 20 列）：宿主按 successorJobId 回读 resume 绑定并经 eb.checkpoint.get 读取该检查点的历史上下文
+    const relayReclaimId = `continuation:${decisionId}`;
+    if (checkpointRef) {
+      if (await tx.sql.get("SELECT 1 FROM eb_run_relays WHERE engagement_id=? AND predecessor_run_id=?", principal.engagementId, fence.runId)) reject("continuation 前身 Run 已有接力登记，不能重复续跑");
+      const runBody = JSON.parse(predecessorRun.body) as JsonObject;
+      const manager = await tx.sql.get<{ manager_epoch: number; recovery_incarnation: string }>("SELECT manager_epoch,recovery_incarnation FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
+      await tx.sql.run(
+        "INSERT INTO eb_run_relays(engagement_id,reclaim_id,predecessor_run_id,predecessor_attempt_id,predecessor_generation,generation,checkpoint_id,resume_delta,decision,reason,successor_assignment_id,successor_job_id,successor_work_item_id,manager_epoch,recovery_incarnation,created_at,decided_at,session_id,processing_authorization_ref,completed_steps) VALUES(?,?,?,?,?,?,?,?, 'relay',?,?,?,?,?,?,?,?,?,?,?)",
+        principal.engagementId, relayReclaimId, fence.runId, fence.attemptId, predecessorRun.generation, predecessorRun.generation + 1, checkpointRef, "{}", `continue_assignment:${content.reason}`,
+        String(successor.assignmentId), String(successor.jobId), String(successor.workItemId), manager!.manager_epoch, manager!.recovery_incarnation, await tx.sql.now(), await tx.sql.now(),
+        typeof runBody.task_session_ref === "string" ? runBody.task_session_ref : null, solverAuthorizationRef, JSON.stringify(completedSteps),
+      );
+    }
+    if (switched) {
+      const now = await tx.sql.now();
+      const payload = { predecessorRunId: fence.runId, successorJobId: successor.jobId, checkpointRef, previousModelProfileRef: inheritedProfile ?? null, targetModelProfileRef: targetProfile };
+      await appendCollabBoardMessage(tx, principal, {
+        engagementId: principal.engagementId, requestId: `model-switch:${decisionId}`, messageId: uuidv7(), kind: "model_switched", authorMember: "planner", mentions: [],
+        workGroupId: typeof oldManifest.workGroupId === "string" ? oldManifest.workGroupId : null, assignmentId: String(successor.assignmentId),
+        sourceRefs: [digest(payload)], trustTier: "authority_system", confidence: "system",
+        summary: `检查点续跑 ${predecessor.assignment_id} → ${String(successor.assignmentId)} 将模型档位由 ${inheritedProfile ?? "default"} 切换至 ${targetProfile}（检查点 ${checkpointRef ?? "无"}）`,
+        correlationId: `model-switch:${decisionId}`, hopCount: 0, payloadDigest: digest(payload), createdAt: now,
+      } satisfies EbCollabBoardAppendRequest);
+    }
+    effect = { kind: "assignment_continuation", predecessorAssignmentId: predecessor.assignment_id, successorAssignmentId: successor.assignmentId!, jobId: successor.jobId!, workItemId: successor.workItemId!, reviewCaseId: content.reviewCaseId, missingItemIds: [...content.missingItemIds].sort(), modelProfileRef: targetProfile ?? null, checkpointRef, relayReclaimId: checkpointRef ? relayReclaimId : "" };
   } else if (content.kind === "pause_project") {
     if (!Number.isSafeInteger(context.product.revision + 1) || !Number.isSafeInteger(control.revision + 1)) reject("规划暂停修订已经超出安全整数范围");
     effect = { kind: "project_paused", revision: context.product.revision + 1, controlRevision: control.revision + 1 };

@@ -2,7 +2,7 @@ import { validatePlannerJob } from "./planner-decision.js";
 import { isTargetAssignmentJobKind } from "./job-kinds.js";
 import { assertWorkbenchActive, productEngagement, assertCurrentProductPlan } from "./engagement.js";
 import { budgetWithin, providerLimits } from "./provider-budget.js";
-import type { ProviderApproval, ProviderApprovals, ProviderApprovalRole, ProviderRates, ProviderRatesByRole } from "@taric/schemas";
+import type { ProviderApproval, ProviderApprovals, ProviderApprovalRole, ProviderRates, ProviderRatesByRole, ModelProfiles, ProviderApprovalsByProfile, ProviderRatesByProfile } from "@taric/schemas";
 import { queryPlan, queryScope } from "./engagement-scope.js";
 import { transactionStore } from "./transaction.js";
 import type { EbPrincipal, JsonObject, EbProcessingAuthorizeRequest, PlannerAuthorizationSelection } from "@taric/schemas";
@@ -72,11 +72,20 @@ export async function authorizeProcessing(tx: EbTransaction, principal: EbPrinci
   }
   return rememberRequest(tx, principal, "eb.processing.authorize", request, { processingAuthorizationRef: ref });
 }
-/** 角色键控批准：优先 plan.providerApprovals[role]，缺省回落 plan.providerApproval / providerRates（B3-6 异构档位）。 */
-export function planApprovalFor(plan: { providerApproval: ProviderApproval; providerApprovals?: ProviderApprovals }, role: string): ProviderApproval {
+type PlanApprovals = { providerApproval: ProviderApproval; providerApprovals?: ProviderApprovals; modelProfiles?: ModelProfiles; providerApprovalsByProfile?: ProviderApprovalsByProfile };
+type PlanRates = PlanApprovals & { providerRates: ProviderRates; providerRatesByRole?: ProviderRatesByRole; providerRatesByProfile?: ProviderRatesByProfile };
+
+/** 计划声明的模型档位（§7.2）；未声明的 profileId 只是无预算含义的标签，按角色默认批准处理。 */
+export function declaredModelProfile(plan: PlanApprovals, profileId: string | null | undefined) {
+  return profileId ? plan.modelProfiles?.find(entry => entry.profileId === profileId) : undefined;
+}
+/** 角色/档位键控批准：计划声明的 profileId 优先 plan.providerApprovalsByProfile[profileId]，否则 plan.providerApprovals[role]，缺省回落 plan.providerApproval（B3-6 / §7.2 异构档位）。 */
+export function planApprovalFor(plan: PlanApprovals, role: string, profileId?: string | null): ProviderApproval {
+  if (declaredModelProfile(plan, profileId)) return plan.providerApprovalsByProfile?.[profileId!] ?? plan.providerApprovals?.[role as ProviderApprovalRole] ?? plan.providerApproval;
   return plan.providerApprovals?.[role as ProviderApprovalRole] ?? plan.providerApproval;
 }
-export function planRatesFor(plan: { providerRates: ProviderRates; providerRatesByRole?: ProviderRatesByRole }, role: string): ProviderRates {
+export function planRatesFor(plan: PlanRates, role: string, profileId?: string | null): ProviderRates {
+  if (declaredModelProfile(plan, profileId)) return plan.providerRatesByProfile?.[profileId!] ?? plan.providerRatesByRole?.[role as ProviderApprovalRole] ?? plan.providerRates;
   return plan.providerRatesByRole?.[role as ProviderApprovalRole] ?? plan.providerRates;
 }
 /** 动态输入批准独立于任务创建，并在每次使用时重新核对当前前提。 */
@@ -91,15 +100,23 @@ export async function validatePlannerPolicy(tx: EbTransaction, engagementId: str
   const now = Date.parse(await tx.sql.now());
   if (product.currentScopeRevision !== policy.scopeRevision || product.currentPlanRevision !== policy.planRevision || plan.plannerPolicy.promptDigest !== policy.promptDigest || plan.plannerPolicy.modelRef !== policy.modelRef || planApprovalFor(plan, "planner").modelDigest !== policy.modelRef || authorization.approvalRef !== planApprovalFor(plan, "planner").approvalRef || nativeScope?.current_revision_ref !== scope.scopeRevision || nativeScope.revision_state !== "approved" || now < Date.parse(scope.validFrom) || !scope.validUntil || now >= Date.parse(scope.validUntil)) throw new DomainError("authorization_error", "Planner 策略与当前范围、计划或批准模型不一致");
   const limits = { tokens: plan.budgets.tokenLimit, bytes: plan.budgets.bytesLimit, costMicros: plan.budgets.costLimitMicros, currency: plan.budgets.currency };
-  const check = (value: EbProcessingAuthorizeRequest, role: string) => {
+  const check = (value: EbProcessingAuthorizeRequest, role: string, profileId?: string) => {
     providerLimits(value.budget);
-    if (Date.parse(value.expiresAt) <= now || Date.parse(value.expiresAt) > Math.min(Date.parse(plan.budgets.deadlineAt), Date.parse(scope.validUntil!)) || value.approvalRef !== planApprovalFor(plan, role).approvalRef || !budgetWithin(value.budget, limits)) throw new DomainError("authorization_error", "Planner 关联授权的模型、期限或预算无效");
+    if (Date.parse(value.expiresAt) <= now || Date.parse(value.expiresAt) > Math.min(Date.parse(plan.budgets.deadlineAt), Date.parse(scope.validUntil!)) || value.approvalRef !== planApprovalFor(plan, role, profileId).approvalRef || !budgetWithin(value.budget, limits)) throw new DomainError("authorization_error", "Planner 关联授权的模型、期限或预算无效");
   };
   check(authorization, "planner");
   const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, policy.solverProcessingAuthorizationRef);
   const solver = row ? JSON.parse(row.body) as EbProcessingAuthorizeRequest : undefined;
   if (!solver?.roles.includes("solver")) throw new DomainError("authorization_error", "Planner 必须引用同项目的独立 Solver 授权");
   check(solver, "solver");
+  // 档位键控 Solver 授权（§7.2 切档 continue_assignment / 带 modelProfileRef 的分派）：档位须经计划批准且允许 solver，授权须绑定该档位的批准模型
+  for (const entry of policy.modelProfileAuthorizations ?? []) {
+    if (!plan.modelProfiles?.some(profile => profile.profileId === entry.profileId && profile.allowedRoles.includes("solver"))) throw new DomainError("authorization_error", "Planner 档位授权引用了未批准或不允许 Solver 的模型档位");
+    const stored = await tx.sql.get<{ body: string }>("SELECT body FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", engagementId, entry.processingAuthorizationRef);
+    const value = stored ? JSON.parse(stored.body) as EbProcessingAuthorizeRequest : undefined;
+    if (!value?.roles.includes("solver")) throw new DomainError("authorization_error", "Planner 档位授权必须引用同项目的 Solver 授权");
+    check(value, "solver", entry.profileId);
+  }
   return { product, plan, scope, solver };
 }
 export async function requireProcessingSource(sql: AuthoritySqlDriver, engagementId: string, ref: string): Promise<JsonObject> {

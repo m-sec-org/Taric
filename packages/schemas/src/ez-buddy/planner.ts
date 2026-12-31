@@ -103,17 +103,9 @@ export type PlannerDecisionContent = { scratchpadUpdate?: PlannerScratchpadUpdat
       workGroupId: string;
       settlementRounds?: number;
     }
-  | {
-      kind: "switch_model_profile";
-      targets: [];
-      reason: string;
-      rosterName: string;
-      targetModelProfileRef: string;
-      checkpointRef: string;
-      assignmentId?: string;
-    }
   | { kind: "hold" | "pause_project" | "seal_ready"; targets: []; reason: string }
-  | { kind: "continue_assignment"; reviewCaseId: string; missingItemIds: string[]; targets: []; reason: string }
+  /** §7.2 检查点切档：modelProfileRef 指向 plan.modelProfiles 中的档位；checkpointRef 必须是前身 Run 已提交的真实检查点。 */
+  | { kind: "continue_assignment"; reviewCaseId: string; missingItemIds: string[]; targets: []; reason: string; modelProfileRef?: string; checkpointRef?: string }
   | { kind: "dispose_leads"; targets: []; reason: string; dispositions: PlannerLeadDisposition[] }
 );
 export type PlannerModelEvidence = { providerAttemptId: string; sessionId: string; inputContextRevision: number; outputContextRevision: number; assistantSequence: number };
@@ -126,11 +118,10 @@ export type PlannerCommitResult = PlannerCommitResultBase & (
   | { kind: "dispatch_adaptive_batch"; effect: { kind: "adaptive_batch_assignments"; shards: PlannerAdaptiveBatchShardEffect[]; readyCount: number; deferredCount: number; workGroupId?: string } }
   | { kind: "stop_assignment"; effect: { kind: "assignment_stop_requested"; assignmentId: string; jobId: string; settlementRounds: number; previousPhase: string; nextPhase: string; revision: number } }
   | { kind: "stop_work_group"; effect: { kind: "work_group_stop_requested"; workGroupId: string; settlementRounds: number; cancelledAssignmentIds: string[]; settlingAssignmentIds: string[]; revision: number } }
-  | { kind: "switch_model_profile"; effect: { kind: "model_profile_switched"; rosterName: string; previousModelProfileRef: string | null; targetModelProfileRef: string; checkpointRef: string; memberRevision: number } }
   | { kind: "hold"; effect: { kind: "none" } }
   | { kind: "pause_project"; effect: { kind: "project_paused"; revision: number; controlRevision: number } }
   | { kind: "seal_ready"; effect: { kind: "seal_intent" } }
-  | { kind: "continue_assignment"; effect: { kind: "assignment_continuation"; predecessorAssignmentId: string; successorAssignmentId: string; jobId: string; workItemId: string; reviewCaseId: string; missingItemIds: string[] } }
+  | { kind: "continue_assignment"; effect: { kind: "assignment_continuation"; predecessorAssignmentId: string; successorAssignmentId: string; jobId: string; workItemId: string; reviewCaseId: string; missingItemIds: string[]; modelProfileRef: string | null; checkpointRef: string | null; relayReclaimId: string } }
   | { kind: "dispose_leads"; effect: { kind: "lead_dispositions"; dispositions: { leadId: string; status: "deferred" | "dismissed"; revision: number }[] } }
 );
 export type PlannerStoredCommitResult = PlannerCommitResult | (PlannerCommitResultBase & (
@@ -146,7 +137,7 @@ export type PlannerQueryResult = { version: "eb.planner.query/1"; engagementId: 
 export type PlannerBudgetAmounts = { tokens: number; bytes: number; costMicros: number };
 export type PlannerBudgetLimits = { tokens: number; bytes: number; costMicros: number; currency: string };
 export type PlannerSnapshotScope = { scopeRevision: string; assetIds: (string)[]; excludedTargets: (string)[]; allowedActionCategories: (string)[]; forbiddenActions: (string)[]; allowedProtocols: (string)[]; allowedPorts: (number)[]; validFrom: string; validUntil: string; digest: string; transportPolicy: TransportPolicy };
-export type PlannerSnapshotPlan = { planRevision: string; scopeRevision: string; testItemIds: (string)[]; priorities: ({ testItemId: string; priority: number })[]; plannerPolicy: { promptDigest: string; modelRef: string }; providerApproval: ProviderApproval; providerApprovals?: import("./engagement.js").ProviderApprovals; providerRatesByRole?: import("./engagement.js").ProviderRatesByRole; providerRates: { inputMicrosPerMillion: number; outputMicrosPerMillion: number; cacheReadMicrosPerMillion: number; cacheWriteMicrosPerMillion: number }; concurrencyLimit: number; budgets: { deadlineAt: string; tokenLimit: number; bytesLimit: number; costLimitMicros: number; currency: string; perAssignmentSoftCap?: import("./engagement.js").PerAssignmentSoftCap }; autoDispatch: boolean; pausePolicy: { onBudgetExhausted: "pause"; onScopeExpiry: "pause" }; leadRetestPolicy?: import("./engagement.js").LeadRetestPolicy };
+export type PlannerSnapshotPlan = { planRevision: string; scopeRevision: string; testItemIds: (string)[]; priorities: ({ testItemId: string; priority: number })[]; plannerPolicy: { promptDigest: string; modelRef: string }; providerApproval: ProviderApproval; providerApprovals?: import("./engagement.js").ProviderApprovals; providerRatesByRole?: import("./engagement.js").ProviderRatesByRole; modelProfiles?: import("./engagement.js").ModelProfiles; providerApprovalsByProfile?: import("./engagement.js").ProviderApprovalsByProfile; providerRatesByProfile?: import("./engagement.js").ProviderRatesByProfile; providerRates: { inputMicrosPerMillion: number; outputMicrosPerMillion: number; cacheReadMicrosPerMillion: number; cacheWriteMicrosPerMillion: number }; concurrencyLimit: number; budgets: { deadlineAt: string; tokenLimit: number; bytesLimit: number; costLimitMicros: number; currency: string; perAssignmentSoftCap?: import("./engagement.js").PerAssignmentSoftCap }; autoDispatch: boolean; pausePolicy: { onBudgetExhausted: "pause"; onScopeExpiry: "pause" }; leadRetestPolicy?: import("./engagement.js").LeadRetestPolicy };
 export type PlannerSnapshotAsset = { assetId: string; kind: "url" | "domain" | "ip" | "host" | "service"; canonicalTarget: string; tags: (string)[]; version: number };
 export type PlannerSnapshotTestItem = { testItemId: string; actionCategory: string; applicableAssetIds: (string)[]; acceptanceCriteria: (string)[]; requiredEvidenceKinds: (string)[]; riskTags: (string)[]; version: number };
 export type PlannerSnapshotCoverage = { cellId: string; assetId: string; testItemId: string; version: number; status: string; gaps: (string)[] };
@@ -165,6 +156,8 @@ export type PlannerSnapshotHistorySummary = { totalSessions: number; totalSegmen
 export type PlannerSnapshotProviderSummary = { total: number; byStatus: Record<string, number> };
 export type PlannerSnapshotReview = {
   reviewCaseId: string;
+  /** 前身 Run 最新已提交检查点（awaiting_planner 时供 continue_assignment.checkpointRef 引用）。 */
+  latestCheckpointRef?: string | null;
   assignmentId: string;
   reportId: string;
   reportRevision: number;
@@ -258,6 +251,8 @@ export type EbPlannerTickResult = EbPlannerTickResultBase & ({
   reason: PlannerTickHoldReason;
 });
 
-export type PlannerJobInput = { version: "eb.planner.job-input/1"; snapshotId: string; snapshotDigest: string; semanticDigest: string; scopeRevision: string; planRevision: string; controlRevision: number; productRevision: number; managerEpoch: number; executionGeneration: number; processingAuthorizationRef: string; policyDigest: string; promptDigest: string; modelRef: string; solverProcessingAuthorizationRef: string; deadlineAt: string };
+export type PlannerJobInput = { version: "eb.planner.job-input/1"; snapshotId: string; snapshotDigest: string; semanticDigest: string; scopeRevision: string; planRevision: string; controlRevision: number; productRevision: number; managerEpoch: number; executionGeneration: number; processingAuthorizationRef: string; policyDigest: string; promptDigest: string; modelRef: string; solverProcessingAuthorizationRef: string; deadlineAt: string; modelProfileAuthorizations?: ModelProfileAuthorization[] };
+/** 档位键控的 Solver 处理授权：切档 continue_assignment 与带 modelProfileRef 的分派从对应授权账户扣减预算。 */
+export type ModelProfileAuthorization = { profileId: string; processingAuthorizationRef: string };
 import type { EbBoardSnapshot } from "./board.js";
 import type { EbCandidateManifestItem } from "./candidate.js";

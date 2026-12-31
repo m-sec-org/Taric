@@ -26,8 +26,8 @@ async function resumeAdmission(tx: EbTransaction, actor: EbPrincipal, request: E
   const now = Date.parse(await tx.sql.now());
   if (now < Date.parse(context.product.testWindow.startsAt) || now >= Date.parse(context.product.testWindow.endsAt)) throw new DomainError("authorization_error", "当前产品测试时间窗无效");
   // 缺省批准与全部角色键控批准都必须仍在部署批准清单内且逐字节一致（含各自费率）。
-  const planApprovals = [context.plan.providerApproval, ...Object.values(context.plan.providerApprovals ?? {})];
-  const planRateBodies = [context.plan.providerRates, ...Object.keys(context.plan.providerApprovals ?? {}).map(role => planRatesFor(context.plan, role))];
+  const planApprovals = [context.plan.providerApproval, ...Object.values(context.plan.providerApprovals ?? {}), ...Object.values(context.plan.providerApprovalsByProfile ?? {})];
+  const planRateBodies = [context.plan.providerRates, ...Object.keys(context.plan.providerApprovals ?? {}).map(role => planRatesFor(context.plan, role)), ...Object.keys(context.plan.providerApprovalsByProfile ?? {}).map(profileId => planRatesFor(context.plan, context.plan.modelProfiles?.find(profile => profile.profileId === profileId)?.allowedRoles[0] ?? "solver", profileId))];
   for (const [index, planApproval] of planApprovals.entries()) {
     const approved = config.approvedProviders?.find(value => value.approvalRef === planApproval.approvalRef);
     if (!approved) throw new DomainError("unapproved_build", "计划模型不在当前部署批准中");
