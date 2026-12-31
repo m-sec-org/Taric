@@ -492,6 +492,31 @@ async function page(tx: EbTransaction, principal: EbPrincipal, header: PlannerSn
   return result;
 }
 
+/**
+ * 权威预算信号 `budgetExhaustedForNewSolver`：以冻结的预算账户判断是否已无法再启动一个 Solver 任务。
+ * 参考成本取“最便宜的可行 Solver 任务”= 历史 Solver 任务分配与 Solver 授权预算中的最小值（避免把“还能跑小任务”误判为耗尽）；
+ * 某个 Solver 授权账户链（授权账户 + 项目根账户）在该成本下三维（token/字节/费用）都有余额即可启动；全部不满足即为耗尽。
+ * 该信号只引导 Planner 经 eb.planner.commit 合法收口（seal_ready / pause_project），宿主不得据此越权暂停项目。
+ */
+export function budgetExhaustedForNewSolver(items: readonly PlannerSnapshotItem[], solverAuthorizationRefs: ReadonlySet<string>, engagementId: string): boolean {
+  const budgets = items.filter(item => item.domain === "budget").map(item => item.value as unknown as PlannerSnapshotBudget);
+  const root = budgets.find(account => account.accountId === engagementId);
+  const solverAccounts = budgets.filter(account => account.accountId.startsWith("authorization:") && solverAuthorizationRefs.has(account.accountId.slice("authorization:".length)));
+  if (!root || solverAccounts.length === 0) return false;
+  const solverAccountIds = new Set(solverAccounts.map(account => account.accountId));
+  const referenceCosts = [
+    ...solverAccounts.map(account => account.limits),
+    ...budgets.filter(account => account.parentId !== null && solverAccountIds.has(account.parentId)).map(account => account.limits),
+  ];
+  const reference = {
+    tokens: Math.min(...referenceCosts.map(cost => cost.tokens)),
+    bytes: Math.min(...referenceCosts.map(cost => cost.bytes)),
+    costMicros: Math.min(...referenceCosts.map(cost => cost.costMicros)),
+  };
+  const fits = (account: PlannerSnapshotBudget) => (["tokens", "bytes", "costMicros"] as const).every(key => account.limits[key] - account.consumed[key] - account.reserved[key] >= reference[key]);
+  return !solverAccounts.some(account => fits(account) && fits(root));
+}
+
 export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal, request: EbPlannerSnapshotRequest, config: EzBuddyConfiguration): Promise<JsonObject> {
   if (principal.role !== "host" || request.engagementId !== principal.engagementId) throw new DomainError("authorization_error", "Planner 控制快照只允许同项目批准主机读取");
   const control = await requireControl(tx.sql, principal.engagementId, principal.id);
@@ -516,9 +541,14 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   const { items, proof, modelAuditJobIds, modelAuditAuthAccountIds } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
   await syncStateFoldNodes(tx, principal.engagementId, items);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];
+  const solverAuthorizationRefs = new Set([
+    context.authorization.plannerSnapshotPolicy!.solverProcessingAuthorizationRef,
+    ...(context.authorization.plannerSnapshotPolicy?.modelProfileAuthorizations ?? []).map(entry => entry.processingAuthorizationRef),
+  ]);
+  const budgetExhausted = budgetExhaustedForNewSolver(items, solverAuthorizationRefs, principal.engagementId);
   // 便签只信任 Authority 表（经规划决定 scratchpadUpdate 写入），不信任客户端入参。
   const scratchpad = await readPlannerScratchpadPayload(tx, principal.engagementId);
-  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}), ...(scratchpad !== undefined ? { scratchpad } : {}) };
+  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], budgetExhaustedForNewSolver: budgetExhausted, ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}), ...(scratchpad !== undefined ? { scratchpad } : {}) };
   const header = { ...body, ...plannerSnapshotDigests(body, items, { modelAuditJobIds, modelAuditAuthAccountIds }) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));
   for (const [ordinal, item] of items.entries()) await tx.sql.run("INSERT INTO eb_planner_snapshot_items(snapshot_id,ordinal,domain,item_id,body) VALUES(?,?,?,?,?)", header.snapshotId, ordinal, item.domain, item.id, canonicalJson(item));

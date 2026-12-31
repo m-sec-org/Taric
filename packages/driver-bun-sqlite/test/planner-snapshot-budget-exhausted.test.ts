@@ -1,0 +1,65 @@
+import { expect, test } from "bun:test";
+import { budgetExhaustedForNewSolver, digest, uuidv7 } from "@taric/core";
+import { withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
+import { PLANNER_SYSTEM } from "./helpers/planner-decision.js";
+import { createPlannerAssignment, preparePlannerWorkbench } from "./helpers/planner.js";
+
+type F = Parameters<Parameters<typeof withEbAuthority>[0]>[0];
+type Workbench = Awaited<ReturnType<typeof preparePlannerWorkbench>>;
+
+// 直接创建一次 Planner 冻结快照并返回 header（每个夹具可多次调用）
+async function snapshotHeader(f: F, p: Workbench, authorizationRef?: string) {
+  const ref = authorizationRef ?? (await p.call("eb.processing.authorize", p.authorizationInput)).processingAuthorizationRef;
+  const result = await f.dispatch("eb.planner.snapshot", p.host, {
+    engagementId: p.engagementId, mode: "create", requestId: uuidv7(),
+    processingAuthorizationRef: ref, policyDigest: p.authorizationInput.policyDigest, limit: 200,
+  });
+  return result.header as { budgetExhaustedForNewSolver: boolean; snapshotDigest: string };
+}
+
+async function setRootConsumedTokens(f: F, p: Workbench, consumedTokens: number) {
+  await f.driver.run("UPDATE eb_provider_budget_accounts SET consumed_tokens=? WHERE engagement_id=? AND account_id=?", consumedTokens, p.engagementId, p.engagementId);
+}
+
+const budgetItem = (accountId: string, parentId: string | null, limits: { tokens: number; bytes: number; costMicros: number }, consumed = { tokens: 0, bytes: 0, costMicros: 0 }) => ({
+  domain: "budget", id: accountId,
+  value: { accountId, parentId, state: "initialized", limits: { ...limits, currency: "USD" }, consumed, reserved: { tokens: 0, bytes: 0, costMicros: 0 }, revision: 1, overdrawn: false },
+});
+const FULL = { tokens: 1000, bytes: 10000, costMicros: 10000 };
+const consume = (tokens: number) => ({ tokens, bytes: 0, costMicros: 0 });
+
+test("budgetExhaustedForNewSolver：参考成本取历史 Solver 分配与授权预算的最小值，某个 Solver 授权链仍有余额即可启动", () => {
+  const engagementId = "eng-1";
+  const solverRefs = new Set(["solver-a", "solver-b"]);
+  const root = (consumedTokens: number) => budgetItem(engagementId, null, { tokens: 10000, bytes: 100000, costMicros: 500000 }, consume(consumedTokens));
+  const account = (ref: string, consumedTokens = 0) => budgetItem(`authorization:${ref}`, engagementId, FULL, consume(consumedTokens));
+  // 没有历史 Solver 任务：参考成本 = 最便宜的 Solver 授权预算
+  expect(budgetExhaustedForNewSolver([root(0), account("solver-a")], solverRefs, engagementId)).toBe(false);
+  expect(budgetExhaustedForNewSolver([root(9500), account("solver-a")], solverRefs, engagementId)).toBe(true);
+  // 历史分配 600 更便宜：根剩余 700 仍可启动，500 不可
+  const job = budgetItem("job:1", "authorization:solver-a", { tokens: 600, bytes: 6000, costMicros: 6000 });
+  expect(budgetExhaustedForNewSolver([root(9300), account("solver-a"), job], solverRefs, engagementId)).toBe(false);
+  expect(budgetExhaustedForNewSolver([root(9500), account("solver-a"), job], solverRefs, engagementId)).toBe(true);
+  // 任一 Solver 授权账户自身余额不足时，看其它授权账户；全部不足才算耗尽
+  expect(budgetExhaustedForNewSolver([root(0), account("solver-a", 700), job], solverRefs, engagementId)).toBe(true);
+  expect(budgetExhaustedForNewSolver([root(0), account("solver-a", 700), account("solver-b"), job], solverRefs, engagementId)).toBe(false);
+  // 没有 Solver 授权账户或没有根账户时不下结论
+  expect(budgetExhaustedForNewSolver([root(9500)], solverRefs, engagementId)).toBe(false);
+  expect(budgetExhaustedForNewSolver([account("solver-a")], solverRefs, engagementId)).toBe(false);
+});
+
+test("Planner 冻结快照 header 携带权威 budgetExhaustedForNewSolver（按真实预算账户计算）", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f, 1, 1, { promptDigest: digest(PLANNER_SYSTEM), assetCount: 1 });
+    const plannerAuthorizationRef = String((await p.call("eb.processing.authorize", p.authorizationInput)).processingAuthorizationRef);
+    const header = () => snapshotHeader(f, p, plannerAuthorizationRef);
+    // 尚未有任何模型任务：账户未初始化，预算视为充足
+    expect((await header()).budgetExhaustedForNewSolver).toBe(false);
+    // 真实 Solver 任务（分配 600 token）建立根账户 / 授权账户 / 任务账户链；此时参考成本 = 600
+    await createPlannerAssignment(f, p, 0, { tokens: 600, bytes: 6000, costMicros: 6000, currency: "USD" });
+    await setRootConsumedTokens(f, p, 9300);
+    expect((await header()).budgetExhaustedForNewSolver).toBe(false);
+    await setRootConsumedTokens(f, p, 9500);
+    expect((await header()).budgetExhaustedForNewSolver).toBe(true);
+  });
+}, 60_000);

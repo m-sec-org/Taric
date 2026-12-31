@@ -8891,6 +8891,10 @@
         },
         "scratchpad": {
           "$ref": "#/$defs/plannerScratchpad"
+        },
+        "budgetExhaustedForNewSolver": {
+          "type": "boolean",
+          "description": "权威预算信号：项目根预算或全部 Solver 授权账户的剩余额度已不足以再启动一个参考成本的 Solver 任务（参考成本取历史 Solver 任务的最大分配，无历史时取 Solver 授权预算）。为 true 时 Planner 应收口产出 seal_ready（完全耗尽时 pause_project），宿主不得越权调用操作员专属暂停。"
         }
       },
       "required": [
