@@ -37,7 +37,7 @@ function summarizeByStatus(rows: ReadonlyArray<{ status: string; count: number }
   }
   return { total, byStatus };
 }
-export const ADVISORY_BRIEF_MAX_BYTES = 3072;
+export const ADVISORY_BRIEF_MAX_BYTES = 6144;
 const MAX_SNAPSHOT_COLLAB_ITEMS = 16;
 const MAX_SNAPSHOT_COLLAB_BYTES = 6 * 1024;
 const MAX_SNAPSHOT_COLLAB_SUMMARY_CHARS = 240;
@@ -400,7 +400,7 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
   return { items, proof: observed.proof, modelAuditJobIds, modelAuditAuthAccountIds };
 }
 
-/** 校验有界态势建议简报：UTF-8 字节不超过 min(3072, maxBytes)，且 digest 严格等于 digest(content)（sha256(canonicalJson(content))）。 */
+/** 校验有界态势建议简报：UTF-8 字节不超过 min(6144, maxBytes)，且 digest 严格等于 digest(content)（sha256(canonicalJson(content))）。 */
 export function validateAdvisoryBrief(brief: AdvisoryBriefPayload): void {
   validateContract("plannerAdvisoryBrief", brief);
   const effectiveMax = Math.min(ADVISORY_BRIEF_MAX_BYTES, brief.maxBytes);

@@ -1,12 +1,12 @@
 import { test, expect } from "bun:test";
-import { createPrincipal, uuidv7, digest } from "../../core/dist/index.js";
+import { ADVISORY_BRIEF_MAX_BYTES, createPrincipal, uuidv7, digest } from "../../core/dist/index.js";
 import { withEbAuthority } from "../../core/test/helpers/ez-buddy.mjs";
 import { preparePlannerWorkbench, createPlannerAssignment, collectPlannerPages } from "./helpers/planner.js";
 import { prepareDecisionFor, PLANNER_SYSTEM } from "./helpers/planner-decision.js";
 
 const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
-function makeAdvisoryBrief(content: string, maxBytes = 3072) {
+function makeAdvisoryBrief(content: string, maxBytes = ADVISORY_BRIEF_MAX_BYTES) {
   return {
     digest: digest(content),
     maxBytes,
@@ -235,7 +235,7 @@ test("advisoryBrief 排除 semanticDigest 防自唤醒，同时纳入 snapshotDi
   });
 });
 
-test("超过 3072 UTF-8 字节或摘要不匹配的 advisoryBrief 被严格合同拒绝", async () => {
+test("超过 6144 UTF-8 字节或摘要不匹配的 advisoryBrief 被严格合同拒绝", async () => {
   await withEbAuthority(async (f: any) => {
     const p = await preparePlannerWorkbench(f, 1, 2, { promptDigest: digest(PLANNER_SYSTEM) });
     p.host = createPrincipal("host", p.host.id, p.engagementId, ["read", "work", "content", "propose", "provider_request", "provider_settle", "provider_read"]);
@@ -252,10 +252,11 @@ test("超过 3072 UTF-8 字节或摘要不匹配的 advisoryBrief 被严格合�
       policyDigest: p.authorizationInput.policyDigest,
     };
 
-    // 多字节 UTF-8 超限：1025 个汉字 UTF-16 length=1025 <= 3072，但 UTF-8 字节=3075 > 3072。
-    const multiByteTooBig = "中".repeat(1025);
-    expect(multiByteTooBig.length).toBeLessThan(3072);
-    expect(utf8Bytes(multiByteTooBig)).toBe(3075);
+    expect(ADVISORY_BRIEF_MAX_BYTES).toBe(6144);
+    // 多字节 UTF-8 超限：2049 个汉字 UTF-16 length=2049 <= 6144，但 UTF-8 字节=6147 > 6144。
+    const multiByteTooBig = "中".repeat(2049);
+    expect(multiByteTooBig.length).toBeLessThan(ADVISORY_BRIEF_MAX_BYTES);
+    expect(utf8Bytes(multiByteTooBig)).toBe(ADVISORY_BRIEF_MAX_BYTES + 3);
     await expect(
       f.dispatch("eb.planner.tick", p.host, {
         ...baseTick,
@@ -264,8 +265,8 @@ test("超过 3072 UTF-8 字节或摘要不匹配的 advisoryBrief 被严格合�
       }),
     ).rejects.toMatchObject({ code: "validation_error" });
 
-    // ASCII 超限：3073 字节 > 3072。
-    const asciiTooBig = "a".repeat(3073);
+    // ASCII 超限：6145 字节 > 6144。
+    const asciiTooBig = "a".repeat(ADVISORY_BRIEF_MAX_BYTES + 1);
     await expect(
       f.dispatch("eb.planner.tick", p.host, {
         ...baseTick,
@@ -279,7 +280,7 @@ test("超过 3072 UTF-8 字节或摘要不匹配的 advisoryBrief 被严格合�
       f.dispatch("eb.planner.tick", p.host, {
         ...baseTick,
         requestId: uuidv7(),
-        advisoryBrief: makeAdvisoryBrief("ok", 3073),
+        advisoryBrief: makeAdvisoryBrief("ok", ADVISORY_BRIEF_MAX_BYTES + 1),
       }),
     ).rejects.toMatchObject({ code: "validation_error" });
 
@@ -297,7 +298,7 @@ test("超过 3072 UTF-8 字节或摘要不匹配的 advisoryBrief 被严格合�
       f.dispatch("eb.planner.tick", p.host, {
         ...baseTick,
         requestId: uuidv7(),
-        advisoryBrief: { digest: `sha256:${"0".repeat(64)}`, maxBytes: 3072, content: "tampered" },
+        advisoryBrief: { digest: `sha256:${"0".repeat(64)}`, maxBytes: ADVISORY_BRIEF_MAX_BYTES, content: "tampered" },
       }),
     ).rejects.toMatchObject({ code: "validation_error" });
 

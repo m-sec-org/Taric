@@ -8652,11 +8652,11 @@
         "maxBytes": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 3072
+          "maximum": 6144
         },
         "content": {
           "type": "string",
-          "maxLength": 3072
+          "maxLength": 6144
         }
       },
       "required": [
