@@ -1605,6 +1605,14 @@ export interface ContractTypeMap {
   plannerCoverageProof: import("./ez-buddy/planner.js").PlannerCoverageProof;
   plannerAdvisoryBrief: import("./ez-buddy/planner.js").AdvisoryBriefPayload;
   plannerScratchpad: import("./ez-buddy/planner.js").PlannerScratchpadPayload;
+  ebFindingClaim: import("./ez-buddy/finding-candidate.js").EbFindingClaim;
+  ebFindingCandidate: import("./ez-buddy/finding-candidate.js").EbFindingCandidate;
+  ebFindingCandidateSubmitRequest: import("./ez-buddy/finding-candidate.js").EbFindingCandidateSubmitRequest;
+  ebFindingCandidateSubmitResult: import("./ez-buddy/finding-candidate.js").EbFindingCandidateSubmitResult;
+  ebFindingCandidateQueryRequest: import("./ez-buddy/finding-candidate.js").EbFindingCandidateQueryRequest;
+  ebFindingCandidateQueryResult: import("./ez-buddy/finding-candidate.js").EbFindingCandidateQueryResult;
+  ebFindingCandidateDisposeRequest: import("./ez-buddy/finding-candidate.js").EbFindingCandidateDisposeRequest;
+  ebFindingCandidateDisposeResult: import("./ez-buddy/finding-candidate.js").EbFindingCandidateDisposeResult;
   plannerScratchpadUpdate: import("./ez-buddy/planner.js").PlannerScratchpadUpdate;
   plannerArchivedScratchpadEntry: import("./ez-buddy/planner.js").PlannerArchivedScratchpadEntry;
   plannerScratchpadQueryRequest: import("./ez-buddy/planner.js").PlannerScratchpadQueryRequest;

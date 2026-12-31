@@ -22758,6 +22758,366 @@
         "assignmentId"
       ]
     },
+    "ebFindingClaim": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidateId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "assetId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "claimType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "severity": {
+          "enum": ["critical", "high", "medium", "low", "info"]
+        },
+        "scopeRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "acceptanceCriteria": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S"
+        },
+        "minimumEvidenceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}@v[1-9][0-9]*$"
+          }
+        },
+        "reproductionConditions": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        },
+        "limitations": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "\\S"
+          }
+        }
+      },
+      "required": [
+        "candidateId",
+        "assetId",
+        "claimType",
+        "severity",
+        "scopeRevision",
+        "acceptanceCriteria",
+        "minimumEvidenceRefs",
+        "reproductionConditions",
+        "limitations"
+      ]
+    },
+    "ebFindingCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "runId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "authorMember": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "claim": {
+          "$ref": "#/$defs/ebFindingClaim"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}@v[1-9][0-9]*$"
+          }
+        },
+        "status": {
+          "enum": ["open", "linked_retest", "closed"]
+        },
+        "retestAssignmentId": {
+          "oneOf": [
+            { "$ref": "#/$defs/uuidV7" },
+            { "type": "null" }
+          ]
+        },
+        "disposition": {
+          "oneOf": [
+            { "enum": ["confirmed", "dismissed", "superseded"] },
+            { "type": "null" }
+          ]
+        },
+        "dispositionReason": {
+          "oneOf": [
+            { "type": "string", "minLength": 1, "maxLength": 1024 },
+            { "type": "null" }
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "updatedAt": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "candidateId",
+        "assignmentId",
+        "runId",
+        "authorMember",
+        "claim",
+        "evidenceRefs",
+        "status",
+        "retestAssignmentId",
+        "disposition",
+        "dispositionReason",
+        "revision",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ebFindingCandidateSubmitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "runId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "authorMember": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "claim": {
+          "$ref": "#/$defs/ebFindingClaim"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "assignmentId",
+        "runId",
+        "authorMember",
+        "claim"
+      ]
+    },
+    "ebFindingCandidateSubmitResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "status": {
+          "const": "open"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "intakeSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "collabMessageId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "duplicate": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "candidateId",
+        "status",
+        "revision",
+        "intakeSequence",
+        "collabMessageId",
+        "duplicate"
+      ]
+    },
+    "ebFindingCandidateQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "status": {
+          "enum": ["open", "linked_retest", "closed"]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebFindingCandidateQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ebFindingCandidate"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "engagementId",
+        "items",
+        "total"
+      ]
+    },
+    "ebFindingCandidateDisposeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "disposition": {
+          "enum": ["confirmed", "dismissed", "superseded"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "candidateId",
+        "expectedRevision",
+        "disposition",
+        "reason"
+      ]
+    },
+    "ebFindingCandidateDisposeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "status": {
+          "const": "closed"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "disposition": {
+          "enum": ["confirmed", "dismissed", "superseded"]
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "candidateId",
+        "status",
+        "revision",
+        "disposition"
+      ]
+    },
     "ebCandidateIntakeRequest": {
       "type": "object",
       "additionalProperties": false,

@@ -9,6 +9,7 @@ import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
 import { commitReportQa, commitReportWriter, finalizationPreflight, prepareReportInputs, readReportInputs, assertSameReportInputs, freezeSource, openSource, pageSource, publishReport, queryFinalization, queryReportArtifact, queryReportRevision, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { queryPlannerScratchpad } from "./ez-buddy/planner-scratchpad.js";
+import { submitFindingCandidate, queryFindingCandidates, disposeFindingCandidate } from "./ez-buddy/finding-candidates.js";
 import { planStateFold, commitStateFold, expandStateFold, resurrectStateFold, queryStateFold, sealStateFold } from "./ez-buddy/state-fold.js";
 import { validateScope } from "./ez-buddy/scope-admission.js";
 import { beginToolAction, unknownToolAction, queryToolAction, rejectToolAction, prepareToolResult, verifyToolResult, prepareToolEvidence, verifyToolEvidence, commitToolResult } from "./ez-buddy/tool-effects.js";
@@ -1901,6 +1902,17 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "领域事件分页只允许同项目身份");
                 const eventActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
                 return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(eventActor, operation, tx => readDomainEventPage(tx, eventActor, request as unknown as import("@taric/schemas").EbDomainEventPageRequest)) as unknown as JsonObject }));
+            }
+            if (operation === "eb.finding-candidate.submit" || operation === "eb.finding-candidate.query" || operation === "eb.finding-candidate.dispose") {
+                if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "候选发现操作只允许同项目身份");
+                const findingActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
+                if (operation === "eb.finding-candidate.query") {
+                    return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(findingActor, operation, tx => queryFindingCandidates(tx, findingActor, request as unknown as import("@taric/schemas").EbFindingCandidateQueryRequest)) as unknown as JsonObject }));
+                }
+                if (operation === "eb.finding-candidate.dispose") {
+                    return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(findingActor, operation, tx => disposeFindingCandidate(tx, findingActor, request as unknown as import("@taric/schemas").EbFindingCandidateDisposeRequest)) as unknown as JsonObject }));
+                }
+                return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(findingActor, operation, tx => submitFindingCandidate(tx, findingActor, request as unknown as import("@taric/schemas").EbFindingCandidateSubmitRequest)) as unknown as JsonObject }));
             }
             if (operation === "eb.collab.board.append" || operation === "eb.collab.board.query" || operation === "eb.roster.upsert" || operation === "eb.roster.query") {
                 if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "协同协作操作只允许同项目身份");
