@@ -11,6 +11,7 @@ import type { EbControlRow } from "./types.js";
 import type { JobRow } from "./processing-authorization.js";
 import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
 import { countOccupiedSolverJobs } from "./planner-capacity.js";
+import { applyPlannerScratchpadUpdate } from "./planner-scratchpad.js";
 import { plannerAuthorizationContext, plannerBudgetItems, plannerSnapshotDigests, validateAdvisoryBrief, validatePlannerScratchpad } from "./planner-snapshot.js";
 import { unresolvedExecution } from "./planner-tick.js";
 import { createAssignment, commitJobResult, validateExecution, readCurrentJob } from "./jobs.js";
@@ -1008,6 +1009,9 @@ export async function commitPlannerDecision(
     if (!Number.isSafeInteger(context.product.revision + 1) || !Number.isSafeInteger(control.revision + 1)) reject("规划暂停修订已经超出安全整数范围");
     effect = { kind: "project_paused", revision: context.product.revision + 1, controlRevision: control.revision + 1 };
   } else if (content.kind === "seal_ready") effect = { kind: "seal_intent" };
+
+  // 便签更新与决定同事务：域级 CAS 冲突（scratchpad_revision_conflict）回滚整个决定，交由宿主基于新快照重规划。
+  if (content.scratchpadUpdate !== undefined) await applyPlannerScratchpadUpdate(tx, principal.engagementId, content.scratchpadUpdate);
 
   const result = await commitJobResult(tx, principal, request.execution, { decisionId, decisionDigest, kind: content.kind, effect });
   if (content.kind === "pause_project") {

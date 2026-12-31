@@ -47,7 +47,13 @@ export type PlannerAdaptiveBatchShardEffect = {
 export type PlannerScratchpadEntry = { id: string; text: string };
 /** 有界规划便签载荷：纳入快照证据摘要（snapshotDigest）与冻结 header，严格排除出 semanticDigest 防自唤醒。digest = sha256(canonicalJson({ revision, entries }))。 */
 export type PlannerScratchpadPayload = { revision: number; entries: PlannerScratchpadEntry[]; maxBytes: number; digest: string };
-export type PlannerDecisionContent =
+/** 规划决定携带的便签整表更新：expectedRevision 对 eb_planner_scratchpads 做域级 CAS（不触碰 control.revision）；超限条目由 Authority 确定性淘汰并归档。 */
+export type PlannerScratchpadUpdate = { expectedRevision: number; entries: PlannerScratchpadEntry[] };
+/** 被 8192B 上限淘汰的便签条目：recoveryEntry 是 12-08 §7.8 恢复入口，不进入快照头与 semanticDigest。 */
+export type PlannerArchivedScratchpadEntry = { engagementId: string; revision: number; entry: PlannerScratchpadEntry; recoveryEntry: string; archivedAt: string };
+export type PlannerScratchpadQueryRequest = { engagementId: string };
+export type PlannerScratchpadQueryResult = { engagementId: string; revision: number; entries: PlannerScratchpadEntry[]; archived: PlannerArchivedScratchpadEntry[]; maxBytes: number };
+export type PlannerDecisionContent = { scratchpadUpdate?: PlannerScratchpadUpdate } & (
   | { kind: "dispatch"; targets: PlannerDecisionTarget[]; reason: string }
   | {
       kind: "dispatch_adaptive";
@@ -98,7 +104,8 @@ export type PlannerDecisionContent =
     }
   | { kind: "hold" | "pause_project" | "seal_ready"; targets: []; reason: string }
   | { kind: "continue_assignment"; reviewCaseId: string; missingItemIds: string[]; targets: []; reason: string }
-  | { kind: "dispose_leads"; targets: []; reason: string; dispositions: PlannerLeadDisposition[] };
+  | { kind: "dispose_leads"; targets: []; reason: string; dispositions: PlannerLeadDisposition[] }
+);
 export type PlannerModelEvidence = { providerAttemptId: string; sessionId: string; inputContextRevision: number; outputContextRevision: number; assistantSequence: number };
 export type PlannerCommitRequest = { version: "eb.planner.commit/1"; engagementId: string; requestId: string; execution: EbJobExecution; decision: PlannerDecision; modelEvidence: PlannerModelEvidence };
 export type PlannerAssignmentEffect = { assetId: string; testItemId: string; cellId: string; assignmentId: string; jobId: string; workItemId: string };
@@ -195,7 +202,7 @@ export type AdvisoryBriefPayload = { digest: string; maxBytes: number; content: 
 export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number; board: number; candidate: number; lead: number; collab_board?: number; roster?: number; action_summary?: number; history_summary?: number; provider_summary?: number }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: []; advisoryBrief?: AdvisoryBriefPayload; scratchpad?: PlannerScratchpadPayload; snapshotDigest: string; semanticDigest: string };
 export type EbPlannerSnapshotResult = { header: PlannerSnapshotHeader; items: (PlannerSnapshotItem)[]; offset: number; complete: boolean; nextCursor?: string };
 export type PlannerDecision = { version: 1; requestId: string; engagementId: string; expectedRevision: number; snapshotDigest: string; scopeRevision: string; planRevision: string; policyDigest: string } & PlannerDecisionContent;
-export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number; advisoryBrief?: AdvisoryBriefPayload; scratchpad?: PlannerScratchpadPayload } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; limit: number };
+export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number; advisoryBrief?: AdvisoryBriefPayload } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; limit: number };
 
 export type EbPlannerTickRequest = {
   version: "eb.planner.tick/1";
@@ -207,7 +214,6 @@ export type EbPlannerTickRequest = {
   processingAuthorizationRef: string;
   policyDigest: string;
   advisoryBrief?: AdvisoryBriefPayload;
-  scratchpad?: PlannerScratchpadPayload;
 };
 export type PlannerTickHoldReason = "not_ready" | "paused" | "auto_dispatch_disabled" | "scope_window" | "authorization_expired" | "budget_unavailable" | "capacity_full" | "unresolved_execution" | "not_due" | "lease_busy" | "retry_exhausted";
 export type EbPlannerTickResultBase = {

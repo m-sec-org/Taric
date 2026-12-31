@@ -205,36 +205,32 @@ test("stop_assignment、stop_work_group 与 switch_model_profile 合同与检查
   });
 });
 
-test("scratchpad 纳入 snapshotDigest 并排除 semanticDigest，校验未脱敏 forkSource 被拒绝", async () => {
+test("scratchpad 只从 Authority 表读取：纳入 snapshotDigest 并排除 semanticDigest，客户端 scratchpad 入参被拒绝，校验未脱敏 forkSource 被拒绝", async () => {
   await withEbAuthority(async (f: any) => {
     const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 2 });
     const auth = await p.call("eb.processing.authorize", p.authorizationInput);
-    const padA = makeScratchpad(1, [{ id: "n1", text: "便签 A" }]);
-    const padB = makeScratchpad(2, [{ id: "n1", text: "便签 B" }]);
+    const create = (extra: Record<string, unknown> = {}) => f.dispatch("eb.planner.snapshot", p.host, {
+      engagementId: p.engagementId, mode: "create", requestId: uuidv7(),
+      processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 50,
+      ...extra,
+    });
+    // 未写入便签时快照头保持 undefined（向后兼容旧快照摘要）
+    const snap0 = await create();
+    expect(snap0.header.scratchpad).toBeUndefined();
 
-    const snap1 = await f.dispatch("eb.planner.snapshot", p.host, {
-      engagementId: p.engagementId, mode: "create", requestId: uuidv7(),
-      processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 50,
-      scratchpad: padA,
-    });
-    const snap2 = await f.dispatch("eb.planner.snapshot", p.host, {
-      engagementId: p.engagementId, mode: "create", requestId: uuidv7(),
-      processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 50,
-      scratchpad: padB,
-    });
+    const padA = makeScratchpad(1, [{ id: "n1", text: "便签 A" }], 8192);
+    const padB = makeScratchpad(2, [{ id: "n1", text: "便签 B" }], 8192);
+    await f.driver.run("INSERT INTO eb_planner_scratchpads(engagement_id,revision,entries,archived,updated_at) VALUES(?,?,?,?,?)", p.engagementId, 1, JSON.stringify(padA.entries), "[]", new Date().toISOString());
+    const snap1 = await create();
     expect(snap1.header.scratchpad).toEqual(padA);
+    await f.driver.run("UPDATE eb_planner_scratchpads SET revision=2, entries=? WHERE engagement_id=?", JSON.stringify(padB.entries), p.engagementId);
+    const snap2 = await create();
     expect(snap2.header.scratchpad).toEqual(padB);
     expect(snap2.header.snapshotDigest).not.toBe(snap1.header.snapshotDigest);
     expect(snap2.header.semanticDigest).toBe(snap1.header.semanticDigest);
 
-    // 篡改摘要被拒绝
-    await expect(f.dispatch("eb.planner.snapshot", p.host, {
-      engagementId: p.engagementId, mode: "create", requestId: uuidv7(),
-      processingAuthorizationRef: auth.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 50,
-      scratchpad: { ...padA, digest: `sha256:${"0".repeat(64)}` },
-    })).rejects.toMatchObject({ code: "validation_error" });
-
-    // read 模式禁止携带 scratchpad
+    // 客户端不再被信任：create 与 read 模式携带 scratchpad 均被合同拒绝
+    await expect(create({ scratchpad: padA })).rejects.toMatchObject({ code: "validation_error" });
     await expect(f.dispatch("eb.planner.snapshot", p.host, {
       engagementId: p.engagementId, mode: "read", snapshotId: snap1.header.snapshotId, snapshotDigest: snap1.header.snapshotDigest, limit: 10,
       scratchpad: padA,

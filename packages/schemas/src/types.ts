@@ -1605,6 +1605,10 @@ export interface ContractTypeMap {
   plannerCoverageProof: import("./ez-buddy/planner.js").PlannerCoverageProof;
   plannerAdvisoryBrief: import("./ez-buddy/planner.js").AdvisoryBriefPayload;
   plannerScratchpad: import("./ez-buddy/planner.js").PlannerScratchpadPayload;
+  plannerScratchpadUpdate: import("./ez-buddy/planner.js").PlannerScratchpadUpdate;
+  plannerArchivedScratchpadEntry: import("./ez-buddy/planner.js").PlannerArchivedScratchpadEntry;
+  plannerScratchpadQueryRequest: import("./ez-buddy/planner.js").PlannerScratchpadQueryRequest;
+  plannerScratchpadQueryResult: import("./ez-buddy/planner.js").PlannerScratchpadQueryResult;
   plannerContextForkSource: import("./ez-buddy/planner.js").PlannerContextForkSource;
   plannerAdaptiveBatchShard: import("./ez-buddy/planner.js").PlannerAdaptiveBatchShard;
   plannerSnapshotHeader: import("./ez-buddy/planner.js").PlannerSnapshotHeader;

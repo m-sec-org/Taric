@@ -8728,9 +8728,6 @@
         "cursor": {
           "type": "string",
           "minLength": 1
-        },
-        "scratchpad": {
-          "$ref": "#/$defs/plannerScratchpad"
         }
       },
       "required": [
@@ -8792,8 +8789,7 @@
             "cursor": {
               "type": "string",
               "minLength": 1
-            },
-            "scratchpad": false
+            }
           },
           "required": [
             "snapshotId",
@@ -8822,8 +8818,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 200
-            },
-            "scratchpad": false
+            }
           },
           "required": [
             "snapshotId",
@@ -9110,6 +9105,9 @@
           "items": {
             "$ref": "#/$defs/nonEmptyString"
           }
+        },
+        "scratchpadUpdate": {
+          "$ref": "#/$defs/plannerScratchpadUpdate"
         }
       },
       "required": [
@@ -9718,9 +9716,6 @@
         },
         "advisoryBrief": {
           "$ref": "#/$defs/plannerAdvisoryBrief"
-        },
-        "scratchpad": {
-          "$ref": "#/$defs/plannerScratchpad"
         }
       },
       "required": [
@@ -10165,6 +10160,9 @@
           "items": {
             "$ref": "#/$defs/nonEmptyString"
           }
+        },
+        "scratchpadUpdate": {
+          "$ref": "#/$defs/plannerScratchpadUpdate"
         }
       },
       "required": [
@@ -29989,6 +29987,170 @@
         "entries",
         "maxBytes",
         "digest"
+      ]
+    },
+    "plannerScratchpadUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "id",
+              "text"
+            ]
+          }
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "entries"
+      ]
+    },
+    "plannerArchivedScratchpadEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "entry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "\\S"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "id",
+            "text"
+          ]
+        },
+        "recoveryEntry": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        },
+        "archivedAt": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "engagementId",
+        "revision",
+        "entry",
+        "recoveryEntry",
+        "archivedAt"
+      ]
+    },
+    "plannerScratchpadQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "plannerScratchpadQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "id",
+              "text"
+            ]
+          }
+        },
+        "archived": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/plannerArchivedScratchpadEntry"
+          }
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        }
+      },
+      "required": [
+        "engagementId",
+        "revision",
+        "entries",
+        "archived",
+        "maxBytes"
       ]
     },
     "plannerContextForkSource": {

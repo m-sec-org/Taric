@@ -6,7 +6,7 @@ import { transactionStore } from "./transaction.js";
 import type { EbControlRow, EzBuddyConfiguration } from "./types.js";
 import { priorRequest, rememberRequest, assertActiveEngagement, type JobRow } from "./processing-authorization.js";
 import { countOccupiedSolverJobs, promoteDeferredSolverJobs } from "./planner-capacity.js";
-import { plannerSnapshot, plannerAuthorizationContext, plannerBudgetItems, validateAdvisoryBrief, validatePlannerScratchpad } from "./planner-snapshot.js";
+import { plannerSnapshot, plannerAuthorizationContext, plannerBudgetItems, validateAdvisoryBrief } from "./planner-snapshot.js";
 import { productEngagement } from "./engagement.js";
 import { queryPlan, queryScope } from "./engagement-scope.js";
 import { enqueueJob, inputDigest } from "./jobs.js";
@@ -100,7 +100,6 @@ export async function unresolvedExecution(
 export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, request: EbPlannerTickRequest, config: EzBuddyConfiguration): Promise<JsonObject> {
   validateContract("ebPlannerTickRequest", request);
   if (request.advisoryBrief !== undefined) validateAdvisoryBrief(request.advisoryBrief);
-  if (request.scratchpad !== undefined) validatePlannerScratchpad(request.scratchpad);
   if (principal.role !== "host" || principal.engagementId !== request.engagementId) throw new DomainError("authorization_error", "Planner tick 只允许同项目批准主机");
   const control = await tx.sql.get<EbControlRow>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", principal.engagementId);
   if (!control || control.owner_host !== principal.id) throw new DomainError("authorization_error", "Planner tick 不属于当前监管主机");
@@ -271,7 +270,7 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
     if (cancelled) await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
   }
   await promoteDeferredSolverJobs(tx.sql, principal.engagementId, plan.concurrencyLimit, jobs);
-  const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200, ...(request.advisoryBrief !== undefined ? { advisoryBrief: request.advisoryBrief } : {}), ...(request.scratchpad !== undefined ? { scratchpad: request.scratchpad } : {}) }, config);
+  const snapshot = await plannerSnapshot(tx, principal, { engagementId: principal.engagementId, mode: "create", requestId: uuidv7(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, limit: 200, ...(request.advisoryBrief !== undefined ? { advisoryBrief: request.advisoryBrief } : {}) }, config);
   const header = snapshot.header as unknown as PlannerSnapshotHeader;
   let retryRoot: string | null = null;
   const matched = await tx.sql.get<Semantic>("SELECT * FROM eb_planner_semantics WHERE engagement_id=? AND semantic_digest=?", principal.engagementId, header.semanticDigest);

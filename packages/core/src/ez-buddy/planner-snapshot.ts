@@ -18,6 +18,9 @@ import type { EzBuddyConfiguration } from "./types.js";
 import { syncStateFoldNodes } from "./state-fold.js";
 import { nonTerminalLeadProtection, leadChainStats } from "./leads.js";
 import { assertTenantBinding } from "./tenant.js";
+import { PLANNER_SCRATCHPAD_MAX_BYTES, readPlannerScratchpadPayload } from "./planner-scratchpad.js";
+
+export { PLANNER_SCRATCHPAD_MAX_BYTES };
 
 export const PLANNER_SNAPSHOT_DOMAINS = ["scope", "plan", "asset", "test_item", "coverage", "assignment", "job", "run", "effect", "action", "provider", "review", "budget", "history", "board", "candidate", "lead", "collab_board", "roster", "action_summary", "history_summary", "provider_summary"] as const;
 
@@ -32,7 +35,6 @@ function summarizeByStatus(rows: ReadonlyArray<{ status: string; count: number }
   return { total, byStatus };
 }
 export const ADVISORY_BRIEF_MAX_BYTES = 3072;
-export const PLANNER_SCRATCHPAD_MAX_BYTES = 8192;
 const MAX_SNAPSHOT_COLLAB_ITEMS = 16;
 const MAX_SNAPSHOT_COLLAB_BYTES = 6 * 1024;
 const MAX_SNAPSHOT_COLLAB_SUMMARY_CHARS = 240;
@@ -473,7 +475,6 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
     return await page(tx, principal, header, Number(cursor.offset), Number(cursor.limit), config) as unknown as JsonObject;
   }
   if (request.advisoryBrief !== undefined) validateAdvisoryBrief(request.advisoryBrief);
-  if (request.scratchpad !== undefined) validatePlannerScratchpad(request.scratchpad);
   const prior = await priorRequest(tx, principal, OPERATION, request);
   if (prior) { tx.auditSuppressed = true; return prior; }
   const context = await plannerAuthorizationContext(tx, principal, request.processingAuthorizationRef, request.policyDigest);
@@ -481,7 +482,9 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   const { items, proof, modelAuditJobIds, modelAuditAuthAccountIds } = await freezeItems(tx, principal, context, request.processingAuthorizationRef, readSeq);
   await syncStateFoldNodes(tx, principal.engagementId, items);
   const totals = Object.fromEntries(PLANNER_SNAPSHOT_DOMAINS.map(domain => [domain, items.filter(item => item.domain === domain).length])) as PlannerSnapshotHeader["totals"];
-  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}), ...(request.scratchpad !== undefined ? { scratchpad: { revision: request.scratchpad.revision, entries: request.scratchpad.entries.map(entry => ({ id: entry.id, text: entry.text })), maxBytes: request.scratchpad.maxBytes, digest: request.scratchpad.digest } } : {}) };
+  // 便签只信任 Authority 表（经规划决定 scratchpadUpdate 写入），不信任客户端入参。
+  const scratchpad = await readPlannerScratchpadPayload(tx, principal.engagementId);
+  const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}), ...(scratchpad !== undefined ? { scratchpad } : {}) };
   const header = { ...body, ...plannerSnapshotDigests(body, items, { modelAuditJobIds, modelAuditAuthAccountIds }) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));
   for (const [ordinal, item] of items.entries()) await tx.sql.run("INSERT INTO eb_planner_snapshot_items(snapshot_id,ordinal,domain,item_id,body) VALUES(?,?,?,?,?)", header.snapshotId, ordinal, item.domain, item.id, canonicalJson(item));

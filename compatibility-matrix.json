@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:5fd308e9e7b27d9808deb2c6e641b9a1a791ec99d6f832120c38f0e3b9505892",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/39",
+      "implementation_digest": "sha256:f59772b756754d2adb5b792d6428861188ac689d041ea712f8d0ba5c7e029bf3",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/40",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -49,6 +49,7 @@
         "eb.planner.commit",
         "eb.planner.authorization.query",
         "eb.planner.query",
+        "eb.planner.scratchpad.query",
         "eb.planner.progress",
         "eb.planner.tick",
         "eb.state.fold.plan",
@@ -162,9 +163,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/46",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/46",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/39",
+      "version": "ez-buddy-workbench/47",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/47",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/40",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -209,6 +210,10 @@
         "plannerCoverageProof",
         "plannerAdvisoryBrief",
         "plannerScratchpad",
+        "plannerScratchpadUpdate",
+        "plannerArchivedScratchpadEntry",
+        "plannerScratchpadQueryRequest",
+        "plannerScratchpadQueryResult",
         "plannerContextForkSource",
         "plannerAdaptiveBatchShard",
         "plannerSnapshotHeader",
@@ -408,6 +413,7 @@
         "eb.planner.commit",
         "eb.planner.authorization.query",
         "eb.planner.query",
+        "eb.planner.scratchpad.query",
         "eb.planner.progress",
         "eb.planner.tick",
         "eb.candidate.intake",
@@ -484,7 +490,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/46",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/47",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -1416,6 +1422,25 @@
       ],
       "request_schema": "plannerQueryRequest",
       "response_schema": "plannerQueryResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "invalid_cursor",
+        "minimum_budget_required",
+        "internal_error",
+        "unapproved_build"
+      ],
+      "idempotent": false,
+      "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.planner.scratchpad.query",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "plannerScratchpadQueryRequest",
+      "response_schema": "plannerScratchpadQueryResult",
       "errors": [
         "validation_error",
         "authorization_error",
