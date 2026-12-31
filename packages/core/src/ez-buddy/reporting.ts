@@ -684,11 +684,12 @@ export const FINAL_REPORT_SCOPE_BOUNDARY_SENTENCE = "本报告结论仅适用于
 /**
  * 正式报告限制说明的唯一派生规则（宿主 ir.ts 与权威 QA 共用）：
  * 未闭合覆盖单元保留稳定的 `coverage:<cellId>:<status>` 引用；非 lead 的排除/未解决来源写成干净的中文说明句（不输出裸 `source:` 键，
- * 也不吞掉被排除的观察候选）；已归并的 lead 候选不进入限制（由 audit.consolidatedLeadRefs 追踪）；并入封板时冻结的残余限制；为空时给出范围边界兜底句。
+ * 也不吞掉被排除的观察候选）；已归并的 lead 候选（candidate + excluded + lead: 前缀，与 authoritativeQa / 宿主 isConsolidatedLeadEntry 同一判定）不进入限制，
+ * 由 audit.consolidatedLeadRefs 追踪；未解决的 lead 仍以说明句进入限制；并入封板时冻结的残余限制；为空时给出范围边界兜底句。
  */
 export function deriveFinalReportLimitations(input: {
   coverage: ReadonlyArray<{ cellId: string; status: string }>;
-  sourceManifest: { entries: ReadonlyArray<{ sourceId: string; inclusion: string; reason?: string }> };
+  sourceManifest: { entries: ReadonlyArray<{ kind: string; sourceId: string; inclusion: string; reason?: string }> };
   residualLimitations?: readonly string[];
 }): string[] {
   const coverageLines = input.coverage
@@ -696,7 +697,7 @@ export function deriveFinalReportLimitations(input: {
     .map(cell => `coverage:${cell.cellId}:${cell.status}`);
   const reason = (entry: { reason?: string }) => typeof entry.reason === "string" && entry.reason.trim() ? entry.reason.trim() : "未说明";
   const sourceLines = input.sourceManifest.entries
-    .filter(entry => (entry.inclusion === "excluded" || entry.inclusion === "unresolved") && !entry.sourceId.startsWith("lead:"))
+    .filter(entry => (entry.inclusion === "excluded" || entry.inclusion === "unresolved") && !(entry.kind === "candidate" && entry.inclusion === "excluded" && entry.sourceId.startsWith("lead:")))
     .map(entry => entry.inclusion === "excluded"
       ? `来源 ${entry.sourceId} 已排除（${reason(entry)}），其观察记录不构成本报告的结论。`
       : `来源 ${entry.sourceId} 未解决（${reason(entry)}），相关事实需人工复核后方可采信。`);

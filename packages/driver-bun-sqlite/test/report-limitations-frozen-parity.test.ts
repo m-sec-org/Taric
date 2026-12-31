@@ -71,6 +71,9 @@ async function sealSuccessfulReview(f: Parameters<Parameters<typeof withEbAuthor
     residualActionId = uuidv7();
     const body = { status: "unknown", host_id: p.host.id };
     await f.driver.run("INSERT INTO action_intents(action_id,run_id,generation,status,body,updated_at) VALUES(?,?,?,?,?,?)", residualActionId, String(report.execution.fence.runId), report.execution.fence.generation, "unknown", JSON.stringify(body), new Date().toISOString());
+    // 同一对象修订上先存在一条已过期的历史处置（直接写入）：封板冻结必须排除它，只取最新的有效处置
+    const superseded = { requestId: `残余请求:过期:${residualActionId}`, engagementId: p.engagementId, subjectId: residualActionId, subjectRevision: digest(body), kind: "action", evidenceRefs: [p.artifact.content_ref], reason: "已过期的历史处置", limitations: ["已被取代的过期处置限制不得冻结。"], approvedPolicyDigest: digest({ policy: "残余处置" }), expiresAt: "2026-11-21T00:00:00.000Z" };
+    await f.driver.run("INSERT INTO eb_residual_dispositions(disposition_id,engagement_id,subject_id,subject_revision,operator_id,request_id,body) VALUES(?,?,?,?,?,?,?)", uuidv7(), p.engagementId, residualActionId, digest(body), f.operator.id, superseded.requestId, JSON.stringify(superseded));
     const before = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     const disposition = await local.dispatch("eb.residual.disposition", f.operator, { requestId: `残余请求:${residualActionId}`, expectedRevision: before.revision, engagementId: p.engagementId, subjectId: residualActionId, subjectRevision: digest(body), kind: "action", evidenceRefs: [p.artifact.content_ref], reason: "历史动作无法复核，保留未知事实", limitations: residual, approvedPolicyDigest: digest({ policy: "残余处置" }), expiresAt: null });
     expect(disposition).toMatchObject({ originalStatus: "unknown", dispositionStatus: "accepted_with_limitations" });
@@ -121,7 +124,9 @@ test("封板时冻结 residualLimitations：来源清单携带封板瞬间的有
     const derived = (base: Base) => deriveFinalReportLimitations({ coverage: base.coverage.bindings, sourceManifest: base.manifest, residualLimitations: base.manifest.residualLimitations });
     // A. 封板前“带限制接受”的残余处置 -> 限制在封板瞬间冻结进来源清单（受清单摘要保护），Writer 据此派生并通过权威 QA
     const limited = await sealSuccessfulReview(f, false, 1, ["目标在测试窗口内不可达，未覆盖上传接口。"]);
+    // 过期/被取代的处置不进入冻结清单
     expect(limited.manifest.residualLimitations).toEqual(["目标在测试窗口内不可达，未覆盖上传接口。"]);
+    expect(await limited.local.dispatch("eb.residual.query", limited.p.host, { engagementId: limited.p.engagementId, subjectId: limited.residualActionId })).toMatchObject({ disposition: expect.objectContaining({ limitations: ["目标在测试窗口内不可达，未覆盖上传接口。"] }) });
     expect(() => validateContract("ebSourceManifest", limited.manifest)).not.toThrow();
     const { snapshotId: _snapshotId, digest: manifestDigest, ...manifestBody } = limited.manifest;
     expect(manifestDigest).toBe(digest(manifestBody as unknown as JsonObject));
@@ -129,6 +134,11 @@ test("封板时冻结 residualLimitations：来源清单携带封板瞬间的有
     const omitted = buildIr(limited, 1, limited.evidence.content_ref, `${limited.snapshot.reportId}@${limited.accepted.reportRevision}`);
     omitted.limitations = [FINAL_REPORT_SCOPE_BOUNDARY_SENTENCE];
     expect(await qaFixture(limited, omitted)).toMatchObject({ status: "qa_failed", issues: [expect.objectContaining({ code: "limitation_mismatch", sourceRefs: ["limitations"] })] });
+    // 封板后该处置过期（模拟 prepareReportInputs 与 authoritativeQa 之间到期）：冻结清单不变，QA 仍按冻结清单通过
+    await f.driver.run("UPDATE eb_residual_dispositions SET body=json_set(body,'$.expiresAt','2026-11-21T00:00:00.000Z') WHERE engagement_id=? AND subject_id=?", limited.p.engagementId, limited.residualActionId);
+    const limitedControl = await limited.local.dispatch("eb.authority.query", limited.p.host, { engagementId: limited.p.engagementId });
+    // 活的残余状态已把该对象视为未处置（有效处置为空）：若按活状态派生，限制会消失并与冻结清单不一致
+    expect((await limited.local.dispatch("eb.finalization.preflight", limited.p.host, { engagementId: limited.p.engagementId, expectedRevision: limitedControl.revision, executionGeneration: limited.sealed.executionGeneration })).residuals).toEqual([expect.objectContaining({ subjectId: limited.residualActionId, disposition: null, dispositionStatus: "not_disposed" })]);
     const limitedIr = buildIr(limited, 2, limited.evidence.content_ref, `${limited.snapshot.reportId}@${limited.accepted.reportRevision}`);
     limitedIr.limitations = derived(limited);
     // 被处置的残余动作本身也是来源清单里一条“已排除”来源：以干净中文句（而非裸 source: 键）与冻结限制一并进入报告
@@ -170,11 +180,13 @@ test("deriveFinalReportLimitations：冻结残余限制并入、非 lead 排除�
   const sourceManifest = {
     snapshotId: "snap", engagementId: "eng", executionGeneration: 1, scopeRevision: "scope-1", taskManifestRevision: "plan-1", sourceReadSeq: 1,
     watermarks: {}, totals: { total: 3, included: 0, excluded: 3, unresolved: 0, superseded: 0 }, digest: `sha256:${"b".repeat(64)}`,
-    entries: [entry("source:observer:board-1", "excluded", "观察未经独立复核"), entry("lead:01900000-0000-7000-8000-000000000001", "excluded", "dismissed"), entry("source:tool:run-2", "unresolved", "回执缺失")],
+    // 已归并（dismissed）的 lead 不进入限制；未解决的 lead 不是归并线索，仍以说明句进入限制
+    entries: [entry("source:observer:board-1", "excluded", "观察未经独立复核"), entry("lead:01900000-0000-7000-8000-000000000001", "excluded", "dismissed"), entry("lead:01900000-0000-7000-8000-000000000002", "unresolved", "线索未消化"), entry("source:tool:run-2", "unresolved", "回执缺失")],
   };
   const derived = deriveFinalReportLimitations({ coverage, sourceManifest, residualLimitations: ["目标在测试窗口内不可达，未覆盖上传接口。", ""] });
   expect(derived).toEqual([
     "coverage:cell-2:blocked",
+    "来源 lead:01900000-0000-7000-8000-000000000002 未解决（线索未消化），相关事实需人工复核后方可采信。",
     "来源 source:observer:board-1 已排除（观察未经独立复核），其观察记录不构成本报告的结论。",
     "来源 source:tool:run-2 未解决（回执缺失），相关事实需人工复核后方可采信。",
     "目标在测试窗口内不可达，未覆盖上传接口。",
