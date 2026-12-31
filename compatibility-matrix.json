@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:43410bf42dff9cb2cf0f4f29cf71dd0964d5d01109cbcdddded2fc16b398a307",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/42",
+      "implementation_digest": "sha256:99a9e36d970bb755c8e9ae8f52e96783d370694151d71eac4bf49c22545c56a8",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/43",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -60,6 +60,7 @@
         "eb.state.fold.seal",
         "eb.retester.request",
         "eb.retester.query",
+        "eb.evidence.ref.register",
         "eb.retester.dispatch",
         "eb.finding-candidate.submit",
         "eb.finding-candidate.query",
@@ -169,9 +170,9 @@
       "certification_scope": "仅当前元组下已执行的扩展用例；运行时探针仅覆盖激活与签名盘点，报告原子性由独立 SQLite 用例验证；审核来源冻结、Reviewer 执行 CAS 与决策映射由真实 Bun SQLite 用例验证；上游宿主认证不包含此扩展"
     },
     {
-      "version": "ez-buddy-workbench/49",
-      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/49",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/42",
+      "version": "ez-buddy-workbench/50",
+      "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/50",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/43",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
@@ -496,7 +497,7 @@
   "core_version": "1.1.0",
   "api_contract_version": "1.5.0",
   "adapter_contract_version": "1.1",
-  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/49",
+  "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/50",
   "runtime_dependency_closure": {
     "@taric/schemas": {
       "version": "1.1.0",
@@ -1664,6 +1665,27 @@
       ],
       "idempotent": true,
       "mutates_authority": false,
+      "engagement_scoped": true
+    },
+    {
+      "operation": "eb.evidence.ref.register",
+      "roles": [
+        "host"
+      ],
+      "request_schema": "ebEvidenceRefRegisterRequest",
+      "response_schema": "ebEvidenceRefRegisterResult",
+      "errors": [
+        "validation_error",
+        "authorization_error",
+        "stale_version",
+        "conflict",
+        "unsupported_schema_version",
+        "internal_error",
+        "idempotency_conflict",
+        "unapproved_build"
+      ],
+      "idempotent": true,
+      "mutates_authority": true,
       "engagement_scoped": true
     },
     {

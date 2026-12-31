@@ -1,3 +1,5 @@
+import { contextChainDigests } from "./history.js";
+import type { PlannerForkableSession } from "@taric/schemas";
 import type { AdvisoryBriefPayload, EbPrincipal, EbProcessingAuthorizeRequest, EbPlannerSnapshotRequest, EbPlannerSnapshotResult, PlannerScratchpadPayload, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCoverageProof, PlannerSnapshotBudget, JsonObject } from "@taric/schemas";
 import { isTargetAssignmentJobKind } from "./job-kinds.js";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
@@ -272,7 +274,20 @@ async function freezeItems(tx: EbTransaction, principal: EbPrincipal, context: P
     if (Number(head.sequence) > maxSequence) maxSequence = Number(head.sequence);
     if (head.job_id) historyJobs.add(head.job_id);
   }
-  add("history_summary", "engagement", { totalSessions: historySessions, totalSegments, maxSequence, jobCount: historyJobs.size });
+  // 可分支会话：仅投影已登记 context_summary 脱敏摘要且链摘要连续的会话（有界），不恢复全量 domain="history" 条目。
+  const forkableSessions: PlannerForkableSession[] = [];
+  for (const ref of await tx.sql.all<{ session_id: string; content_hash: string }>("SELECT session_id,MIN(content_hash) AS content_hash FROM eb_committed_evidence_refs WHERE engagement_id=? AND kind='context_summary' GROUP BY session_id ORDER BY session_id LIMIT 16", principal.engagementId)) {
+    const head = await tx.sql.get<{ revision: number }>("SELECT revision FROM eb_context_heads WHERE engagement_id=? AND session_id=?", principal.engagementId, ref.session_id);
+    if (!head) continue;
+    const chain = (await contextChainDigests(tx, principal.engagementId, ref.session_id, head.revision)).get(head.revision);
+    const assignment = await tx.sql.get<{ assignment_id: string }>(
+      "SELECT a.assignment_id FROM artifact_sessions s JOIN work_runs r ON r.run_id=s.work_run_id JOIN eb_jobs j ON j.work_item_id=r.work_item_id JOIN eb_assignments a ON a.job_id=j.job_id WHERE s.engagement_id=? AND s.session_id=? AND s.mode='run-bound' ORDER BY a.assignment_id LIMIT 1",
+      principal.engagementId, ref.session_id,
+    );
+    if (!chain || !assignment) continue;
+    forkableSessions.push({ sessionId: ref.session_id, assignmentId: assignment.assignment_id, contextRevisionRef: `${ref.session_id}:${head.revision}`, contextHeadHash: chain, redactedSummaryRef: ref.content_hash });
+  }
+  add("history_summary", "engagement", { totalSessions: historySessions, totalSegments, maxSequence, jobCount: historyJobs.size, forkableSessions });
   for (const board of await tx.sql.all<BoardRow>(
     "SELECT * FROM eb_boards WHERE engagement_id=? ORDER BY scope_id",
     principal.engagementId,

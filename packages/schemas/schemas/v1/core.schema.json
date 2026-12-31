@@ -7419,10 +7419,113 @@
         "byStatus"
       ]
     },
-    "plannerSnapshotHistorySummary": {
+    "plannerForkableSession": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessionId": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "assignmentId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "contextRevisionRef": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "contextHeadHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "redactedSummaryRef": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "sessionId",
+            "assignmentId",
+            "contextRevisionRef",
+            "contextHeadHash",
+            "redactedSummaryRef"
+          ]
+        },
+      "ebEvidenceRefRegisterRequest": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "engagementId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "requestId": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "contentHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "artifactRef": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "kind": {
+              "const": "context_summary"
+            }
+          },
+          "required": [
+            "engagementId",
+            "requestId",
+            "sessionId",
+            "contentHash",
+            "artifactRef",
+            "kind"
+          ]
+        },
+      "ebEvidenceRefRegisterResult": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "engagementId": {
+              "$ref": "#/$defs/uuidV7"
+            },
+            "requestId": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "contentHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "artifactRef": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "kind": {
+              "const": "context_summary"
+            },
+            "duplicate": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "engagementId",
+            "requestId",
+            "sessionId",
+            "contentHash",
+            "artifactRef",
+            "kind",
+            "duplicate"
+          ]
+        },
+      "plannerSnapshotHistorySummary": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "forkableSessions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/plannerForkableSession"
+          }
+        },
         "totalSessions": {
           "type": "integer",
           "minimum": 0,

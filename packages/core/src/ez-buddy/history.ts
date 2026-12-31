@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { InvalidCursorError } from "../cursor-key.js";
 import type {
@@ -235,6 +236,35 @@ async function readContext(tx: EbTransaction, principal: EbPrincipal, sessionId:
   return { sessionId, revision: body.revision, digest: body.digest, sourceWatermark: body.sourceWatermark, messages: body.messages, ...(body.summaryManifestId !== undefined ? { summaryManifestId: body.summaryManifestId } : {}), ...(body.originalEventIds !== undefined ? { originalEventIds: body.originalEventIds } : {}) };
 }
 
+/** 规范定义的连续链摘要：chain(k) = sha256(prevChain + ":" + digest_k)，首版 prevChain 为空串；确定性且与压缩编码无关。 */
+export function contextChainDigest(previousChainDigest: string | null, valueDigest: string): string {
+  return `sha256:${createHash("sha256").update(`${previousChainDigest ?? ""}:${valueDigest}`).digest("hex")}`;
+}
+
+/** 读取某会话连续的链摘要序列（revision 1..N），缺失的历史修订按同一公式由原文摘要补算，保证连续链不断裂。 */
+export async function contextChainDigests(tx: EbTransaction, engagementId: string, sessionId: string, throughRevision?: number): Promise<Map<number, string>> {
+  const rows = await tx.sql.all<{ revision: number; body: string; body_compressed: Uint8Array | Buffer | null; storage_encoding: string | null; chain_digest: string | null }>(
+    `SELECT revision,body,body_compressed,storage_encoding,chain_digest FROM eb_context_revisions WHERE engagement_id=? AND session_id=? ${throughRevision !== undefined ? "AND revision<=?" : ""} ORDER BY revision`,
+    ...(throughRevision !== undefined ? [engagementId, sessionId, throughRevision] : [engagementId, sessionId]),
+  );
+  const chains = new Map<number, string>();
+  let previous: string | null = null;
+  for (const [index, row] of rows.entries()) {
+    if (row.revision !== index + 1) throw new DomainError("conflict", "上下文修订序列不连续");
+    const body = await decodeContextRevisionRow(row) as { digest?: unknown };
+    if (typeof body.digest !== "string") throw new DomainError("conflict", "上下文修订原文损坏");
+    previous = contextChainDigest(previous, body.digest);
+    if (row.chain_digest !== null && row.chain_digest !== previous) throw new DomainError("conflict", "上下文修订链摘要与原文不符");
+    chains.set(row.revision, previous);
+  }
+  return chains;
+}
+
+async function nextChainDigest(tx: EbTransaction, engagementId: string, sessionId: string, currentRevision: number, valueDigest: string): Promise<string> {
+  const previous = currentRevision > 0 ? (await contextChainDigests(tx, engagementId, sessionId, currentRevision)).get(currentRevision) ?? null : null;
+  return contextChainDigest(previous ?? null, valueDigest);
+}
+
 async function hydrateContextInstallResult(tx: EbTransaction, engagementId: string, receipt: JsonObject): Promise<EbContextInstallResult> {
   const { sessionId, revision, digest: receiptDigest, sourceWatermark, messages } = receipt;
   if (typeof sessionId !== "string" || !Number.isSafeInteger(revision) || Number(revision) < 1 || typeof receiptDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(receiptDigest) || !Number.isSafeInteger(sourceWatermark) || Number(sourceWatermark) < 0) {
@@ -294,7 +324,7 @@ export async function installContext(tx: EbTransaction, principal: EbPrincipal, 
   const compactReceipt = { sessionId: request.sessionId, revision, digest: valueDigest, sourceWatermark: request.sourceWatermark };
   const output = { ...compactReceipt, messages: request.messages } satisfies EbContextInstallResult;
   const encoded = await encodeContextRevisionBody(contextBody(request.sessionId, revision, request.sourceWatermark, request.messages, valueDigest));
-  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body,body_compressed,storage_encoding) VALUES(?,?,?,?,?,?)", request.engagementId, request.sessionId, revision, encoded.body, Buffer.from(encoded.bodyCompressed.buffer, encoded.bodyCompressed.byteOffset, encoded.bodyCompressed.byteLength), encoded.storageEncoding);
+  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body,body_compressed,storage_encoding,chain_digest) VALUES(?,?,?,?,?,?,?)", request.engagementId, request.sessionId, revision, encoded.body, Buffer.from(encoded.bodyCompressed.buffer, encoded.bodyCompressed.byteOffset, encoded.bodyCompressed.byteLength), encoded.storageEncoding, await nextChainDigest(tx, request.engagementId, request.sessionId, currentRevision, valueDigest));
   if (!current) await tx.sql.run("INSERT INTO eb_context_heads(engagement_id,session_id,revision) VALUES(?,?,?)", request.engagementId, request.sessionId, revision);
   else { const changed = await tx.sql.run("UPDATE eb_context_heads SET revision=? WHERE engagement_id=? AND session_id=? AND revision=?", revision, request.engagementId, request.sessionId, currentRevision); if (changed.changes !== 1) throw new DomainError("stale_version", "ContextRevision 并发提交失败"); }
   await rememberRequest(tx, principal, "eb.context.install", request as unknown as JsonObject, compactReceipt as unknown as JsonObject);
@@ -450,7 +480,7 @@ export async function commitContext(tx: EbTransaction, principal: EbPrincipal, r
   const revision = currentRevision + 1;
   const output = { sessionId: request.sessionId, revision, digest: digestValue, sourceWatermark: Number(sourceWatermark), messages, summaryManifestId: request.summaryManifestId, originalEventIds } satisfies EbContextCommitResult;
   const encoded = await encodeContextRevisionBody(contextBody(request.sessionId, revision, Number(sourceWatermark), messages, digestValue, { summaryManifestId: request.summaryManifestId, originalEventIds }));
-  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body,body_compressed,storage_encoding) VALUES(?,?,?,?,?,?)", request.engagementId, request.sessionId, revision, encoded.body, Buffer.from(encoded.bodyCompressed.buffer, encoded.bodyCompressed.byteOffset, encoded.bodyCompressed.byteLength), encoded.storageEncoding);
+  await tx.sql.run("INSERT INTO eb_context_revisions(engagement_id,session_id,revision,body,body_compressed,storage_encoding,chain_digest) VALUES(?,?,?,?,?,?,?)", request.engagementId, request.sessionId, revision, encoded.body, Buffer.from(encoded.bodyCompressed.buffer, encoded.bodyCompressed.byteOffset, encoded.bodyCompressed.byteLength), encoded.storageEncoding, await nextChainDigest(tx, request.engagementId, request.sessionId, currentRevision, digestValue));
   if (!current) await tx.sql.run("INSERT INTO eb_context_heads(engagement_id,session_id,revision) VALUES(?,?,?)", request.engagementId, request.sessionId, revision);
   else { const changed = await tx.sql.run("UPDATE eb_context_heads SET revision=? WHERE engagement_id=? AND session_id=? AND revision=?", revision, request.engagementId, request.sessionId, currentRevision); if (changed.changes !== 1) throw new DomainError("stale_version", "ContextRevision 并发提交失败"); }
   await tx.sql.run("UPDATE eb_history_compactions SET state='committed',context_revision=?,body=? WHERE engagement_id=? AND session_id=? AND operation_id=? AND state='summary_generated'", revision, canonicalJson(output), request.engagementId, request.sessionId, request.operationId);

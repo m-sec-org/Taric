@@ -84,6 +84,7 @@ export class BunSqliteAuthorityDriver implements AuthoritySqlDriver {
         const contextRevisionColumns = this.db.prepare("PRAGMA table_info(eb_context_revisions)").all() as Array<{ name: string }>;
         if (!contextRevisionColumns.some((column) => column.name === "body_compressed")) this.db.exec("ALTER TABLE eb_context_revisions ADD COLUMN body_compressed BLOB NULL");
         if (!contextRevisionColumns.some((column) => column.name === "storage_encoding")) this.db.exec("ALTER TABLE eb_context_revisions ADD COLUMN storage_encoding TEXT NOT NULL DEFAULT 'identity'");
+        if (!contextRevisionColumns.some((column) => column.name === "chain_digest")) this.db.exec("ALTER TABLE eb_context_revisions ADD COLUMN chain_digest TEXT NULL");
         const auditObsColumns = this.db.prepare("PRAGMA table_info(eb_audit_observations)").all() as Array<{ name: string }>;
         if (!auditObsColumns.some((column) => column.name === "model_profile_ref")) this.db.exec("ALTER TABLE eb_audit_observations ADD COLUMN model_profile_ref TEXT");
         this.db.exec(AUTHORITY_SQL_INDEXES);

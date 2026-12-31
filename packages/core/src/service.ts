@@ -1,3 +1,4 @@
+import { registerEvidenceRef } from "./ez-buddy/evidence-refs.js";
 import { commitPlannerDecision, queryPlannerDecision, recordPlannerProgress } from "./ez-buddy/planner-decision.js";
 import { readDomainEventPage } from "./ez-buddy/events.js";
 import { appendCollabBoardMessage, queryCollabBoardMessages, upsertRosterMember, queryRosterMembers } from "./ez-buddy/collab.js";
@@ -1903,6 +1904,11 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                 if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "领域事件分页只允许同项目身份");
                 const eventActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
                 return safe(async () => ({ ok: true as const, data: await store.readEzBuddyTransaction(eventActor, operation, tx => readDomainEventPage(tx, eventActor, request as unknown as import("@taric/schemas").EbDomainEventPageRequest)) as unknown as JsonObject }));
+            }
+            if (operation === "eb.evidence.ref.register") {
+                if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "脱敏摘要登记只允许同项目身份");
+                const evidenceActor: EbPrincipal = { id: principal.id, role: principal.role, engagementId: requestedEngagement, ...(principal.tenant_id !== undefined ? { tenantId: principal.tenant_id } : {}) };
+                return safe(async () => ({ ok: true as const, data: await store.withEzBuddyTransaction(evidenceActor, operation, tx => registerEvidenceRef(tx, evidenceActor, request as unknown as import("@taric/schemas").EbEvidenceRefRegisterRequest)) }));
             }
             if (operation === "eb.retester.request" || operation === "eb.retester.dispatch" || operation === "eb.retester.query") {
                 if (!requestedEngagement || principal.engagement_id !== requestedEngagement) return error("authorization_error", "复测操作只允许同项目身份");

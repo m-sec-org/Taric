@@ -1619,6 +1619,8 @@ export interface ContractTypeMap {
   ebRetesterRequestSummary: import("./ez-buddy/retester.js").EbRetesterRequestSummary;
   ebRetesterQueryRequest: import("./ez-buddy/retester.js").EbRetesterQueryRequest;
   ebRetesterQueryResult: import("./ez-buddy/retester.js").EbRetesterQueryResult;
+  ebEvidenceRefRegisterRequest: import("./ez-buddy/evidence-refs.js").EbEvidenceRefRegisterRequest;
+  ebEvidenceRefRegisterResult: import("./ez-buddy/evidence-refs.js").EbEvidenceRefRegisterResult;
   ebRetesterDispatchRequest: import("./ez-buddy/retester.js").EbRetesterDispatchRequest;
   ebRetesterDispatchResult: import("./ez-buddy/retester.js").EbRetesterDispatchResult;
   plannerScratchpadUpdate: import("./ez-buddy/planner.js").PlannerScratchpadUpdate;

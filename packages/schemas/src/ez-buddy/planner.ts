@@ -149,7 +149,8 @@ export type PlannerSnapshotProvider = { providerAttemptId: string; jobId: string
 /** 冻结时替代已结案 action 明细的聚合摘要：覆盖全部动作（含已结案）的状态计数；未决动作仍以完整明细条目输出。 */
 export type PlannerSnapshotActionSummary = { total: number; byStatus: Record<string, number> };
 /** 冻结时替代 history 会话头明细的聚合摘要。 */
-export type PlannerSnapshotHistorySummary = { totalSessions: number; totalSegments: number; maxSequence: number; jobCount: number };
+export type PlannerForkableSession = { sessionId: string; assignmentId: string; contextRevisionRef: string; contextHeadHash: string; redactedSummaryRef: string };
+export type PlannerSnapshotHistorySummary = { totalSessions: number; totalSegments: number; maxSequence: number; jobCount: number; forkableSessions?: PlannerForkableSession[] };
 /** 冻结时替代 provider 请求明细的聚合摘要：全部请求按状态计数。 */
 export type PlannerSnapshotProviderSummary = { total: number; byStatus: Record<string, number> };
 export type PlannerSnapshotReview = {

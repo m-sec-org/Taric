@@ -1,3 +1,4 @@
+import { contextChainDigests } from "./history.js";
 import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PerAssignmentSoftCap, PlannerAdaptiveBatchShard, PlannerContextForkSource, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
 import { retireCancelledAssignment } from "./finding-candidates.js";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
@@ -123,6 +124,9 @@ async function validateAdaptiveShardRefs(
       throw new DomainError("authorization_error", `${label}前置分派不存在或不属于当前项目：${predId}`);
     }
   }
+  if (shard.forkSource !== undefined) {
+    await validateForkSourceAuthority(tx, principal, shard.forkSource, label);
+  }
   for (const ref of shard.priorEvidenceRefs) {
     const inCatalog = await tx.sql.get<{ engagement_id: string }>(
       "SELECT engagement_id FROM artifact_catalog WHERE content_ref=? AND engagement_id=?",
@@ -227,6 +231,35 @@ function frozenLeadItem(items: PlannerSnapshotItem[], leadId: string): FrozenLea
   const item = items.find((candidate): candidate is FrozenLeadItem => candidate.domain === "lead" && candidate.id === leadId);
   if (!item) reject("规划线索不在冻结快照的非终态线索域");
   return item!;
+}
+
+/**
+ * ContextForkSource 五项 fail-closed 校验（① 同项目由前置分派循环保证）：
+ * ② 前身分派必须有真实绑定该 sessionId 的 run-bound work_run，且 contextHeadHash 等于 contextRevisionRef 处的连续链摘要；
+ * ③ redactedSummaryRef 必须已作为 context_summary 登记；④ forkDepth 必须等于前身深度 + 1 且不超过 3（无分支前身为 1）；
+ * ⑤ 子任务 assetScope 由上面的逐资产当前范围校验保证。
+ */
+async function validateForkSourceAuthority(tx: EbTransaction, principal: EbPrincipal, forkSource: PlannerContextForkSource, label: string): Promise<void> {
+  const separator = forkSource.contextRevisionRef.lastIndexOf(":");
+  const sessionId = separator > 0 ? forkSource.contextRevisionRef.slice(0, separator) : "";
+  const revision = Number(separator > 0 ? forkSource.contextRevisionRef.slice(separator + 1) : NaN);
+  if (!sessionId || !Number.isSafeInteger(revision) || revision < 1) throw new DomainError("validation_error", `${label}forkSource contextRevisionRef 必须是 <sessionId>:<revision>`);
+  const predecessorJob = await tx.sql.get<{ job_id: string; work_item_id: string; task_manifest: string }>(
+    "SELECT j.job_id,j.work_item_id,a.task_manifest FROM eb_assignments a JOIN eb_jobs j ON j.job_id=a.job_id WHERE a.assignment_id=? AND a.engagement_id=?",
+    forkSource.predecessorAssignmentId, principal.engagementId,
+  );
+  const boundRun = predecessorJob
+    ? await tx.sql.get("SELECT 1 FROM artifact_sessions s JOIN work_runs r ON r.run_id=s.work_run_id WHERE s.engagement_id=? AND s.session_id=? AND s.mode='run-bound' AND r.work_item_id=?", principal.engagementId, sessionId, predecessorJob.work_item_id)
+    : undefined;
+  if (!predecessorJob || !boundRun) throw new DomainError("authorization_error", `${label}forkSource 前身分派没有绑定会话 ${sessionId} 的真实 work_run`);
+  const chain = (await contextChainDigests(tx, principal.engagementId, sessionId, revision)).get(revision);
+  if (chain === undefined || chain !== forkSource.contextHeadHash) throw new DomainError("authorization_error", `${label}forkSource contextHeadHash 与上下文修订链摘要不符`);
+  const registered = await tx.sql.get("SELECT 1 FROM eb_committed_evidence_refs WHERE engagement_id=? AND content_hash=? AND kind='context_summary'", principal.engagementId, forkSource.redactedSummaryRef);
+  if (!registered) throw new DomainError("conflict", `${label}forkSource 脱敏摘要 ${forkSource.redactedSummaryRef} 尚未登记`);
+  const predecessorFork = (JSON.parse(predecessorJob.task_manifest) as { forkSource?: { forkDepth?: unknown } }).forkSource;
+  const predecessorDepth = typeof predecessorFork?.forkDepth === "number" ? predecessorFork.forkDepth : 0;
+  const expectedDepth = predecessorDepth === 0 ? 1 : predecessorDepth + 1;
+  if (forkSource.forkDepth !== expectedDepth || expectedDepth > 3) throw new DomainError("validation_error", `${label}forkSource forkDepth 必须为前身深度 + 1（当前应为 ${expectedDepth}，上限 3）`);
 }
 
 function reject(message: string): never { throw new DomainError("conflict", message); }
