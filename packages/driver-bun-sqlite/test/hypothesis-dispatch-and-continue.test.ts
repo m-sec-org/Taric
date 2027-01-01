@@ -184,3 +184,16 @@ test("continue_assignment 无条件把后继分派绑定进 active_assignment_id
     expect((await hypotheses(f, p)).find(item => item.nodeId === SQLI)).toMatchObject({ status: "verifying", activeAssignmentIds: [successor.successorAssignmentId] });
   });
 }, 180_000);
+
+test("批量分片引用未知假设时与单条派发同口径以 conflict 拒绝，且不创建任何分派", async () => {
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 4, assetCount: 1, async beforeTick(_f, workbench) { await syncHypotheses(f, workbench); } });
+    const assetId = p.assets.assets[0].assetId;
+    const decision = await prepareDecisionFor(f, p, "dispatch_adaptive_batch", {
+      content: { kind: "dispatch_adaptive_batch", targets: [], reason: "引用不存在的假设", workGroupId: "wg-hyp", groupSlug: "hyp", directiveBrief: "假设验证组", groupBudget: { tokens: 800, bytes: 8000, costMicros: 8000 }, completionMode: "quorum_wake",
+        shards: [makeShard(assetId, 0, { hypothesisNodeIds: ["tree-does-not-exist"] })] },
+    }, queued);
+    await expect(f.dispatch("eb.planner.commit", p.host, decision.request)).rejects.toMatchObject({ code: "conflict" });
+    expect((await hypotheses(f, p)).every(item => item.status === "untested" && item.activeAssignmentIds.length === 0)).toBe(true);
+  });
+}, 120_000);

@@ -27268,6 +27268,13 @@
           "items": {
             "$ref": "#/$defs/nonEmptyString"
           }
+        },
+        "descopedNodeIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
         }
       },
       "required": [

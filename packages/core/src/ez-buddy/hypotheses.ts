@@ -106,7 +106,7 @@ export async function enrichAdaptiveManifestWithHypotheses<T extends { acceptanc
   if (!hypothesisNodeIds?.length) return manifest;
   const nodeIds = uniqueSorted(hypothesisNodeIds);
   const byNode = new Map((await rowsFor(sql, engagementId, nodeIds)).map(row => [row.node_id, row]));
-  if (byNode.size !== nodeIds.length) throw new DomainError("validation_error", `假设不存在或不属于当前项目：${nodeIds.filter(nodeId => !byNode.has(nodeId)).join("、")}`);
+  if (byNode.size !== nodeIds.length) throw new DomainError("conflict", `假设不存在或不属于当前项目：${nodeIds.filter(nodeId => !byNode.has(nodeId)).join("、")}`);
   // 已确认的结论不得被后续决策降级；验证中的假设已有活动分派，不得重复绑定
   const ineligible = nodeIds.filter(nodeId => !DISPATCHABLE.has(byNode.get(nodeId)!.status));
   if (ineligible.length) throw new DomainError("conflict", `假设只能派发 untested 或 refuted_with_boundary 的节点：${ineligible.map(nodeId => `${nodeId}（${byNode.get(nodeId)!.status}）`).join("、")}`);
@@ -128,7 +128,8 @@ export async function enrichAdaptiveManifestWithHypotheses<T extends { acceptanc
 export async function assertHypothesisBinding(sql: Sql, engagementId: string, manifest: { acceptanceCriteria: string[]; hypothesisNodeIds?: string[]; hypothesisCriterionItemIds?: string[] }): Promise<void> {
   const nodeIds = manifest.hypothesisNodeIds ?? [];
   if (!nodeIds.length) return;
-  if (manifest.hypothesisCriterionItemIds?.some(itemId => Number(itemId.slice("criterion:".length)) > manifest.acceptanceCriteria.length)) throw new DomainError("validation_error", "假设绑定的验收项超出分派验收标准范围");
+  const criterionIds = manifest.hypothesisCriterionItemIds ?? [];
+  if (criterionIds.some(itemId => !/^criterion:[1-9][0-9]*$/.test(itemId) || Number(itemId.slice("criterion:".length)) > manifest.acceptanceCriteria.length)) throw new DomainError("validation_error", "假设绑定的验收项必须是分派验收标准范围内的 criterion:N");
   const known = new Set((await rowsFor(sql, engagementId, nodeIds)).map(row => row.node_id));
   const unknown = nodeIds.filter(nodeId => !known.has(nodeId));
   if (unknown.length) throw new DomainError("validation_error", `假设不存在或不属于当前项目：${unknown.join("、")}`);
@@ -175,8 +176,12 @@ export async function healStaleVerifyingHypotheses(sql: Sql, engagementId: strin
   const released: string[] = [];
   for (const row of verifying) {
     const actives = parseIds(row.active_assignment_ids);
-    if (actives.length && actives.every(id => phases.has(id) && !RELEASED_ASSIGNMENT_PHASES.has(phases.get(id)!))) continue;
-    await transition(sql, row, { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], boundaryNote: null }, now);
+    // 按分派逐个移除：仍在执行的分派保持绑定，只有全部活动分派都不再执行时假设才回到 untested
+    const remaining = actives.filter(id => phases.has(id) && !RELEASED_ASSIGNMENT_PHASES.has(phases.get(id)!));
+    if (actives.length && remaining.length === actives.length) continue;
+    await transition(sql, row, remaining.length
+      ? { ...stateOf(row), activeAssignmentIds: remaining }
+      : { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], boundaryNote: null }, now);
     released.push(row.node_id);
   }
   return released;
@@ -212,7 +217,8 @@ export async function applyHypothesisReviewOutcome(
   if (!nodeIds.length) return [];
   const bound = manifest.hypothesisCriterionItemIds ? reviewerItems.filter(entry => manifest.hypothesisCriterionItemIds!.includes(entry.itemId)) : [...reviewerItems];
   const concluded: string[] = [];
-  if (!bound.length) return concluded;
+  // 没有任何绑定验收项的审结不作结论，但必须把该分派从活动分派中移除，否则终态分派会滞留在 active_assignment_ids
+  if (!bound.length) return await releaseHypothesisActiveAssignment(sql, engagementId, assignment.assignmentId);
   const blocked = bound.filter(entry => entry.verdict === "blocked").map(entry => entry.itemId);
   const confirmed = bound.every(entry => entry.verdict === "verified");
   const evidence = uniqueSorted([...bound.flatMap(entry => entry.evidenceRefs ?? []), ...evidenceRefs]);
@@ -248,7 +254,7 @@ export async function syncHypotheses(tx: EbTransaction, principal: EbPrincipal, 
   if (input.candidates.some(candidate => !candidate.nodeId.trim() || !candidate.strideCategory.trim() || !candidate.title.trim())) throw new DomainError("validation_error", "候选假设必须携带非空节点、STRIDE 类别与标题");
   const now = await tx.sql.now();
   const existing = new Map((await tx.sql.all<HypothesisRow>("SELECT * FROM eb_threat_hypotheses WHERE engagement_id=?", principal.engagementId)).map(row => [row.node_id, row]));
-  const changed = { insertedNodeIds: [] as string[], updatedNodeIds: [] as string[], reopenedNodeIds: [] as string[], releasedNodeIds: [] as string[] };
+  const changed = { insertedNodeIds: [] as string[], updatedNodeIds: [] as string[], reopenedNodeIds: [] as string[], releasedNodeIds: [] as string[], descopedNodeIds: [] as string[] };
   for (const candidate of [...input.candidates].sort((a, b) => a.nodeId.localeCompare(b.nodeId))) {
     const row = existing.get(candidate.nodeId);
     if (!row) {
@@ -259,15 +265,31 @@ export async function syncHypotheses(tx: EbTransaction, principal: EbPrincipal, 
       changed.insertedNodeIds.push(candidate.nodeId);
       continue;
     }
-    if (row.stride_category !== candidate.strideCategory.trim() || row.title !== candidate.title.trim()) {
-      await transition(tx.sql, row, { ...stateOf(row), strideCategory: candidate.strideCategory.trim(), title: candidate.title.trim() }, now);
+    const strideCategory = candidate.strideCategory.trim(), title = candidate.title.trim();
+    if (row.stride_category !== strideCategory || row.title !== title) {
+      await transition(tx.sql, row, { ...stateOf(row), strideCategory, title }, now);
+      // 同一轮内后续的重开必须基于更新后的行，否则会把旧标题写回
+      existing.set(candidate.nodeId, { ...row, stride_category: strideCategory, title });
       changed.updatedNodeIds.push(candidate.nodeId);
     }
   }
-  // 范围修订推进：只有带边界的否结论需要在新范围内重新验证
+  const candidateIds = new Set(input.candidates.map(candidate => candidate.nodeId));
   for (const row of existing.values()) {
+    // 范围修订推进：只有带边界的否结论需要在新范围内重新验证
     if (row.status === "refuted_with_boundary" && row.last_scope_revision !== input.scopeRevision) {
       await transition(tx.sql, row, { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], lastScopeRevision: input.scopeRevision }, now);
+      changed.reopenedNodeIds.push(row.node_id);
+      continue;
+    }
+    // 候选集退出当前威胁模型：从未派发且没有活动分派的 untested 假设转为 out_of_scope，不再抬高收敛计数，也不能再被派发；
+    // 候选重新出现时重开为 untested。已有验证或审结历史的假设保留原状态。
+    if (!candidateIds.has(row.node_id)) {
+      if (row.status === "untested" && parseIds(row.active_assignment_ids).length === 0) {
+        await transition(tx.sql, row, { ...stateOf(row), status: "out_of_scope", boundaryNote: "当前威胁模型的候选集已不再包含该假设；未被派发验证，不代表已被否定。" }, now);
+        changed.descopedNodeIds.push(row.node_id);
+      }
+    } else if (row.status === "out_of_scope") {
+      await transition(tx.sql, row, { ...stateOf(row), status: "untested", boundaryNote: null }, now);
       changed.reopenedNodeIds.push(row.node_id);
     }
   }
@@ -276,7 +298,7 @@ export async function syncHypotheses(tx: EbTransaction, principal: EbPrincipal, 
   const mutated = Object.values(changed).some(list => list.length > 0);
   const result: EbHypothesisSyncResult = { engagementId: principal.engagementId, mutated, candidateDigest: input.candidateDigest, scopeRevision: input.scopeRevision, ...changed };
   if (!mutated) { tx.auditSuppressed = true; return result; }
-  tx.auditMetadata = { hypothesisSync: "mutated", inserted: changed.insertedNodeIds.length, updated: changed.updatedNodeIds.length, reopened: changed.reopenedNodeIds.length, released: changed.releasedNodeIds.length };
+  tx.auditMetadata = { hypothesisSync: "mutated", inserted: changed.insertedNodeIds.length, updated: changed.updatedNodeIds.length, reopened: changed.reopenedNodeIds.length, released: changed.releasedNodeIds.length, descoped: changed.descopedNodeIds.length };
   return rememberRequest(tx, principal, SYNC_OPERATION, input as unknown as JsonObject, result as unknown as JsonObject) as unknown as EbHypothesisSyncResult;
 }
 

@@ -27,6 +27,8 @@ export type EbHypothesisSyncResult = {
   insertedNodeIds: string[];
   updatedNodeIds: string[];
   reopenedNodeIds: string[];
+  /** 当前威胁模型候选集不再包含、且从未派发的假设：转为 out_of_scope（可选字段，旧回执没有）。 */
+  descopedNodeIds?: string[];
   releasedNodeIds: string[];
 };
 

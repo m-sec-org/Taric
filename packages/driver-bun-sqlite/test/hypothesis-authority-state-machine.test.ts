@@ -221,3 +221,62 @@ test("只有 untested 与 refuted_with_boundary 假设可绑定新分派：confi
     expect((await f.dispatch("eb.hypothesis.query", p.host, { engagementId: p.engagementId, nodeId: SSRF.nodeId })).items[0]).toMatchObject({ status: "verifying", activeAssignmentIds: [bound.assignmentId] });
   });
 }, 120_000);
+
+test("sync 同一轮内更新标题并重开时保留新标题；候选集不再包含的未测假设退出为 out_of_scope，重新出现时重开，已确认结论不受影响", async () => {
+  await withEbAuthority(async f => {
+    await readyEbAuthority(f);
+    await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host));
+    const refuted = await readyReview(f, { criteria: CRITERIA, assignment: await createEbAssignment(f, { acceptanceCriteria: CRITERIA, manifestPatch: { ...hypothesisBinding, hypothesisNodeIds: [SSRF.nodeId], hypothesisCriterionItemIds: ["criterion:2"] } }) });
+    await applyStopDecision(f, refuted, ["verified", "blocked"]);
+    expect((await hypothesis(f, SSRF.nodeId)).status).toBe("refuted_with_boundary");
+    // 范围推进与更名落在同一轮 sync：重开后的行必须带新标题
+    const advanced = `${refuted.report.scopeRevision.id}:advanced`;
+    const renamed = { ...SSRF, title: "SSRF 探测内网（更名）" };
+    expect(await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host, { scopeRevision: advanced, candidates: [SQLI, renamed], candidateDigest: digest([SQLI, renamed]) }))).toMatchObject({ mutated: true, updatedNodeIds: [SSRF.nodeId], reopenedNodeIds: [SSRF.nodeId] });
+    expect(await hypothesis(f, SSRF.nodeId)).toMatchObject({ status: "untested", title: renamed.title });
+
+    // 候选集不再包含从未派发的 untested 假设：退出当前威胁模型，不再抬高 untested 收敛计数，也不能再被派发
+    expect(await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host, { scopeRevision: advanced, candidates: [renamed], candidateDigest: digest([renamed]) }))).toMatchObject({ mutated: true, descopedNodeIds: [SQLI.nodeId] });
+    expect(await hypothesis(f, SQLI.nodeId)).toMatchObject({ status: "out_of_scope", activeAssignmentIds: [] });
+    expect((await f.dispatch("eb.hypothesis.query", f.host, { engagementId: f.engagementId })).closure).toEqual({ untested: 1, verifying: 0, confirmed: 0, refutedWithBoundary: 0, outOfScope: 1 });
+    await expect(createEbAssignment(f, { acceptanceCriteria: CRITERIA, manifestPatch: { ...hypothesisBinding, hypothesisNodeIds: [SQLI.nodeId], hypothesisCriterionItemIds: ["criterion:1"] } })).rejects.toMatchObject({ code: "conflict" });
+
+    // 候选重新出现：重开为 untested
+    expect(await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host, { scopeRevision: advanced, candidates: [SQLI, renamed], candidateDigest: digest([SQLI, renamed]) }))).toMatchObject({ mutated: true, reopenedNodeIds: [SQLI.nodeId] });
+    expect((await hypothesis(f, SQLI.nodeId)).status).toBe("untested");
+
+    // 已确认的结论不随候选集退出而改写
+    const confirmed = await readyReview(f, { criteria: CRITERIA, assignment: await createEbAssignment(f, { acceptanceCriteria: CRITERIA, manifestPatch: { ...hypothesisBinding, hypothesisNodeIds: [SQLI.nodeId], hypothesisCriterionItemIds: ["criterion:1"] } }) });
+    await applyStopDecision(f, confirmed, ["verified", "verified"]);
+    expect((await hypothesis(f, SQLI.nodeId)).status).toBe("confirmed");
+    expect(await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host, { scopeRevision: advanced, candidates: [renamed], candidateDigest: digest([renamed]) }))).toMatchObject({ mutated: false, descopedNodeIds: [] });
+    expect((await hypothesis(f, SQLI.nodeId)).status).toBe("confirmed");
+  });
+}, 120_000);
+
+test("自愈按分派逐个移除：verifying 行只移除已不再执行的活动分派，仍在执行的分派保持绑定", async () => {
+  await withEbAuthority(async f => {
+    await readyEbAuthority(f);
+    await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host));
+    const live = await createEbAssignment(f, { acceptanceCriteria: CRITERIA, manifestPatch: { ...hypothesisBinding, hypothesisNodeIds: [SQLI.nodeId], hypothesisCriterionItemIds: ["criterion:1"] } });
+    const finished = await createEbAssignment(f, { acceptanceCriteria: CRITERIA });
+    // 漏释放兜底：同一假设行同时挂着一条仍在执行与一条已取消的分派
+    await f.driver.run("UPDATE eb_assignments SET phase='cancelled' WHERE engagement_id=? AND assignment_id=?", f.engagementId, finished.assignmentId);
+    await f.driver.run("UPDATE eb_threat_hypotheses SET active_assignment_ids=? WHERE engagement_id=? AND node_id=?", JSON.stringify([live.assignmentId, finished.assignmentId]), f.engagementId, SQLI.nodeId);
+    expect(await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host))).toMatchObject({ mutated: true, releasedNodeIds: [SQLI.nodeId] });
+    expect(await hypothesis(f, SQLI.nodeId)).toMatchObject({ status: "verifying", activeAssignmentIds: [live.assignmentId] });
+  });
+}, 60_000);
+
+test("审结结果没有任何绑定验收项时释放分派，终态分派不得滞留在 active_assignment_ids", async () => {
+  await withEbAuthority(async f => {
+    await readyEbAuthority(f);
+    await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host));
+    const r = await readyReview(f, { criteria: CRITERIA, assignment: await createEbAssignment(f, { acceptanceCriteria: CRITERIA, manifestPatch: hypothesisBinding }) });
+    const { applyHypothesisReviewOutcome } = await import("@taric/core");
+    expect(await applyHypothesisReviewOutcome(f.driver, f.engagementId, { assignmentId: r.snapshot.assignmentId, scopeRevision: r.report.scopeRevision.id }, hypothesisBinding, [], [])).toEqual(SORTED_NODE_IDS);
+    for (const node of [SQLI.nodeId, SSRF.nodeId]) {
+      expect(await hypothesis(f, node)).toMatchObject({ status: "untested", activeAssignmentIds: [] });
+    }
+  });
+}, 60_000);
