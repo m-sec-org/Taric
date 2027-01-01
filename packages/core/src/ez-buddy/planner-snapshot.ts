@@ -443,10 +443,14 @@ export function plannerSnapshotDigests(
 ) {
   const { advisoryBrief: _advisoryBrief, scratchpad: _scratchpad, ...semanticHeader } = header;
   const ignoredJobs = new Set(items.filter(item => item.domain === "job" && item.value.kind === "planner").map(item => item.id));
-  if (isolation?.modelAuditJobIds) {
-    for (const id of isolation.modelAuditJobIds) ignoredJobs.add(id);
+  // 隔离集合随快照写在 header 里：冻结时由调用方显式传入，回读方只凭 header 与条目即可复算出同一语义摘要
+  const isolationSets = isolation ?? (header.digestIsolation
+    ? { modelAuditJobIds: new Set(header.digestIsolation.modelAuditJobIds), modelAuditAuthAccountIds: new Set(header.digestIsolation.modelAuditAuthAccountIds) }
+    : undefined);
+  if (isolationSets?.modelAuditJobIds) {
+    for (const id of isolationSets.modelAuditJobIds) ignoredJobs.add(id);
   }
-  const ignoredAuthAccounts = isolation?.modelAuditAuthAccountIds ?? new Set<string>();
+  const ignoredAuthAccounts = isolationSets?.modelAuditAuthAccountIds ?? new Set<string>();
   const runs = items.filter((item): item is Extract<PlannerSnapshotItem, { domain: "run" }> => item.domain === "run");
   const ignoredRuns = new Set(runs.filter(item => item.value.jobId !== null && ignoredJobs.has(item.value.jobId)).map(item => item.id));
   const stoppedAttempts = new Set(items.filter(item => item.domain === "effect" && item.value.kind === "stop" && item.value.status === "applied").map(item => item.domain === "effect" ? item.value.attemptId : ""));
@@ -552,7 +556,8 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   // 假设收敛计数只信任 Authority 表，且每次新冻结快照都先把陈旧的 verifying 收敛掉（宿主可能因候选集未变而不再 sync）。
   await healStaleVerifyingHypotheses(tx.sql, principal.engagementId, await tx.sql.now());
   const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], budgetExhaustedForNewSolver: budgetExhausted, hypothesisClosure: await hypothesisClosureOf(tx.sql, principal.engagementId), ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}), ...(scratchpad !== undefined ? { scratchpad } : {}) };
-  const header = { ...body, ...plannerSnapshotDigests(body, items, { modelAuditJobIds, modelAuditAuthAccountIds }) };
+  const digestIsolation = { modelAuditJobIds: [...modelAuditJobIds], modelAuditAuthAccountIds: [...modelAuditAuthAccountIds] };
+  const header = { ...body, digestIsolation, ...plannerSnapshotDigests({ ...body, digestIsolation }, items, { modelAuditJobIds, modelAuditAuthAccountIds }) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));
   for (const [ordinal, item] of items.entries()) await tx.sql.run("INSERT INTO eb_planner_snapshot_items(snapshot_id,ordinal,domain,item_id,body) VALUES(?,?,?,?,?)", header.snapshotId, ordinal, item.domain, item.id, canonicalJson(item));
   return rememberRequest(tx, principal, OPERATION, request, await page(tx, principal, header, 0, request.limit, config) as unknown as JsonObject);

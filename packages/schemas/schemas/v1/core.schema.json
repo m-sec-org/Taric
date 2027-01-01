@@ -8899,6 +8899,31 @@
         "hypothesisClosure": {
           "$ref": "#/$defs/ebHypothesisClosure",
           "description": "Authority 威胁假设收敛计数（untested / verifying / confirmed / refutedWithBoundary / outOfScope），供 Planner 封板前判断是否先派发有界假设验证。"
+        },
+        "digestIsolation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "modelAuditJobIds",
+            "modelAuditAuthAccountIds"
+          ],
+          "properties": {
+            "modelAuditJobIds": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/nonEmptyString"
+              }
+            },
+            "modelAuditAuthAccountIds": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/nonEmptyString"
+              }
+            }
+          },
+          "description": "冻结语义摘要时隔离的只读 model_audit 作业及其授权账户（不计入 semanticDigest）。随快照持久化，使只能读到 header 与条目的宿主无需额外参数即可复算出同一摘要。"
         }
       },
       "required": [

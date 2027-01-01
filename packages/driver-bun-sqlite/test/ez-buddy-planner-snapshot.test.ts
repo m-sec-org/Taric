@@ -1,4 +1,4 @@
-import { createPrincipal, uuidv7, digest } from "../../core/dist/index.js";
+import { createPrincipal, plannerSnapshotDigests, uuidv7, digest } from "../../core/dist/index.js";
 import { test, expect } from "bun:test";
 import { withEbAuthority, prepareEbReport } from "../../core/test/helpers/ez-buddy.mjs";
 import { preparePlannerWorkbench, createPlannerAssignment, collectPlannerPages } from "./helpers/planner.js";
@@ -289,5 +289,41 @@ test("其他项目事件只改变完整水位，独立Solver授权到期拒绝�
     expect(other.header.semanticDigest).toBe(first.header.semanticDigest);
     f.setClock(new Date(Date.parse(expiresAt) + 1).toISOString());
     await expect(f.dispatch("eb.planner.snapshot", p.host, { ...req, requestId: uuidv7() })).rejects.toMatchObject({ code: "authorization_error" });
+  });
+});
+
+test("冻结时有在途 model_audit 作业的快照把摘要隔离集合写进 header：回读方不传隔离集合也能复算出相同摘要", async () => {
+  await withEbAuthority(async f => {
+    const p = await preparePlannerWorkbench(f, 1, 1);
+    const authorized = await p.call("eb.processing.authorize", p.authorizationInput);
+    const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const auditAuth = await p.call("eb.processing.authorize", {
+      engagementId: p.engagementId, requestId: uuidv7(), roles: ["board"], sourceRefs: [], expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      budget: { tokens: 1000, bytes: 10_000, costMicros: 1000, currency: "USD" }, policyDigest: digest({ lane: "snapshot-isolation" }), subjectPrincipal: p.host.id,
+    });
+    const board = await f.dispatch("eb.board.open", p.host, { engagementId: p.engagementId, scopeId: "observer-audit:engagement", assignmentId: null, executionGeneration: control.executionGeneration });
+    const auditInput = {
+      engagementId: p.engagementId, scopeId: "observer-audit:engagement", assignmentId: null, executionGeneration: control.executionGeneration,
+      baseRevision: board.revision, assignmentRevision: 1, eventFrom: 1, eventThrough: 1,
+      sourceRefs: [{ ref: "domain-event:1", hash: digest("ev-1"), watermark: 1, visibility: "shared", assignmentId: null }],
+      policyRevision: "board/1", board, observation: { phase: "model_audit", scopeRevision: p.scope.scope.scopeRevision },
+      processingAuthorizationRef: auditAuth.processingAuthorizationRef, budget: { tokens: 1000, bytes: 10_000, costMicros: 1000, currency: "USD" },
+    };
+    // 只入队、不领取：冻结时这条 model_audit 作业处于 queued，属于语义摘要要隔离的噪声
+    await f.dispatch("eb.job.enqueue", p.host, {
+      engagementId: p.engagementId, requestId: `model-audit:${control.executionGeneration}:1:queued`, kind: "board", input: auditInput, inputDigest: digest(auditInput),
+      processingAuthorizationRef: auditAuth.processingAuthorizationRef, budget: { tokens: 1000, bytes: 10_000, costMicros: 1000, currency: "USD" },
+    });
+    const page = await f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "create", requestId: "固定Planner请求:隔离集合", processingAuthorizationRef: authorized.processingAuthorizationRef, policyDigest: p.authorizationInput.policyDigest, limit: 200 });
+    const collected = await collectPlannerPages(f, p, page);
+    const { snapshotDigest, semanticDigest, ...body } = page.header as { snapshotDigest: string; semanticDigest: string } & Record<string, unknown>;
+    const auditJobId = (collected.items.find(item => item.domain === "job" && item.value.kind === "board") as { id: string } | undefined)?.id;
+    expect(auditJobId).toBeString();
+    // 该作业没有 Provider 绑定，因此没有需要隔离的授权账户；作业本身被记录
+    expect(body.digestIsolation).toEqual({ modelAuditJobIds: [auditJobId], modelAuditAuthAccountIds: [] });
+    // 宿主回读只能拿到 header 与条目：不传第三个参数也必须复算出 Authority 冻结时写入的摘要
+    const recalculated = plannerSnapshotDigests(body as never, collected.items);
+    expect(recalculated.snapshotDigest).toBe(snapshotDigest);
+    expect(recalculated.semanticDigest).toBe(semanticDigest);
   });
 });
