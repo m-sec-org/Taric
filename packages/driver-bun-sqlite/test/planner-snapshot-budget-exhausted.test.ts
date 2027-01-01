@@ -49,6 +49,25 @@ test("budgetExhaustedForNewSolver：作业上限被设成几乎整个授权账�
   expect(budgetExhaustedForNewSolver([root, account, running], solverRefs, engagementId)).toBe(true);
 });
 
+test("budgetExhaustedForNewSolver：没有作业预算账户时，参考成本取授权账户被已完成 Solver 作业消耗的平均单任务成本", () => {
+  // 2027-01-01 实跑形态：快照里没有 job: 预算账户，Solver 授权账户被 3 个已完成作业共消耗 127 万 token
+  const engagementId = "eng-1";
+  const solverRefs = new Set(["solver-a"]);
+  const big = { tokens: 16_000_000, bytes: 100_000_000, costMicros: 80_000_000 };
+  const root = budgetItem(engagementId, null, big, { tokens: 1_511_571, bytes: 5_282_015, costMicros: 1_627_806 });
+  const account = budgetItem("authorization:solver-a", engagementId, big, { tokens: 1_276_325, bytes: 4_464_787, costMicros: 1_363_578 });
+  const jobItem = (id: string, status: string) => ({ domain: "job", id, value: { jobId: id, kind: "solver", status, processingAuthorizationRef: "solver-a" } });
+  const completed = [jobItem("j1", "completed"), jobItem("j2", "completed"), jobItem("j3", "completed")];
+  // 旧逻辑：没有作业账户就与整个授权上限比较 → 只要消耗过就恒为 true
+  expect(budgetExhaustedForNewSolver([root, account, ...completed], solverRefs, engagementId)).toBe(false);
+  // 平均单任务成本约 42.5 万 token：剩余不够一次时才为 true
+  const nearlyEmpty = budgetItem("authorization:solver-a", engagementId, big, { tokens: 15_700_000, bytes: 95_700_000, costMicros: 78_700_000 });
+  expect(budgetExhaustedForNewSolver([root, nearlyEmpty, ...completed], solverRefs, engagementId)).toBe(true);
+  // 完全没有历史：授权账户全新时可以启动，被其它角色消耗到不足整个上限时沿用上限口径
+  const fresh = budgetItem("authorization:solver-a", engagementId, big);
+  expect(budgetExhaustedForNewSolver([budgetItem(engagementId, null, big), fresh], solverRefs, engagementId)).toBe(false);
+});
+
 test("budgetExhaustedForNewSolver：参考成本取历史 Solver 分配与授权预算的最小值，某个 Solver 授权链仍有余额即可启动", () => {
   const engagementId = "eng-1";
   const solverRefs = new Set(["solver-a", "solver-b"]);

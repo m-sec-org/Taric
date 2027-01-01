@@ -513,10 +513,19 @@ export function budgetExhaustedForNewSolver(items: readonly PlannerSnapshotItem[
   const settled = (amounts: { tokens: number; bytes: number; costMicros: number }): boolean => amounts.tokens === 0 && amounts.bytes === 0 && amounts.costMicros === 0;
   // 已结算（无预留）且有实际消耗的 Solver 作业提供“真实任务成本”：作业上限可能被设成几乎整个授权账户，
   // 只按上限取参考成本会把“还能跑任务”误判为耗尽（实跑中每个作业上限≈整个账户，信号在首个作业后恒为 true，Planner 因此死锁）。
+  // 没有作业预算账户时（快照未冻结 job: 账户），用授权账户的消耗除以绑定到它的已完成 Solver 作业数估算单任务成本
+  const completedSolverJobs = (authorizationRef: string) => items
+    .filter(item => item.domain === "job")
+    .map(item => item.value as unknown as { kind: string; status: string; processingAuthorizationRef: string | null })
+    .filter(job => job.kind === "solver" && job.status === "completed" && job.processingAuthorizationRef === authorizationRef).length;
   const referenceCosts = [
     ...solverAccounts.map(account => account.limits),
     ...solverJobs.map(account => account.limits),
     ...solverJobs.filter(account => settled(account.reserved)).map(account => account.consumed),
+    ...solverAccounts.flatMap(account => {
+      const completed = completedSolverJobs(account.accountId.slice("authorization:".length));
+      return completed > 0 ? [{ tokens: account.consumed.tokens / completed, bytes: account.consumed.bytes / completed, costMicros: account.consumed.costMicros / completed }] : [];
+    }),
   ];
   // 各维度取正数最小值：已结算作业在某一维度消耗为 0 只表示没有数据，不代表该维度免费
   const minPositive = (values: number[]) => { const candidates = values.filter(value => value > 0); return candidates.length ? Math.min(...candidates) : 0; };
