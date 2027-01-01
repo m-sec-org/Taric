@@ -23,6 +23,7 @@ import { validateExecution } from "./jobs.js";
 import { EB_REVIEW_POLICY, expectedReviewShards, readReviewCase, requireReviewManager, storedReviewSnapshot } from "./reviews.js";
 import { autoDeferExhaustedLeads } from "./leads.js";
 import { appendDomainEvent } from "./events.js";
+import { applyHypothesisReviewOutcome, releaseHypothesisActiveAssignment } from "./hypotheses.js";
 
 type ReviewerRow = {
   engagement_id: string; execution_id: string; review_case_id: string; assignment_id: string; shard_id: string;
@@ -104,6 +105,8 @@ async function quarantine(tx: EbTransaction, row: ReviewerRow, phase: "manual_re
   void phase;
   await tx.sql.run("UPDATE eb_review_cases SET phase='manual_review' WHERE review_case_id=? AND engagement_id=?", row.review_case_id, row.engagement_id);
   await tx.sql.run("UPDATE eb_assignments SET phase='manual_review',revision=revision+1 WHERE assignment_id=? AND engagement_id=?", row.assignment_id, row.engagement_id);
+  // 隔离是非审终结路径：立即释放该分派占用的 verifying 假设
+  await releaseHypothesisActiveAssignment(tx.sql, row.engagement_id, row.assignment_id);
 }
 
 type ReviewItem = { itemId: string; verdict: string; positiveFinding?: boolean; evidenceRefs?: string[] };
@@ -401,6 +404,16 @@ export async function applyAssignmentDecision(tx: EbTransaction, principal: EbPr
   }
   const changed = await tx.sql.run("UPDATE eb_assignments SET phase=?,revision=revision+1 WHERE assignment_id=? AND engagement_id=? AND revision=? AND phase='awaiting_planner'", phase, decision.assignmentId, principal.engagementId, request.expectedAssignmentRevision);
   if (changed.changes !== 1) throw new DomainError("stale_version", "Assignment 修订或阶段已过期");
+  // 假设审结回写：stop 按验收项级结论写 confirmed / refuted_with_boundary；hold / pause 释放活动分派
+  if (decision.kind === "stop" || decision.kind === "hold" || decision.kind === "pause") {
+    const manifestRow = await tx.sql.get<{ task_manifest: string; scope_revision: string }>("SELECT task_manifest,scope_revision FROM eb_assignments WHERE assignment_id=? AND engagement_id=?", decision.assignmentId, principal.engagementId);
+    const manifest = (manifestRow ? JSON.parse(manifestRow.task_manifest) : {}) as { hypothesisNodeIds?: string[]; hypothesisCriterionItemIds?: string[] };
+    if (decision.kind === "stop") {
+      await applyHypothesisReviewOutcome(tx.sql, principal.engagementId, { assignmentId: decision.assignmentId, scopeRevision: manifestRow!.scope_revision }, manifest, reviewerItems, [snapshot.reportArtifactRef, ...snapshot.evidence.map(entry => entry.ref)]);
+    } else {
+      await releaseHypothesisActiveAssignment(tx.sql, principal.engagementId, decision.assignmentId);
+    }
+  }
   if (decision.kind === "stop") {
     const store = transactionStore(tx);
     const tier2EvidenceRefs = new Set<string>();

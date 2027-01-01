@@ -7,6 +7,7 @@ import { assertTenantBinding, isValidTenantId, withTenantContext, EZ_DEFAULT_TEN
 import { plannerTick } from "./ez-buddy/planner-tick.js";
 import { claimCandidate, disposeCandidate, expireCandidate, getCandidateState, intakeCandidate, readCandidateBarrier, readCandidateManifest, resolveCandidate, stageCandidate } from "./ez-buddy/candidates.js";
 import { commitBoard, openBoard, readBoardSnapshot } from "./ez-buddy/board.js";
+import { syncHypotheses, queryHypotheses } from "./ez-buddy/hypotheses.js";
 import { commitReportQa, commitReportWriter, finalizationPreflight, prepareReportInputs, readReportInputs, assertSameReportInputs, freezeSource, openSource, pageSource, publishReport, queryFinalization, queryReportArtifact, queryReportRevision, queryResidual, querySource, recordResidualDisposition, reopenFinalization, sealFinalization } from "./ez-buddy/reporting.js";
 import { plannerSnapshot } from "./ez-buddy/planner-snapshot.js";
 import { queryPlannerScratchpad } from "./ez-buddy/planner-scratchpad.js";
@@ -2269,6 +2270,11 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
                             return queryLeads(tx, actor, request as unknown as import("@taric/schemas").EbLeadQueryRequest, ezBuddy) as unknown as JsonObject;
                         }
                         if (operation === "eb.lead.retention") return leadRetentionProtection(tx, actor, request as unknown as import("@taric/schemas").EbLeadRetentionRequest) as unknown as JsonObject;
+                        if (operation === "eb.hypothesis.sync") return syncHypotheses(tx, actor, request as unknown as import("@taric/schemas").EbHypothesisSyncRequest) as unknown as JsonObject;
+                        if (operation === "eb.hypothesis.query") {
+                            if (!ezBuddy) throw new ContractValidationError("unapproved_build", "假设查询需要部署签名配置");
+                            return queryHypotheses(tx, actor, request as unknown as import("@taric/schemas").EbHypothesisQueryRequest, ezBuddy) as unknown as JsonObject;
+                        }
                         if (operation === "eb.candidate.intake") return intakeCandidate(tx, actor, request as unknown as import("@taric/schemas").EbCandidateIntakeRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.manifest") return readCandidateManifest(tx, actor, request as unknown as import("@taric/schemas").EbCandidateManifestRequest) as unknown as JsonObject;
                         if (operation === "eb.candidate.barrier") return readCandidateBarrier(tx, actor, request as unknown as import("@taric/schemas").EbCandidateBarrierRequest) as unknown as JsonObject;

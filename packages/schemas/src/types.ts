@@ -30,7 +30,7 @@ export type EbJobCommitRequest = { engagementId: string; requestId: string; exec
 export type EbJobQueryRequest = EbJobClaimRequest;
 export type EbJobProviderBinding = { planRevision: string; processingAuthorizationRef: string; approval: import("./ez-buddy/engagement.js").ProviderApproval; rates: import("./ez-buddy/engagement.js").ProviderRates; deadlineAt: string };
 export type EbJobQueryResult = EbJobRef & { providerBinding?: EbJobProviderBinding; fence?: EbFence; status: "queued" | "running" | "completed" | "failed"; resultRef?: string; resultDigest?: string; result?: JsonObject };
-export type EbTaskManifest = { title: string; objective: string; acceptanceCriteria: string[]; coverageManifestRef: string; coverageCellRefs: string[]; sourceRefs: string[]; credentialRefs: string[]; parentLeadIds?: string[]; leadBriefs?: import("./ez-buddy/lead.js").EbLeadBrief[]; species?: "coverage" | "adaptive" | "retester"; groupSlug?: string; completionMode?: "incremental_wake" | "quorum_wake"; retest?: import("./ez-buddy/retester.js").EbTaskManifestRetest; assetScope?: string[]; directiveBrief?: string; predecessorAssignmentIds?: string[]; priorEvidenceRefs?: string[]; contextIds?: string[]; rosterName?: string; workGroupId?: string; modelProfileRef?: string; forkSource?: import("./ez-buddy/planner.js").PlannerContextForkSource; positiveTargetCellRefs?: string[]; capabilityProfile?: "solver_bash" };
+export type EbTaskManifest = { title: string; objective: string; acceptanceCriteria: string[]; coverageManifestRef: string; coverageCellRefs: string[]; sourceRefs: string[]; credentialRefs: string[]; parentLeadIds?: string[]; leadBriefs?: import("./ez-buddy/lead.js").EbLeadBrief[]; species?: "coverage" | "adaptive" | "retester"; groupSlug?: string; completionMode?: "incremental_wake" | "quorum_wake"; retest?: import("./ez-buddy/retester.js").EbTaskManifestRetest; assetScope?: string[]; directiveBrief?: string; predecessorAssignmentIds?: string[]; priorEvidenceRefs?: string[]; contextIds?: string[]; rosterName?: string; workGroupId?: string; modelProfileRef?: string; forkSource?: import("./ez-buddy/planner.js").PlannerContextForkSource; positiveTargetCellRefs?: string[]; capabilityProfile?: "solver_bash"; hypothesisNodeIds?: string[]; hypothesisCriterionItemIds?: string[] };
 export type EbAssignmentCreateRequest = { engagementId: string; requestId: string; expectedRevision: number; taskManifest: EbTaskManifest; scopeRevision: string; deadlineAt: string; budget: JsonObject; processingAuthorizationRef?: string };
 export type EbAssignmentCreateResult = EbJobRef & { assignmentId: string; revision: number };
 export type EbChecklistResult = { itemId: string; conclusion: string; evidenceRefs: string[] };
@@ -1703,6 +1703,14 @@ export interface ContractTypeMap {
   ebResidualDisposition: import("./ez-buddy/reporting.js").EbResidualDisposition;
   ebResidualQueryRequest: import("./ez-buddy/reporting.js").EbResidualQueryRequest;
   ebResidualQueryResult: import("./ez-buddy/reporting.js").EbResidualQueryResult;
+  ebHypothesisStatus: import("./ez-buddy/hypothesis.js").EbHypothesisStatus;
+  ebHypothesisCandidate: import("./ez-buddy/hypothesis.js").EbHypothesisCandidate;
+  ebHypothesisSyncRequest: import("./ez-buddy/hypothesis.js").EbHypothesisSyncRequest;
+  ebHypothesisSyncResult: import("./ez-buddy/hypothesis.js").EbHypothesisSyncResult;
+  ebHypothesisItem: import("./ez-buddy/hypothesis.js").EbHypothesisItem;
+  ebHypothesisClosure: import("./ez-buddy/hypothesis.js").EbHypothesisClosure;
+  ebHypothesisQueryRequest: import("./ez-buddy/hypothesis.js").EbHypothesisQueryRequest;
+  ebHypothesisQueryResult: import("./ez-buddy/hypothesis.js").EbHypothesisQueryResult;
   ebFinding: import("./ez-buddy/reporting.js").EbFinding;
   ebFinalReportIr: import("./ez-buddy/reporting.js").EbFinalReportIr;
   ebQaIssue: import("./ez-buddy/reporting.js").EbQaIssue;

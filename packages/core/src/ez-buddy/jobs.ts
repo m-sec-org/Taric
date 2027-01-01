@@ -16,6 +16,7 @@ import { digest } from "./digest.js";
 import { PROCESSING_ROLES, requireNewExecution, requireControl, requireProcessingSource, validateJobProcessingBinding, validateProcessingBinding, priorRequest, rememberRequest } from "./processing-authorization.js";
 import type { JobRow } from "./processing-authorization.js";
 import { countOccupiedSolverJobs } from "./planner-capacity.js";
+import { activateHypothesesForMaterializedAssignment, assertHypothesisBinding } from "./hypotheses.js";
 
 export const inputDigest = (value: JsonObject): string => digest(value);
 export async function readCurrentJob(sql: AuthoritySqlDriver, jobId: string): Promise<JobRow> {
@@ -59,6 +60,7 @@ function dimension(value: JsonObject): string {
   return coverageDimensions(value as unknown as CoverageCell);
 }
 export async function validateAssignment(sql: AuthoritySqlDriver, engagementId: string, scopeRevision: string, taskManifest: EbTaskManifest, deadlineAt: string): Promise<JsonObject> {
+  await assertHypothesisBinding(sql, engagementId, taskManifest);
   const product = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND kind='engagement'", engagementId);
   const metadata = product ? JSON.parse(product.body).eb_workbench : undefined;
   if (metadata) {
@@ -165,6 +167,8 @@ export async function createAssignment(
   await bindProviderJob(tx, principal, job, request.processingAuthorizationRef);
   const assignmentId = uuidv7();
   await tx.sql.run("INSERT INTO eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision,revision) VALUES(?,?,?,?,?,?,?,?)", assignmentId, job.job_id, principal.engagementId, request.scopeRevision, request.deadlineAt, JSON.stringify(request.taskManifest), control.revision, control.revision);
+  // 分派物化即绑定清单声明的假设（进入 verifying），不推迟到作业被领取
+  await activateHypothesesForMaterializedAssignment(tx.sql, principal.engagementId, assignmentId, request.taskManifest.hypothesisNodeIds ?? []);
   return rememberRequest(tx, principal, "eb.assignment.create", request, { assignmentId, jobId: job.job_id, workItemId: job.work_item_id, revision: control.revision });
 }
 export async function validateSolverJob(sql: AuthoritySqlDriver, job: JobRow): Promise<AssignmentRow> {

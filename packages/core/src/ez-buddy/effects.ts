@@ -8,6 +8,7 @@ import { transactionStore } from "./transaction.js";
 import { requireNewExecution, requireControl, priorRequest, rememberRequest, validateJobProcessingBinding } from "./processing-authorization.js";
 import { autoDeferExhaustedLeads } from "./leads.js";
 import { retireCancelledAssignment } from "./finding-candidates.js";
+import { releaseHypothesisActiveAssignment } from "./hypotheses.js";
 import { canonicalJson, digest } from "./digest.js";
 import { ContractValidationError as DomainError } from "../validation.js";
 
@@ -223,6 +224,7 @@ export async function reconcileExecution(tx: EbTransaction, principal: EbPrincip
       if (cancelled) {
         await autoDeferExhaustedLeads(tx, principal, cancelled.assignment_id);
         await retireCancelledAssignment(tx, principal.engagementId, cancelled.assignment_id, `execution_reconcile:${request.effectId}`);
+        await releaseHypothesisActiveAssignment(tx.sql, principal.engagementId, cancelled.assignment_id);
       }
     }
   }

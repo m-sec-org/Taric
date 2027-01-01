@@ -56,9 +56,9 @@ export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1
   return { projected, ready, budget, solver, profileSolvers, policy, authorizationInput, engagement, engagementId, actor, host, assets, items, scope, plan, artifact, bytes, credentialRef, query, call, request };
 }
 
-export async function createPlannerAssignment(f, p, cellIndex = 0, budget = p.budget) {
+export async function createPlannerAssignment(f, p, cellIndex = 0, budget = p.budget, manifestPatch: Record<string, unknown> = {}) {
   const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
-  return f.dispatch("eb.assignment.create", p.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: control.revision, taskManifest: { title: "快照中的真实分派", objective: "仅批准范围", acceptanceCriteria: ["保留响应"], coverageManifestRef: p.projected.manifestRef, coverageCellRefs: [p.projected.bindings[cellIndex].cellId], credentialRefs: [], sourceRefs: [] }, scopeRevision: p.scope.scope.scopeRevision, deadlineAt: p.plan.plan.budgets.deadlineAt, budget, processingAuthorizationRef: p.solver.processingAuthorizationRef });
+  return f.dispatch("eb.assignment.create", p.host, { engagementId: p.engagementId, requestId: uuidv7(), expectedRevision: control.revision, taskManifest: { title: "快照中的真实分派", objective: "仅批准范围", acceptanceCriteria: ["保留响应"], coverageManifestRef: p.projected.manifestRef, coverageCellRefs: [p.projected.bindings[cellIndex].cellId], credentialRefs: [], sourceRefs: [], ...manifestPatch }, scopeRevision: p.scope.scope.scopeRevision, deadlineAt: p.plan.plan.budgets.deadlineAt, budget, processingAuthorizationRef: p.solver.processingAuthorizationRef });
 }
 
 export async function collectPlannerPages(f, p, first) {

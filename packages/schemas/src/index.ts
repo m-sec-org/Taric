@@ -21,6 +21,7 @@ export * from "./ez-buddy/physical-stop.js";
 export * from "./ez-buddy/retester.js";
 export * from "./ez-buddy/evidence-refs.js";
 export * from "./ez-buddy/finding-candidate.js";
+export * from "./ez-buddy/hypothesis.js";
 
 export const CORE_SCHEMA_ID = contractSchema.$id;
 export const coreSchema = contractSchema;
@@ -40,6 +41,7 @@ export const contractNames = [
   "ebApplicationCommand", "ebSystemJobInput", "ebAssignmentStateProjection",
   "ebRuntimeIdentity", "ebPhysicalObservation", "ebPhysicalProof", "ebEffectRequest", "ebEffectClaimRequest", "ebEffectClaimResult", "ebEffectAckRequest", "ebEffectResult", "ebExecutionReconcileRequest", "ebExecutionReconcileResult", "ebCheckpointCommitRequest", "ebCheckpointLatestRequest", "ebCheckpointGetRequest", "ebModelProfile", "ebModelProfileAuthorization", "ebRunReclaimRequest", "ebRunRelayRequest", "ebRunRelayQueryRequest", "ebCandidateConsumerRecoverRequest", "ebProcessingQueryRequest", "ebRecoveryEntry", "ebSpoolProof", "ebRecoveryIngestRequest", "ebRecoveryIngestResult", "ebRecoveryCommitRequest", "ebRecoveryCommitResult",
   "ebReviewAuditSummaryQueryRequest", "ebReviewAuditSummaryPrepareRequest", "ebFrozenAuditSource", "ebAuditSourceItem", "ebAuditSummary", "ebAuditSummaryQuery", "ebAuditSourcePageRequest",
+  "ebHypothesisStatus", "ebHypothesisCandidate", "ebHypothesisSyncRequest", "ebHypothesisSyncResult", "ebHypothesisItem", "ebHypothesisClosure", "ebHypothesisQueryRequest", "ebHypothesisQueryResult",
   "ebLeadIntakeRequest", "ebLeadIntakeResult", "ebLeadItem", "ebLeadQueryRequest", "ebLeadQueryResult", "ebLeadDisposeRequest", "ebLeadDisposeResult", "ebReviewObservationEscalateRequest", "ebReviewObservationEscalateResult", "ebLeadRetentionRequest", "ebLeadProtectedEvidenceRef", "ebLeadRetentionResult", "ebDomainEvent", "ebDomainEventPageRequest", "ebDomainEventPageResult",
   "ebCollabBoardMessage", "ebCollabBoardAppendRequest", "ebCollabBoardAppendResult", "ebCollabBoardQueryRequest", "ebCollabBoardQueryResult", "ebRosterMember", "ebRosterUpsertRequest", "ebRosterUpsertResult", "ebRosterQueryRequest", "ebRosterQueryResult",
   "ebAuditObservation", "ebAuditObservationRecordRequest", "ebAuditObservationRecordResult", "ebAuditObservationDisposeRequest", "ebAuditObservationDisposeResult", "ebAuditObservationQueryRequest", "ebAuditObservationQueryResult", "ebAuditObservationBarrierRequest", "ebAuditObservationBarrierResult", "ebAuditObservationCompleteRequest", "ebAuditObservationCompleteResult",

@@ -1,6 +1,7 @@
 import { contextChainDigests } from "./history.js";
 import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PerAssignmentSoftCap, PlannerAdaptiveBatchShard, PlannerContextForkSource, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
 import { retireCancelledAssignment } from "./finding-candidates.js";
+import { releaseHypothesisActiveAssignment } from "./hypotheses.js";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { scopeTargetContains } from "../scope-revision.js";
@@ -867,6 +868,7 @@ export async function commitPlannerDecision(
       );
       if (cancelledJob.changes !== 1) reject("stop_assignment 目标作业取消 CAS 失败");
       await retireCancelledAssignment(tx, principal.engagementId, target.assignment_id, `planner_stop_assignment:${request.requestId}`);
+      await releaseHypothesisActiveAssignment(tx.sql, principal.engagementId, target.assignment_id);
     }
     const updated = await tx.sql.run(
       "UPDATE eb_assignments SET phase=?,revision=revision+1 WHERE assignment_id=? AND engagement_id=? AND revision=?",
@@ -922,6 +924,7 @@ export async function commitPlannerDecision(
         if (cancelledJob.changes !== 1) reject(`stop_work_group 目标作业取消 CAS 失败：${row.job_id}`);
         cancelledAssignmentIds.push(row.assignment_id);
         await retireCancelledAssignment(tx, principal.engagementId, row.assignment_id, `planner_stop_work_group:${request.requestId}`);
+        await releaseHypothesisActiveAssignment(tx.sql, principal.engagementId, row.assignment_id);
       } else {
         settlingAssignmentIds.push(row.assignment_id);
       }

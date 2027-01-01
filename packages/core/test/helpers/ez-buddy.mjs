@@ -99,14 +99,14 @@ export async function createEbScope(f) {
   });
   return { ...approved, roe };
 }
-export async function createEbAssignment(f, { acceptanceCriteria = ["只访问回环目标"], ...patch } = {}) {
+export async function createEbAssignment(f, { acceptanceCriteria = ["只访问回环目标"], manifestPatch = {}, ...patch } = {}) {
   const control = await readyEbAuthority(f);
   const { revision, roe } = await createEbScope(f);
   const resource = await f.store.createRecord({ engagement_id: f.engagementId, kind: "resource", asset_type: "endpoint", identity: { origin: "http://127.0.0.1", path: "/" }, revision: 1 }, "L2");
   const dimension = { resource_ref: resource.id, test_category: "授权检查", conditions: [] };
   const manifest = await f.dispatch("coverage.manifest.commit", f.operator, { engagement_id: f.engagementId, scope_revision_ref: revision.id, policy_digest: revision.policy_digest, expected_cells: [dimension], idempotency_key: uuidv7() });
   const cell = await f.dispatch("coverage.record", f.host, { engagement_id: f.engagementId, ...dimension, scope_revision_ref: revision.id, policy_digest: revision.policy_digest, status: "not_tested", limitations: [], expected_version: 0, idempotency_key: uuidv7() });
-  const request = { engagementId: f.engagementId, requestId: uuidv7(), expectedRevision: control.revision, taskManifest: { title: "回环任务", objective: "验证授权范围", acceptanceCriteria, coverageManifestRef: manifest.id, coverageCellRefs: [cell.id], credentialRefs: [], sourceRefs: [roe.content_ref] }, scopeRevision: revision.id, deadlineAt: new Date(Date.now()+600000).toISOString(), budget: { tokens: 1000 }, ...patch };
+  const request = { engagementId: f.engagementId, requestId: uuidv7(), expectedRevision: control.revision, taskManifest: { title: "回环任务", objective: "验证授权范围", acceptanceCriteria, coverageManifestRef: manifest.id, coverageCellRefs: [cell.id], credentialRefs: [], sourceRefs: [roe.content_ref], ...manifestPatch }, scopeRevision: revision.id, deadlineAt: new Date(Date.now()+600000).toISOString(), budget: { tokens: 1000 }, ...patch };
   const assignment = await f.dispatch("eb.assignment.create", f.host, request);
   return { ...assignment, request, scopeRevision: revision, source: roe, cell };
 }

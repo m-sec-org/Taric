@@ -1,0 +1,246 @@
+import type {
+  EbHypothesisCandidate, EbHypothesisItem, EbHypothesisQueryRequest, EbHypothesisQueryResult, EbHypothesisStatus, EbHypothesisSyncRequest, EbHypothesisSyncResult,
+  EbPrincipal, JsonObject,
+} from "@taric/schemas";
+import { ContractValidationError as DomainError } from "../validation.js";
+import type { EbTransaction } from "./transaction.js";
+import { digest } from "./digest.js";
+import { priorRequest, rememberRequest, requireControl } from "./processing-authorization.js";
+import { decodeCursor, encodeCursor } from "./manager-snapshot.js";
+import type { EzBuddyConfiguration } from "./types.js";
+
+/**
+ * 威胁假设状态机（Authority 唯一事实源）：
+ * - `untested` --分派物化绑定--> `verifying` --Reviewer 审结--> `confirmed` / `refuted_with_boundary`
+ * - 非审终态（stop_* / 隔离 / 执行收口）从 `active_assignment_ids` 释放，没有活动分派的 `verifying` 回到 `untested`
+ * - 范围修订推进时，`refuted_with_boundary` 自动重开为 `untested`；`confirmed` 与 `out_of_scope` 不受影响
+ * 零写放大：`eb.hypothesis.sync` 只在真实插入 / 更新 / 重开 / 自愈时写请求回执与审计事件。
+ */
+export const EB_HYPOTHESIS_STATUSES: readonly EbHypothesisStatus[] = ["untested", "verifying", "confirmed", "refuted_with_boundary", "out_of_scope"];
+export const MAX_HYPOTHESIS_CANDIDATES = 32;
+const TERMINAL_ASSIGNMENT_PHASES = new Set(["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"]);
+const NON_ASSIGNABLE: Partial<Record<EbHypothesisStatus, string>> = { out_of_scope: "范围外假设不得绑定分派验证" };
+const CLOSURE_KEY: Readonly<Record<EbHypothesisStatus, keyof EbHypothesisQueryResult["closure"]>> = {
+  untested: "untested", verifying: "verifying", confirmed: "confirmed", refuted_with_boundary: "refutedWithBoundary", out_of_scope: "outOfScope",
+};
+const SYNC_OPERATION = "eb.hypothesis.sync";
+const QUERY_OPERATION = "eb.hypothesis.query";
+
+type HypothesisRow = {
+  engagement_id: string; node_id: string; stride_category: string; title: string; status: EbHypothesisStatus; revision: number;
+  active_assignment_ids: string; evidence_refs: string; boundary_note: string | null; last_scope_revision: string; updated_at: string;
+};
+export type HypothesisReviewItem = { itemId: string; verdict: string; evidenceRefs?: string[] };
+type Sql = EbTransaction["sql"];
+/** 一次状态迁移的目标状态（数组字段由 transition 规范化后落库）。 */
+type HypothesisState = {
+  status: EbHypothesisStatus; activeAssignmentIds: readonly string[]; evidenceRefs: readonly string[]; boundaryNote: string | null; lastScopeRevision: string;
+  strideCategory?: string; title?: string;
+};
+const stateOf = (row: HypothesisRow): HypothesisState => ({
+  status: row.status, activeAssignmentIds: parseIds(row.active_assignment_ids), evidenceRefs: parseIds(row.evidence_refs), boundaryNote: row.boundary_note, lastScopeRevision: row.last_scope_revision,
+});
+
+function parseIds(text: string): string[] {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : [];
+  } catch { return []; }
+}
+const uniqueSorted = (values: readonly string[]) => [...new Set(values)].sort();
+
+function item(row: HypothesisRow): EbHypothesisItem {
+  return {
+    nodeId: row.node_id, strideCategory: row.stride_category, title: row.title, status: row.status, revision: Number(row.revision),
+    activeAssignmentIds: parseIds(row.active_assignment_ids), evidenceRefs: parseIds(row.evidence_refs), boundaryNote: row.boundary_note,
+    lastScopeRevision: row.last_scope_revision, updatedAt: row.updated_at,
+  };
+}
+
+async function rowsFor(sql: Sql, engagementId: string, nodeIds: readonly string[]): Promise<HypothesisRow[]> {
+  if (!nodeIds.length) return [];
+  return sql.all<HypothesisRow>(`SELECT * FROM eb_threat_hypotheses WHERE engagement_id=? AND node_id IN (${nodeIds.map(() => "?").join(",")})`, engagementId, ...nodeIds);
+}
+
+/** 单行状态迁移：revision 由 SQL 侧自增，同一事务内的连续迁移不依赖内存中的旧 revision。 */
+async function transition(sql: Sql, row: HypothesisRow, next: HypothesisState, now: string): Promise<void> {
+  await sql.run(
+    "UPDATE eb_threat_hypotheses SET status=?,revision=revision+1,active_assignment_ids=?,evidence_refs=?,boundary_note=?,last_scope_revision=?,updated_at=?,stride_category=?,title=? WHERE engagement_id=? AND node_id=?",
+    next.status, JSON.stringify(uniqueSorted(next.activeAssignmentIds)), JSON.stringify(uniqueSorted(next.evidenceRefs)), next.boundaryNote, next.lastScopeRevision, now,
+    next.strideCategory ?? row.stride_category, next.title ?? row.title, row.engagement_id, row.node_id,
+  );
+}
+
+/** 分派清单引用的假设必须已由 sync 落在当前项目；验收项 id 必须落在 criterion:1..N 内。 */
+export async function assertHypothesisBinding(sql: Sql, engagementId: string, manifest: { acceptanceCriteria: string[]; hypothesisNodeIds?: string[]; hypothesisCriterionItemIds?: string[] }): Promise<void> {
+  const nodeIds = manifest.hypothesisNodeIds ?? [];
+  if (!nodeIds.length) return;
+  if (manifest.hypothesisCriterionItemIds?.some(itemId => Number(itemId.slice("criterion:".length)) > manifest.acceptanceCriteria.length)) throw new DomainError("validation_error", "假设绑定的验收项超出分派验收标准范围");
+  const known = new Set((await rowsFor(sql, engagementId, nodeIds)).map(row => row.node_id));
+  const unknown = nodeIds.filter(nodeId => !known.has(nodeId));
+  if (unknown.length) throw new DomainError("validation_error", `假设不存在或不属于当前项目：${unknown.join("、")}`);
+}
+
+/** 分派物化后的假设绑定：分派进入 active_assignment_ids，假设进入 verifying（可重复调用，幂等）。 */
+export async function activateHypothesesForMaterializedAssignment(sql: Sql, engagementId: string, assignmentId: string, nodeIds: readonly string[]): Promise<string[]> {
+  if (!nodeIds.length) return [];
+  const now = await sql.now();
+  const rows = await rowsFor(sql, engagementId, nodeIds);
+  const byNode = new Map(rows.map(row => [row.node_id, row]));
+  const activated: string[] = [];
+  for (const nodeId of uniqueSorted(nodeIds)) {
+    const row = byNode.get(nodeId);
+    if (!row) throw new DomainError("validation_error", `假设不存在或不属于当前项目：${nodeId}`);
+    if (NON_ASSIGNABLE[row.status]) throw new DomainError("conflict", `${nodeId}：${NON_ASSIGNABLE[row.status]}`);
+    const actives = parseIds(row.active_assignment_ids);
+    if (row.status === "verifying" && actives.includes(assignmentId)) continue;
+    // 重新验证只保留上一轮的边界说明，证据引用随新一轮作废
+    await transition(sql, row, { ...stateOf(row), status: "verifying", activeAssignmentIds: [...actives, assignmentId], evidenceRefs: [] }, now);
+    activated.push(nodeId);
+  }
+  return activated;
+}
+
+/** 非审终态释放：把分派从所有假设的 active_assignment_ids 移除；不再有活动分派的 verifying 假设回到 untested。 */
+export async function releaseHypothesisActiveAssignment(sql: Sql, engagementId: string, assignmentId: string): Promise<string[]> {
+  const now = await sql.now();
+  const rows = await sql.all<HypothesisRow>("SELECT * FROM eb_threat_hypotheses WHERE engagement_id=? AND status='verifying'", engagementId);
+  const released: string[] = [];
+  for (const row of rows) {
+    const actives = parseIds(row.active_assignment_ids);
+    if (!actives.includes(assignmentId)) continue;
+    const remaining = actives.filter(id => id !== assignmentId);
+    await transition(sql, row, remaining.length
+      ? { ...stateOf(row), activeAssignmentIds: remaining }
+      : { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], boundaryNote: null }, now);
+    released.push(row.node_id);
+  }
+  return released;
+}
+
+/**
+ * Reviewer 审结回写（验收项级确认语义）：清单绑定的验收项全部 verified -> confirmed；
+ * 存在 blocked -> refuted_with_boundary 并显式记录边界；其它结论不作结论，仅释放该分派。
+ * 只回写当前确实把该分派记为活动分派的假设；写回不递增 eb_engagement_control.revision。
+ */
+export async function applyHypothesisReviewOutcome(
+  sql: Sql, engagementId: string, assignment: { assignmentId: string; scopeRevision: string },
+  manifest: { hypothesisNodeIds?: string[]; hypothesisCriterionItemIds?: string[] }, reviewerItems: readonly HypothesisReviewItem[], evidenceRefs: readonly string[],
+): Promise<string[]> {
+  const nodeIds = manifest.hypothesisNodeIds ?? [];
+  if (!nodeIds.length) return [];
+  const bound = manifest.hypothesisCriterionItemIds ? reviewerItems.filter(entry => manifest.hypothesisCriterionItemIds!.includes(entry.itemId)) : [...reviewerItems];
+  const concluded: string[] = [];
+  if (!bound.length) return concluded;
+  const blocked = bound.filter(entry => entry.verdict === "blocked").map(entry => entry.itemId);
+  const confirmed = bound.every(entry => entry.verdict === "verified");
+  const evidence = uniqueSorted([...bound.flatMap(entry => entry.evidenceRefs ?? []), ...evidenceRefs]);
+  const now = await sql.now();
+  for (const row of await rowsFor(sql, engagementId, nodeIds)) {
+    const actives = parseIds(row.active_assignment_ids);
+    if (!actives.includes(assignment.assignmentId)) continue;
+    const remaining = actives.filter(id => id !== assignment.assignmentId);
+    if (confirmed) {
+      await transition(sql, row, { ...stateOf(row), status: "confirmed", activeAssignmentIds: remaining, evidenceRefs: evidence, boundaryNote: null, lastScopeRevision: assignment.scopeRevision }, now);
+    } else if (blocked.length) {
+      await transition(sql, row, {
+        ...stateOf(row), status: "refuted_with_boundary", activeAssignmentIds: remaining, evidenceRefs: evidence, lastScopeRevision: assignment.scopeRevision,
+        boundaryNote: `在分派 ${assignment.assignmentId} 的有界验证内未获确认：验收项 ${blocked.join("、")} 为 blocked；该结论仅适用于本次分派边界，不代表范围外或其它条件下不成立。`,
+      }, now);
+    } else {
+      await transition(sql, row, remaining.length
+        ? { ...stateOf(row), activeAssignmentIds: remaining }
+        : { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], boundaryNote: null }, now);
+    }
+    concluded.push(row.node_id);
+  }
+  return concluded;
+}
+
+export async function syncHypotheses(tx: EbTransaction, principal: EbPrincipal, input: EbHypothesisSyncRequest): Promise<EbHypothesisSyncResult> {
+  if (principal.engagementId !== input.engagementId) throw new DomainError("authorization_error", "假设同步只允许同项目身份");
+  const prior = await priorRequest(tx, principal, SYNC_OPERATION, input as unknown as JsonObject);
+  if (prior) { tx.auditSuppressed = true; return prior as unknown as EbHypothesisSyncResult; }
+  await requireControl(tx.sql, principal.engagementId, principal.id);
+  if (input.candidates.length > MAX_HYPOTHESIS_CANDIDATES) throw new DomainError("validation_error", `单次同步最多 ${MAX_HYPOTHESIS_CANDIDATES} 个候选假设`);
+  if (new Set(input.candidates.map(candidate => candidate.nodeId)).size !== input.candidates.length) throw new DomainError("validation_error", "候选假设节点重复");
+  if (input.candidates.some(candidate => !candidate.nodeId.trim() || !candidate.strideCategory.trim() || !candidate.title.trim())) throw new DomainError("validation_error", "候选假设必须携带非空节点、STRIDE 类别与标题");
+  const now = await tx.sql.now();
+  const existing = new Map((await tx.sql.all<HypothesisRow>("SELECT * FROM eb_threat_hypotheses WHERE engagement_id=?", principal.engagementId)).map(row => [row.node_id, row]));
+  const changed = { insertedNodeIds: [] as string[], updatedNodeIds: [] as string[], reopenedNodeIds: [] as string[], releasedNodeIds: [] as string[] };
+  for (const candidate of [...input.candidates].sort((a, b) => a.nodeId.localeCompare(b.nodeId))) {
+    const row = existing.get(candidate.nodeId);
+    if (!row) {
+      await tx.sql.run(
+        "INSERT INTO eb_threat_hypotheses(engagement_id,node_id,stride_category,title,status,revision,active_assignment_ids,evidence_refs,boundary_note,last_scope_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        principal.engagementId, candidate.nodeId, candidate.strideCategory.trim(), candidate.title.trim(), "untested", 1, "[]", "[]", null, input.scopeRevision, now,
+      );
+      changed.insertedNodeIds.push(candidate.nodeId);
+      continue;
+    }
+    if (row.stride_category !== candidate.strideCategory.trim() || row.title !== candidate.title.trim()) {
+      await transition(tx.sql, row, { ...stateOf(row), strideCategory: candidate.strideCategory.trim(), title: candidate.title.trim() }, now);
+      changed.updatedNodeIds.push(candidate.nodeId);
+    }
+  }
+  // 范围修订推进：只有带边界的否结论需要在新范围内重新验证
+  for (const row of existing.values()) {
+    if (row.status === "refuted_with_boundary" && row.last_scope_revision !== input.scopeRevision) {
+      await transition(tx.sql, row, { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], lastScopeRevision: input.scopeRevision }, now);
+      changed.reopenedNodeIds.push(row.node_id);
+    }
+  }
+  // 自愈：活动分派全部终结（或引用已不存在）的 verifying 假设不得滞留到封板
+  const verifying = (await tx.sql.all<HypothesisRow>("SELECT * FROM eb_threat_hypotheses WHERE engagement_id=? AND status='verifying'", principal.engagementId));
+  if (verifying.length) {
+    const assignmentIds = uniqueSorted(verifying.flatMap(row => parseIds(row.active_assignment_ids)));
+    const phases = new Map((await tx.sql.all<{ assignment_id: string; phase: string }>(
+      `SELECT assignment_id,phase FROM eb_assignments WHERE engagement_id=?${assignmentIds.length ? ` AND assignment_id IN (${assignmentIds.map(() => "?").join(",")})` : ""}`, principal.engagementId, ...assignmentIds,
+    )).map(row => [row.assignment_id, row.phase]));
+    for (const row of verifying) {
+      const actives = parseIds(row.active_assignment_ids);
+      if (actives.length && actives.every(id => phases.has(id) && !TERMINAL_ASSIGNMENT_PHASES.has(phases.get(id)!))) continue;
+      await transition(tx.sql, row, { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], boundaryNote: null }, now);
+      changed.releasedNodeIds.push(row.node_id);
+    }
+  }
+  const mutated = Object.values(changed).some(list => list.length > 0);
+  const result: EbHypothesisSyncResult = { engagementId: principal.engagementId, mutated, candidateDigest: input.candidateDigest, scopeRevision: input.scopeRevision, ...changed };
+  if (!mutated) { tx.auditSuppressed = true; return result; }
+  tx.auditMetadata = { hypothesisSync: "mutated", inserted: changed.insertedNodeIds.length, updated: changed.updatedNodeIds.length, reopened: changed.reopenedNodeIds.length, released: changed.releasedNodeIds.length };
+  return rememberRequest(tx, principal, SYNC_OPERATION, input as unknown as JsonObject, result as unknown as JsonObject) as unknown as EbHypothesisSyncResult;
+}
+
+export async function queryHypotheses(tx: EbTransaction, principal: EbPrincipal, input: EbHypothesisQueryRequest, config: EzBuddyConfiguration): Promise<EbHypothesisQueryResult> {
+  if (principal.engagementId !== input.engagementId) throw new DomainError("authorization_error", "假设查询只允许同项目身份");
+  const cursorPrincipal = { ...principal, id: digest(principal.id) };
+  const filters = digest({ nodeId: input.nodeId ?? null, status: input.status ?? null } as JsonObject);
+  const limit = input.limit ?? 100;
+  let readSeq = Number((await tx.sql.get<{ seq: number | string }>("SELECT COALESCE(MAX(commit_seq),0) AS seq FROM events"))!.seq);
+  let after: string | null = null;
+  const cursorFor = (seq: number, nodeId: string) => encodeCursor({
+    operation: QUERY_OPERATION, engagementId: cursorPrincipal.engagementId, principalId: cursorPrincipal.id, principalRole: cursorPrincipal.role, readSeq: seq, filters, afterNodeId: nodeId,
+  }, config);
+  if (input.cursor) {
+    const cursor = decodeCursor(input.cursor, QUERY_OPERATION, cursorPrincipal, config);
+    if (cursor.filters !== filters || Number(cursor.readSeq) > readSeq || typeof cursor.afterNodeId !== "string" || !cursor.afterNodeId) throw new DomainError("invalid_cursor", "假设游标与筛选或水位不符");
+    readSeq = Number(cursor.readSeq);
+    after = cursor.afterNodeId;
+    if (input.cursor !== cursorFor(readSeq, after)) throw new DomainError("invalid_cursor", "假设游标编码不符");
+  }
+  const conditions = ["engagement_id=?"];
+  const values: string[] = [principal.engagementId];
+  if (input.nodeId !== undefined) { conditions.push("node_id=?"); values.push(input.nodeId); }
+  if (input.status !== undefined) { conditions.push("status=?"); values.push(input.status); }
+  if (after !== null) { conditions.push("node_id>?"); values.push(after); }
+  const where = conditions.join(" AND ");
+  const count = Number((await tx.sql.get<{ value: number }>(`SELECT COUNT(*) AS value FROM eb_threat_hypotheses WHERE ${where}`, ...values))!.value);
+  const rows = await tx.sql.all<HypothesisRow>(`SELECT * FROM eb_threat_hypotheses WHERE ${where} ORDER BY node_id ASC LIMIT ?`, ...values, limit + 1);
+  const selected = rows.slice(0, limit);
+  const nextCursor = rows.length > limit && selected.length ? cursorFor(readSeq, selected.at(-1)!.node_id) : null;
+  const closure: EbHypothesisQueryResult["closure"] = { untested: 0, verifying: 0, confirmed: 0, refutedWithBoundary: 0, outOfScope: 0 };
+  for (const row of await tx.sql.all<{ status: EbHypothesisStatus; value: number }>("SELECT status,COUNT(*) AS value FROM eb_threat_hypotheses WHERE engagement_id=? GROUP BY status", principal.engagementId)) {
+    closure[CLOSURE_KEY[row.status]] = Number(row.value);
+  }
+  return { engagementId: principal.engagementId, readSeq, count, items: selected.map(item), nextCursor, closure };
+}

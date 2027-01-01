@@ -13202,6 +13202,25 @@
             "minimumEvidenceRefs"
           ]
         },
+        "hypothesisNodeIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "hypothesisCriterionItemIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^criterion:[1-9][0-9]*$"
+          }
+        },
         "assetScope": {
           "type": "array",
           "minItems": 1,
@@ -27075,6 +27094,321 @@
         "limitations",
         "approvedPolicyDigest",
         "expiresAt"
+      ]
+    },
+    "ebHypothesisStatus": {
+      "type": "string",
+      "enum": [
+        "untested",
+        "verifying",
+        "confirmed",
+        "refuted_with_boundary",
+        "out_of_scope"
+      ]
+    },
+    "ebHypothesisCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "strideCategory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "nodeId",
+        "strideCategory",
+        "title"
+      ]
+    },
+    "ebHypothesisSyncRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "requestId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "candidateDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/ebHypothesisCandidate"
+          }
+        }
+      },
+      "required": [
+        "engagementId",
+        "requestId",
+        "scopeRevision",
+        "candidateDigest",
+        "candidates"
+      ]
+    },
+    "ebHypothesisSyncResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "mutated": {
+          "type": "boolean"
+        },
+        "candidateDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "insertedNodeIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "updatedNodeIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "reopenedNodeIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "releasedNodeIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        }
+      },
+      "required": [
+        "engagementId",
+        "mutated",
+        "candidateDigest",
+        "scopeRevision",
+        "insertedNodeIds",
+        "updatedNodeIds",
+        "reopenedNodeIds",
+        "releasedNodeIds"
+      ]
+    },
+    "ebHypothesisItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "strideCategory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "$ref": "#/$defs/ebHypothesisStatus"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "activeAssignmentIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "boundaryNote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastScopeRevision": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "required": [
+        "nodeId",
+        "strideCategory",
+        "title",
+        "status",
+        "revision",
+        "activeAssignmentIds",
+        "evidenceRefs",
+        "boundaryNote",
+        "lastScopeRevision",
+        "updatedAt"
+      ]
+    },
+    "ebHypothesisClosure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "untested": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "verifying": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "confirmed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "refutedWithBoundary": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outOfScope": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "untested",
+        "verifying",
+        "confirmed",
+        "refutedWithBoundary",
+        "outOfScope"
+      ]
+    },
+    "ebHypothesisQueryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "status": {
+          "$ref": "#/$defs/ebHypothesisStatus"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "engagementId"
+      ]
+    },
+    "ebHypothesisQueryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engagementId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "readSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ebHypothesisItem"
+          }
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closure": {
+          "$ref": "#/$defs/ebHypothesisClosure"
+        }
+      },
+      "required": [
+        "engagementId",
+        "readSeq",
+        "count",
+        "items",
+        "nextCursor",
+        "closure"
       ]
     },
     "ebResidualQueryRequest": {
