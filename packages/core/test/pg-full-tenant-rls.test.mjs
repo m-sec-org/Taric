@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import {
   AUTHORITY_PG_AUDIT_HEAD,
   AUTHORITY_PG_MIGRATOR_BYPASS,
+  AUTHORITY_PG_METADATA_GUARD,
   AUTHORITY_PG_TENANT_DEFINERS,
   AUTHORITY_PG_TENANT_LAYOUT,
   AUTHORITY_SQL_TABLES,
@@ -35,13 +36,20 @@ const pgTableLayout = (layout, table) => {
   return layout.slice(start, end < 0 ? undefined : end);
 };
 
-/** 企业 PG 多租户覆盖清单：eb_ 业务表 + 全部非 eb_ 核心表（Review Focus #5）。 */
-const ISOLATION_TABLES = ["eb_assignments", "records", "work_runs", "attempts", "artifact_catalog", "events", "action_intents"];
+/** 企业 PG 多租户覆盖清单（SP-6）：全部 26 张非 eb_ 租户表 + eb_assignments + eb_threat_hypotheses，共 28 张。 */
+const ISOLATION_TABLES = [
+  "eb_assignments", "eb_threat_hypotheses",
+  "records", "work_runs", "attempts", "artifact_catalog", "events", "action_intents",
+  "admission_review_packs", "artifact_catalog_watermarks", "artifact_chunks", "artifact_history_index", "artifact_history_watermarks",
+  "artifact_idempotency", "artifact_publications", "artifact_sessions", "artifact_uploads", "checkpoints", "execution_catalog", "idempotency",
+  "object_refs", "operation_markers", "outbox", "proposal_versions", "proposals", "reader_pins", "record_versions", "reviews",
+];
 
 test("PG 全表多租户迁移合同：覆盖清单每表 tenant_id + FORCE ROW LEVEL SECURITY + CREATE POLICY，SQLite 平价同表", () => {
   const sql = POSTGRES_MIGRATIONS.map((migration) => migration.sql).join("\n");
   for (const table of ISOLATION_TABLES) assert.ok(AUTHORITY_TENANT_TABLES.includes(table), `${table} 必须在多租户覆盖清单内`);
-  assert.deepEqual([...CORE_TENANT_TABLES], ["records", "work_runs", "attempts", "artifact_catalog", "events", "action_intents"]);
+  assert.equal(CORE_TENANT_TABLES.length, 26, `核心租户表数量异常：${CORE_TENANT_TABLES.length}`);
+  assert.deepEqual([...CORE_TENANT_TABLES].sort(), ISOLATION_TABLES.filter((table) => !table.startsWith("eb_")).sort());
   for (const table of AUTHORITY_TENANT_TABLES) {
     if (TENANT_TRIGGER_TABLES.includes(table)) {
       assert.match(sql, new RegExp(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT ''`), `${table} tenant_id 列`);
@@ -107,6 +115,49 @@ test("assertTenantBinding 在 PostgreSQL 上缺少租户上下文时 fail-closed
   await driver.close();
 });
 
+test("SP-6 全表闭合：5 张无 engagement_id 的核心关联表经 SECURITY DEFINER 解析父租户，metadata 不可变键触发器在元数据种子之后才武装", () => {
+  const sql = POSTGRES_MIGRATIONS.map((migration) => migration.sql).join("\n");
+  // 全部核心表（含 20 张辅助表）都强制 RLS 并带守卫触发器
+  for (const table of CORE_TENANT_TABLES) {
+    assert.match(sql, new RegExp(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;\nALTER TABLE ${table} FORCE ROW LEVEL SECURITY;`), `${table} 必须强制 RLS`);
+    assert.match(sql, new RegExp(`CREATE TRIGGER ${table}_tenant_guard BEFORE INSERT OR UPDATE ON ${table}`), `${table} PG 守卫触发器`);
+    assert.match(AUTHORITY_SQL_TENANT_TRIGGERS, new RegExp(`CREATE TRIGGER IF NOT EXISTS ${table}_tenant_claim BEFORE INSERT ON ${table} `), `${table} SQLite 回填触发器`);
+    assert.match(AUTHORITY_SQL_TENANT_TRIGGERS, new RegExp(`CREATE TRIGGER ${table}_tenant_nonempty BEFORE UPDATE ON ${table} `), `${table} SQLite 防篡改触发器`);
+  }
+  // 父租户解析函数以 SECURITY DEFINER 读取父表：FORCE RLS 下租户会话看不到其它租户的父行，INVOKER 子查询会静默回落到攻击者租户
+  // 参数名带 p_ 前缀：与列名同名时列名优先，条件会退化成恒真
+  for (const signature of ["taric_work_run_tenant(p_run_id TEXT)", "taric_proposal_tenant(p_proposal_id TEXT)", "taric_catalog_tenant(p_content_ref TEXT)", "taric_event_tenant(p_commit_seq BIGINT)"]) {
+    const escaped = signature.replaceAll("(", "\\(").replaceAll(")", "\\)");
+    assert.match(AUTHORITY_PG_TENANT_DEFINERS, new RegExp(`CREATE OR REPLACE FUNCTION ${escaped} RETURNS TEXT[\\s\\S]*?SECURITY DEFINER`), `${signature} 必须是 SECURITY DEFINER`);
+  }
+  const resolverOf = { checkpoints: "taric_work_run_tenant(NEW.run_id)", action_intents: "taric_work_run_tenant(NEW.run_id)", reviews: "taric_proposal_tenant(NEW.proposal_id)", artifact_chunks: "taric_catalog_tenant(NEW.content_ref)", outbox: "taric_event_tenant(NEW.commit_seq)" };
+  for (const [table, resolver] of Object.entries(resolverOf)) {
+    const block = pgTableLayout(AUTHORITY_PG_TENANT_LAYOUT, table);
+    assert.ok(block.includes(resolver), `${table} 的守卫触发器必须经 ${resolver} 解析父租户`);
+    assert.ok(block.includes("RAISE EXCEPTION 'tenant_binding_mismatch'"), `${table} 父租户与当前会话租户不符时必须拒绝`);
+    assert.doesNotMatch(block, /tid := taric_engagement_tenant\(\(SELECT engagement_id FROM/, `${table} 不得再用 INVOKER 子查询解析父租户`);
+  }
+  // LANGUAGE sql 函数在创建时校验列引用：父租户 definer 必须在父表补列之后、在调用它的关联表守卫之前创建
+  assert.ok(AUTHORITY_PG_TENANT_LAYOUT.indexOf("taric_engagement_tenant(engagement TEXT)") < AUTHORITY_PG_TENANT_LAYOUT.indexOf("_tenant_guard() RETURNS trigger"), "engagement definer 必须先于触发器函数创建");
+  for (const [table, resolver] of Object.entries(resolverOf)) {
+    const definer = resolver.slice(0, resolver.indexOf("("));
+    const guardAt = AUTHORITY_PG_TENANT_LAYOUT.indexOf(`CREATE OR REPLACE FUNCTION ${table}_tenant_guard()`);
+    assert.ok(AUTHORITY_PG_TENANT_LAYOUT.indexOf(`CREATE OR REPLACE FUNCTION ${definer}(`) < guardAt, `${definer} 必须先于 ${table} 的守卫创建`);
+  }
+  assert.ok(AUTHORITY_PG_TENANT_LAYOUT.indexOf("CREATE OR REPLACE FUNCTION taric_event_tenant(") > AUTHORITY_PG_TENANT_LAYOUT.lastIndexOf("ALTER TABLE events ADD COLUMN IF NOT EXISTS tenant_id"), "taric_event_tenant 必须在 events 补列之后创建");
+  // metadata：保留 UPDATE 权限（display_sequence / indexed_seq 需要更新），用 BEFORE 触发器保护不可变键
+  assert.match(AUTHORITY_PG_METADATA_GUARD, /CREATE OR REPLACE FUNCTION metadata_immutable_guard\(\) RETURNS trigger/);
+  assert.match(AUTHORITY_PG_METADATA_GUARD, /CREATE TRIGGER metadata_immutable_guard BEFORE INSERT OR UPDATE OR DELETE ON metadata FOR EACH ROW EXECUTE FUNCTION metadata_immutable_guard\(\)/);
+  assert.match(AUTHORITY_PG_METADATA_GUARD, /RAISE EXCEPTION 'metadata_immutable/);
+  for (const key of ["display_sequence", "indexed_seq"]) assert.ok(AUTHORITY_PG_METADATA_GUARD.includes(`'${key}'`), `元数据守卫必须放行 ${key} 的更新`);
+  // 守卫在元数据种子之后创建：种子是幂等重跑的，武装后的 INSERT 会被守卫拒绝
+  for (const migration of POSTGRES_MIGRATIONS) {
+    const seeds = [...migration.sql.matchAll(/INSERT INTO metadata\(key,value\)/g)];
+    assert.ok(seeds.length >= 4, "迁移必须包含元数据种子");
+    assert.ok(migration.sql.indexOf("CREATE TRIGGER metadata_immutable_guard") > Math.max(...seeds.map((match) => match.index)), "元数据守卫必须在全部种子语句之后创建");
+  }
+});
+
 const pgModule = await import("pg").catch(() => null);
 const databaseUrl = process.env.TARIC_TEST_PG_URL;
 
@@ -159,7 +210,7 @@ test("PG 全表（含非 eb_ 核心表与补齐 eb_ 表）RLS 隔离：租户 A 
 
     /** 以租户会话写入一行到全部覆盖表；tenant_id 一律由触发器按 engagement 绑定回填。 */
     const seed = async (session, tenant, engagementId) => {
-      const ids = { assignment: uuidv7(), job: uuidv7(), record: uuidv7(), run: uuidv7(), attempt: uuidv7(), contentRef: `sha256:${randomBytes(32).toString("hex")}`, action: uuidv7(), eventId: uuidv7() };
+      const ids = { assignment: uuidv7(), job: uuidv7(), record: uuidv7(), run: uuidv7(), attempt: uuidv7(), contentRef: `sha256:${randomBytes(32).toString("hex")}`, action: uuidv7(), eventId: uuidv7(), proposal: uuidv7(), checkpoint: uuidv7(), review: uuidv7(), markerOp: uuidv7(), markerSeq: tenant === "tenant-a" ? 90000001 : 90000002 };
       const now = new Date().toISOString();
       const s = (table) => `"${schema}"."${table}"`;
       await session.query(`INSERT INTO ${s("eb_jobs")}(job_id,engagement_id,work_item_id,kind,input_digest,input_body,budget_body,status) VALUES($1,$2,$3,'solver',$4,'{}','{}','running')`, [ids.job, engagementId, uuidv7(), `sha256:${randomBytes(32).toString("hex")}`]);
@@ -172,10 +223,35 @@ test("PG 全表（含非 eb_ 核心表与补齐 eb_ 表）RLS 隔离：租户 A 
       await session.query(`INSERT INTO ${s("events")}(commit_seq,event_id,event_type,subject_id,payload,prev_hash,hash,created_at) SELECT h.next_seq,$1,'rls.probe',$2,json_build_object('engagement_id',$3::text),h.prev_hash,repeat('a',64),$4 FROM \"${schema}\".taric_audit_head() h`, [ids.eventId, ids.record, engagementId, now]);
       // action_intents 没有 engagement_id：租户经 run_id → work_runs.engagement_id 解析。
       await session.query(`INSERT INTO ${s("action_intents")}(action_id,run_id,generation,status,body,updated_at) VALUES($1,$2,1,'pending',$3,$4)`, [ids.action, ids.run, JSON.stringify({ tenant }), now]);
+      // SP-6 补齐的 20 张核心辅助表 + eb_threat_hypotheses：tenant_id 一律由触发器按 engagement 绑定（或经父表 join）回填。
+      const hash = (char) => `sha256:${char.repeat(64)}`;
+      await session.query(`INSERT INTO ${s("eb_threat_hypotheses")}(engagement_id,node_id,stride_category,title,status,revision,last_scope_revision,updated_at) VALUES($1,$2,'injection',$3,'untested',1,$4,$4)`, [engagementId, `node-${tenant}`, `假设 ${tenant}`, now]);
+      await session.query(`INSERT INTO ${s("admission_review_packs")}(proposal_id,engagement_id,proposal_hash,canonical_id,policy_digest,evidence_snapshot_hash,admission_seq,evidence_snapshot) VALUES($1,$2,$3,$4,$3,$3,1,'{}')`, [ids.proposal, engagementId, hash("1"), `canonical-${tenant}`]);
+      await session.query(`INSERT INTO ${s("artifact_catalog_watermarks")}(engagement_id,session_id,catalog_watermark,index_watermark,index_status) VALUES($1,$2,1,1,'current')`, [engagementId, `session-${tenant}`]);
+      await session.query(`INSERT INTO ${s("artifact_chunks")}(content_ref,ordinal,byte_offset,byte_count,chunk_hash,relative_path) VALUES($1,0,0,1,$2,$3)`, [ids.contentRef, hash("2"), `chunks/${tenant}/0`]);
+      await session.query(`INSERT INTO ${s("artifact_history_index")}(content_ref,engagement_id,session_id,work_run_id,attempt_id,source_content_hash,source_manifest_hash,normalized_text,index_seq) VALUES($1,$2,$3,$4,$5,$6,$6,$7,1)`, [ids.contentRef, engagementId, `session-${tenant}`, ids.run, ids.attempt, hash("3"), `text ${tenant}`]);
+      await session.query(`INSERT INTO ${s("artifact_history_watermarks")}(engagement_id,session_id,source_watermark,index_watermark,index_status) VALUES($1,$2,1,1,'current')`, [engagementId, `session-${tenant}`]);
+      await session.query(`INSERT INTO ${s("artifact_idempotency")}(key,operation,principal,engagement_id,request_hash,result) VALUES($1,'put','host',$2,$3,'{}')`, [`artifact-${tenant}`, engagementId, hash("4")]);
+      await session.query(`INSERT INTO ${s("artifact_publications")}(upload_id,engagement_id,session_id,content_ref,phase,body,updated_at) VALUES($1,$2,$3,$4,'published','{}',$5)`, [uuidv7(), engagementId, `session-${tenant}`, ids.contentRef, now]);
+      await session.query(`INSERT INTO ${s("artifact_sessions")}(engagement_id,session_id,root,binding_id,created_at,mode) VALUES($1,$2,$3,$4,$5,'run-bound')`, [engagementId, `session-${tenant}`, `/content/${tenant}/${engagementId}/session`, uuidv7(), now]);
+      await session.query(`INSERT INTO ${s("artifact_uploads")}(upload_id,engagement_id,session_id,body,updated_at) VALUES($1,$2,$3,'{}',$4)`, [uuidv7(), engagementId, `session-${tenant}`, now]);
+      // checkpoints / reviews / artifact_chunks / outbox 没有 engagement_id：租户经父表（work_runs / proposals / artifact_catalog / events）解析。
+      await session.query(`INSERT INTO ${s("checkpoints")}(checkpoint_id,run_id,generation,body,created_at) VALUES($1,$2,1,'{}',$3)`, [ids.checkpoint, ids.run, now]);
+      await session.query(`INSERT INTO ${s("execution_catalog")}(execution_id,engagement_id,session_id,work_run_id,attempt_id,sequence,body) VALUES($1,$2,$3,$4,$5,1,'{}')`, [uuidv7(), engagementId, `session-${tenant}`, ids.run, ids.attempt]);
+      await session.query(`INSERT INTO ${s("idempotency")}(key,operation,principal,engagement_id,request_hash,result) VALUES($1,'op','host',$2,$3,'{}')`, [`idem-${tenant}`, engagementId, hash("5")]);
+      await session.query(`INSERT INTO ${s("object_refs")}(id,engagement_id,kind) VALUES($1,$2,'claim')`, [uuidv7(), engagementId]);
+      await session.query(`INSERT INTO ${s("operation_markers")}(operation_id,event_id,engagement_id,commit_seq,kind,input_hash,updated_at) VALUES($1,$2,$3,$4,'probe',$5,$6)`, [ids.markerOp, ids.eventId, engagementId, ids.markerSeq, hash("6"), now]);
+      await session.query(`INSERT INTO ${s("proposal_versions")}(id,engagement_id,commit_seq,body) VALUES($1,$2,1,'{}')`, [ids.proposal, engagementId]);
+      await session.query(`INSERT INTO ${s("proposals")}(id,engagement_id,subject_type,expected_version,status,content_hash,body,created_at) VALUES($1,$2,'claim',0,'pending',$3,'{}',$4)`, [ids.proposal, engagementId, hash("7"), now]);
+      await session.query(`INSERT INTO ${s("reader_pins")}(snapshot_id,engagement_id,generation,read_seq,committed_seq,projected_seq,indexed_seq,read_time,expires_at,created_at) VALUES($1,$2,1,0,0,0,0,$3,$3,$3)`, [uuidv7(), engagementId, now]);
+      await session.query(`INSERT INTO ${s("record_versions")}(id,engagement_id,commit_seq,trust_level,body) VALUES($1,$2,1,'L1','{}')`, [ids.record, engagementId]);
+      await session.query(`INSERT INTO ${s("reviews")}(id,proposal_id,reviewer_id,reviewer_kind,input_hash,verdict,body,created_at) VALUES($1,$2,'reviewer','model',$3,'approved','{}',$4)`, [ids.review, ids.proposal, hash("8"), now]);
+      await session.query(`INSERT INTO ${s("outbox")}(commit_seq,status) SELECT commit_seq,'applied' FROM ${s("events")} WHERE event_id=$1`, [ids.eventId]);
       return ids;
     };
     const rowsA = await seed(sessionA, "tenant-a", engagementA);
     const rowsB = await seed(sessionB, "tenant-b", engagementB);
+    for (const rows of [rowsA, rowsB]) rows.eventSeq = (await admin.query(`SELECT commit_seq FROM "${schema}".events WHERE event_id=$1`, [rows.eventId])).rows[0].commit_seq;
 
     // 3. owner 会话可见全部行：证明两租户数据都真实落库，下面的 0 行来自 RLS 过滤而非写入失败。
     for (const table of ISOLATION_TABLES) {
@@ -290,12 +366,41 @@ test("PG 全表（含非 eb_ 核心表与补齐 eb_ 表）RLS 隔离：租户 A 
     assert.ok(ownerReport.health.runtime_role.owned_tenant_tables.includes("records"));
     const restrictedPool = new pgModule.Pool({ connectionString: appUrl.toString(), max: 1 });
     const restricted = new PostgresAuthorityStore(restrictedPool, { schema, migrate: false });
+    let restrictedReport;
     try {
-      const restrictedReport = await restricted.runtimeReadiness();
+      restrictedReport = await restricted.runtimeReadiness();
       assert.deepEqual(restrictedReport.health.runtime_role, { owned_tenant_tables: [], superuser: false, bypassrls: false });
       assert.notEqual(restrictedReport.blocker, "runtime_role_privileged");
       assert.notEqual(restrictedReport.compatibility?.failed_marker, "authority.runtime_role");
     } finally { await restricted.close(); await restrictedPool.end(); }
+
+    // 12b. 就绪检查同时核验全部覆盖表的 ENABLE/FORCE RLS 与 metadata 不可变键触发器。
+    assert.deepEqual(restrictedReport.health.tenant_rls, { unforced_tables: [] });
+    assert.equal(restrictedReport.health.metadata_guard, true);
+
+    // 14. SP-6：跨租户 FK 伪造被 SECURITY DEFINER 父租户解析拒绝（父行属于租户 B，会话是租户 A），而不是静默落回攻击者租户。
+    const hash = (char) => `sha256:${char.repeat(64)}`;
+    const s = (table) => `"${schema}"."${table}"`;
+    await assert.rejects(sessionA.query(`INSERT INTO ${s("checkpoints")}(checkpoint_id,run_id,generation,body,created_at) VALUES($1,$2,1,'{}',$3)`, [uuidv7(), rowsB.run, new Date().toISOString()]), /tenant_binding_mismatch/, "checkpoints 不得挂到其它租户的 run");
+    await assert.rejects(sessionA.query(`INSERT INTO ${s("action_intents")}(action_id,run_id,generation,status,body,updated_at) VALUES($1,$2,1,'pending','{}',$3)`, [uuidv7(), rowsB.run, new Date().toISOString()]), /tenant_binding_mismatch/, "action_intents 不得挂到其它租户的 run");
+    await assert.rejects(sessionA.query(`INSERT INTO ${s("reviews")}(id,proposal_id,reviewer_id,reviewer_kind,input_hash,verdict,body,created_at) VALUES($1,$2,'reviewer','model',$3,'approved','{}',$4)`, [uuidv7(), rowsB.proposal, hash("a"), new Date().toISOString()]), /tenant_binding_mismatch/, "reviews 不得挂到其它租户的 proposal");
+    await assert.rejects(sessionA.query(`INSERT INTO ${s("artifact_chunks")}(content_ref,ordinal,byte_offset,byte_count,chunk_hash,relative_path) VALUES($1,1,0,1,$2,'spoof')`, [rowsB.contentRef, hash("b")]), /tenant_binding_mismatch/, "artifact_chunks 不得挂到其它租户的 artifact_catalog");
+    await assert.rejects(sessionA.query(`INSERT INTO ${s("outbox")}(commit_seq,status) VALUES($1,'pending')`, [rowsB.eventSeq]), /tenant_binding_mismatch/, "outbox 不得挂到其它租户的 event");
+    // 同租户父行照常可挂子行；没有父行的关联行落到会话租户（绝不到缺省租户）。
+    await sessionA.query(`INSERT INTO ${s("checkpoints")}(checkpoint_id,run_id,generation,body,created_at) VALUES($1,$2,2,'{}',$3)`, [uuidv7(), rowsA.run, new Date().toISOString()]);
+    const orphanChunk = `sha256:${randomBytes(32).toString("hex")}`;
+    await sessionA.query(`INSERT INTO ${s("artifact_chunks")}(content_ref,ordinal,byte_offset,byte_count,chunk_hash,relative_path) VALUES($1,0,0,1,$2,'orphan')`, [orphanChunk, hash("c")]);
+    assert.equal((await admin.query(`SELECT tenant_id FROM "${schema}".artifact_chunks WHERE content_ref=$1`, [orphanChunk])).rows[0].tenant_id, "tenant-a");
+    // 改绑父行同样被拒绝：UPDATE 不得把子行挪到其它租户的父记录下。
+    await assert.rejects(sessionA.query(`UPDATE "${schema}".checkpoints SET run_id=$1 WHERE checkpoint_id=$2`, [rowsB.run, rowsA.checkpoint]), /tenant_binding_mismatch/);
+
+    // 15. metadata 不可变键：INSERT / DELETE 与修改 schema_version 被触发器拒绝；display_sequence / indexed_seq 的更新照常放行。
+    await assert.rejects(sessionA.query(`INSERT INTO ${s("metadata")}(key,value) VALUES('rogue','x')`), /metadata_immutable/, "metadata 不得增行");
+    await assert.rejects(sessionA.query(`UPDATE ${s("metadata")} SET value='evil' WHERE key='schema_version'`), /metadata_immutable/, "schema_version 不可改");
+    await assert.rejects(sessionA.query(`DELETE FROM ${s("metadata")} WHERE key='display_sequence'`), /metadata_immutable/, "metadata 不得删行");
+    assert.equal((await sessionA.query(`UPDATE ${s("metadata")} SET value='5' WHERE key='display_sequence'`)).rowCount, 1, "display_sequence 必须可更新（store.commit）");
+    assert.equal((await sessionA.query(`UPDATE ${s("metadata")} SET value='7' WHERE key='indexed_seq'`)).rowCount, 1, "indexed_seq 必须可更新（updateIndexedWatermark）");
+    assert.equal((await admin.query(`SELECT value FROM "${schema}".metadata WHERE key='schema_version'`)).rows[0].value, "1.0.0");
 
     // 13. 迁移角色必须 BYPASSRLS 或超级用户：普通角色迁移在 DO 块 fail-closed（不得留下半迁移 schema 可用）。
     const plainRole = `taric_rls_plain_${suffix}`;

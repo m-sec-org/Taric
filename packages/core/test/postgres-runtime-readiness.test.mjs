@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PostgresAuthorityStore, POSTGRES_MIGRATIONS, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_RUNTIME_SCENARIOS, AUTHORITY_RUNTIME_CONFORMANCE_VERSION, uuidv7 } from "../dist/index.js";
+import { AUTHORITY_TENANT_TABLES, PostgresAuthorityStore, POSTGRES_MIGRATIONS, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_RUNTIME_SCENARIOS, AUTHORITY_RUNTIME_CONFORMANCE_VERSION, uuidv7 } from "../dist/index.js";
 import { selectionPrimaryKey, invalidSelectionPrimaryKeys } from "./helpers/postgres-selection-layout.mjs";
 
 /** Read-only catalog fixture derived from the actual shared SQL migrations. */
@@ -37,6 +37,8 @@ class ReadOnlyProbe {
   authorityId = uuidv7();
   invalidLeaseCount = 0;
   ownedTenantTables = [];
+  rlsDisabled = [];
+  metadataGuardState = "O";
   superuser = false;
   bypassrls = false;
   unavailable = false;
@@ -62,6 +64,9 @@ class ReadOnlyProbe {
     if (text.includes("AS invalid")) return { rows: [{ invalid: this.invalidLeaseCount }] };
     if (text.includes("SELECT rolsuper,rolbypassrls FROM pg_catalog.pg_roles")) return { rows: [{ rolsuper: this.superuser, rolbypassrls: this.bypassrls }] };
     if (text.includes("pg_catalog.pg_class c JOIN pg_catalog.pg_roles")) return { rows: this.ownedTenantTables.map((relname) => ({ relname })) };
+    // 覆盖表的 ENABLE / FORCE RLS 目录行；未启用的表直接不出现在结果里
+    if (text.includes("c.relrowsecurity,c.relforcerowsecurity")) return { rows: AUTHORITY_TENANT_TABLES.filter((relname) => !this.rlsDisabled.includes(relname)).map((relname) => ({ relname, relrowsecurity: true, relforcerowsecurity: true })) };
+    if (text.includes("pg_catalog.pg_trigger")) return { rows: this.metadataGuardState === "missing" ? [] : [{ tgenabled: this.metadataGuardState }] };
     throw new Error("unexpected readiness SQL");
   }
 }
@@ -133,11 +138,11 @@ test("empty or unavailable PostgreSQL produces read-only sanitized failed eviden
   const emptyReport = await new PostgresAuthorityStore(empty, { profile: "multi_host_authority" }).runtimeReadiness();
   assert.equal(emptyReport.health.available, true); assert.equal(emptyReport.health.schema_valid, false);
   assert.equal(emptyReport.health.read_seq, undefined); assert.equal(emptyReport.runtime_state, "disabled");
-  assert.equal(empty.statements.length, 5, "empty authority is inspected without creating metadata or tables（形状/主键/元数据 + 运行时角色两条目录查询）");
+  assert.equal(empty.statements.length, 7, "empty authority is inspected without creating metadata or tables（形状/主键/元数据 + 运行时角色、RLS、元数据守卫四条目录查询）");
   const unavailable = new ReadOnlyProbe(); unavailable.unavailable = true;
   const failed = await new PostgresAuthorityStore(unavailable, { profile: "multi_host_authority" }).runtimeReadiness(passingReport());
   assert.equal(failed.code, "postgresql_unavailable");
-  assert.deepEqual(failed.health, { available: false, schema_valid: false, fencing: false, runtime_role: { owned_tenant_tables: [], superuser: false, bypassrls: false } });
+  assert.deepEqual(failed.health, { available: false, schema_valid: false, fencing: false, runtime_role: { owned_tenant_tables: [], superuser: false, bypassrls: false }, tenant_rls: { unforced_tables: [] }, metadata_guard: false });
   assert.equal(unavailable.statements.at(-1).text, "ROLLBACK"); assert.equal(unavailable.released, 1);
   assert.doesNotMatch(JSON.stringify(failed), /__PRIVATE__|password|srv\/private|connection failed/);
   assert.equal(failed.runtime_state, "disabled");
@@ -215,3 +220,33 @@ for (const [label, configure, expected] of [
     } finally { await store.close(); }
   });
 }
+
+test("PostgreSQL 只读就绪检查拒绝未强制 RLS 的覆盖表与缺失/停用的 metadata 不可变键触发器", async () => {
+  const probe = new ReadOnlyProbe();
+  probe.primaryKeys = [selectionPrimaryKey("isolated_authority")];
+  probe.rlsDisabled = ["reviews", "eb_jobs"];
+  const store = new PostgresAuthorityStore(probe, { profile: "multi_host_authority", schema: "isolated_authority", migrate: false });
+  try {
+    const unforced = await store.runtimeReadiness(passingReport());
+    assert.equal(unforced.runtime_state, "disabled");
+    assert.equal(unforced.compatibility?.failed_marker, "authority.layout");
+    assert.deepEqual(unforced.compatibility?.missing, ["eb_jobs.force_rls", "reviews.force_rls"]);
+    assert.deepEqual(unforced.health.tenant_rls, { unforced_tables: ["eb_jobs", "reviews"] });
+    assert.equal(unforced.health.metadata_guard, true);
+    for (const [state, label] of [["missing", "缺失"], ["D", "停用"], ["R", "仅复制触发"]]) {
+      probe.rlsDisabled = []; probe.metadataGuardState = state;
+      const unguarded = await store.runtimeReadiness(passingReport());
+      assert.equal(unguarded.runtime_state, "disabled", `元数据守卫${label}时不得启用`);
+      assert.equal(unguarded.compatibility?.failed_marker, "authority.layout");
+      assert.deepEqual(unguarded.compatibility?.missing, ["metadata.immutable_guard"]);
+      assert.equal(unguarded.health.metadata_guard, false);
+      assert.deepEqual(unguarded.health.tenant_rls, { unforced_tables: [] });
+    }
+    probe.metadataGuardState = "O";
+    const healthy = await store.runtimeReadiness(passingReport());
+    assert.equal(healthy.runtime_state, "enabled");
+    assert.deepEqual(healthy.health.tenant_rls, { unforced_tables: [] });
+    assert.equal(healthy.health.metadata_guard, true);
+    assert.equal(probe.statements.some(({ text }) => /CREATE|ALTER|INSERT|UPDATE|DELETE/i.test(text)), false, "就绪检查只读");
+  } finally { await store.close(); }
+});

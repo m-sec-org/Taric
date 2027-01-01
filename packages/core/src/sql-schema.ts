@@ -3,7 +3,7 @@ import type { PostgresQueryable } from "./sql-driver.js";
 import { ContractValidationError } from "./validation.js";
 
 /** Versioned authority layout shared by both SQL adapters; JSON is stored as text. */
-export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/45";
+export const AUTHORITY_SQL_SCHEMA_VERSION = "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/46";
 /** 本地单租户 SQLite 模式的缺省租户；企业模式必须显式绑定。 */
 export const EZ_DEFAULT_TENANT_ID = "local-single-tenant";
 /** PostgreSQL 会话租户设置名：RLS 策略与 assertTenantBinding 共用；未设置时策略过滤全部行（fail-closed）。 */
@@ -245,14 +245,35 @@ export const EB_TENANT_CHILD_TABLES = {
   eb_review_snapshot_revisions: { column: "review_case_id", parent: "eb_review_cases", parentKey: "review_case_id" },
   eb_planner_snapshot_items: { column: "snapshot_id", parent: "eb_planner_snapshots", parentKey: "snapshot_id" },
 } as const;
+/** SP-6（F-28 / S-7）：此前未纳入租户隔离的 20 张非 eb_ 核心辅助表（逐表评估：全部承载项目数据，需要租户隔离）。 */
+export const CORE_AUXILIARY_TENANT_TABLES = [
+  "admission_review_packs", "artifact_catalog_watermarks", "artifact_chunks", "artifact_history_index", "artifact_history_watermarks",
+  "artifact_idempotency", "artifact_publications", "artifact_sessions", "artifact_uploads", "checkpoints", "execution_catalog", "idempotency",
+  "object_refs", "operation_markers", "outbox", "proposal_versions", "proposals", "reader_pins", "record_versions", "reviews",
+] as const;
+/** 不含项目数据的核心全局表（逐表评估记录）：不补 tenant_id、不做 RLS。 */
+export const CORE_GLOBAL_TABLES = {
+  metadata: "部署级键值元数据（schema_version / storage_format / authority_id / display_sequence / indexed_seq）：跨项目共享且不含项目数据；PostgreSQL 由 metadata_immutable_guard 触发器保护不可变键",
+} as const;
 /** eb_ L2 租户表：engagement→tenant 绑定是唯一事实源，缺绑定插入 fail-closed。 */
 export const EB_TENANT_TABLES: readonly string[] = [...EB_TENANT_DIRECT_TABLES, ...Object.keys(EB_TENANT_CHILD_TABLES)];
 /** B3-6：非 eb_ 上游核心表纳入 tenant_id 与 PostgreSQL RLS。上游无租户核心单元合同允许无绑定写入（回落缺省租户，或 PG 会话租户）；一旦 engagement 有绑定，tenant_id 必须与之一致。 */
-export const CORE_TENANT_TABLES = ["records", "work_runs", "attempts", "artifact_catalog", "events", "action_intents"] as const;
+export const CORE_TENANT_TABLES = ["records", "work_runs", "attempts", "artifact_catalog", "events", "action_intents", ...CORE_AUXILIARY_TENANT_TABLES] as const;
 /** 触发器托管租户列的表：SQLite 补列 + 触发器，PG 触发器 + RLS。 */
 export const TENANT_TRIGGER_TABLES: readonly string[] = [...EB_TENANT_TABLES, ...CORE_TENANT_TABLES];
 /** 自带 tenant_id 列、由写入方经 assertTenantBinding 显式赋值的表：仅 RLS，不走触发器。 */
 export const TENANT_POLICY_ONLY_TABLES = ["eb_domain_events", "eb_tenants", "eb_engagement_tenants"] as const;
+/**
+ * 无 engagement_id 的核心关联表：经父表主键解析租户（列 → 父表.父键）。PostgreSQL 上父租户必须经 SECURITY DEFINER 函数读取：
+ * FORCE RLS 下租户会话看不到其它租户的父行，INVOKER 子查询会返回 NULL 并让跨租户 FK 伪造静默落回攻击者的会话租户。
+ */
+const CORE_JOIN_PARENTS = {
+  checkpoints: { column: "run_id", parent: "work_runs", parentKey: "run_id", pgResolver: "taric_work_run_tenant" },
+  action_intents: { column: "run_id", parent: "work_runs", parentKey: "run_id", pgResolver: "taric_work_run_tenant" },
+  reviews: { column: "proposal_id", parent: "proposals", parentKey: "id", pgResolver: "taric_proposal_tenant" },
+  artifact_chunks: { column: "content_ref", parent: "artifact_catalog", parentKey: "content_ref", pgResolver: "taric_catalog_tenant" },
+  outbox: { column: "commit_seq", parent: "events", parentKey: "commit_seq", pgResolver: "taric_event_tenant" },
+} as const;
 /** PostgreSQL RLS 覆盖清单 = 全部 eb_ 租户表 + 非 eb_ 核心表 + 注册表/域事件。 */
 export const AUTHORITY_TENANT_TABLES: readonly string[] = [...TENANT_TRIGGER_TABLES, ...TENANT_POLICY_ONLY_TABLES];
 /** 不含项目语义的全局 eb_ 表及理由（逐表评估记录；新增 eb_ 表必须进入租户清单或此处，由 disposition 合同测试钉死）。 */
@@ -269,25 +290,43 @@ export const EB_TENANT_TABLE_DISPOSITION: Readonly<Record<string, EbTenantDispos
   ["eb_domain_events", { disposition: "tenant", engagement: "explicit" } as EbTenantDisposition],
   ["eb_tenants", { disposition: "tenant", engagement: "explicit" } as EbTenantDisposition],
   ["eb_engagement_tenants", { disposition: "tenant", engagement: "explicit" } as EbTenantDisposition],
+  // SP-6：全部核心表逐表登记，使 sql-schema.ts 的每张表都有处置（租户隔离或全局+理由）
+  ...CORE_TENANT_TABLES.map(table => [table, { disposition: "tenant", engagement: table in CORE_JOIN_PARENTS || table === "events" ? "join" : "direct" } as EbTenantDisposition]),
   ...Object.entries(EB_GLOBAL_TABLES).map(([table, reason]) => [table, { disposition: "global", reason } as EbTenantDisposition]),
+  ...Object.entries(CORE_GLOBAL_TABLES).map(([table, reason]) => [table, { disposition: "global", reason } as EbTenantDisposition]),
 ]));
 
+/** events 行→engagement 解析：payload.engagement_id 优先，其次 subject_id 所指的 object_refs / proposals / work_runs。 */
+function eventEngagement(dialect: "sqlite" | "postgresql", row: string): string {
+  const payloadEngagement = dialect === "sqlite" ? `json_extract(${row}.payload,'$.engagement_id')` : `(${row}.payload::jsonb->>'engagement_id')`;
+  return `COALESCE(${payloadEngagement},(SELECT engagement_id FROM object_refs WHERE id=${row}.subject_id),(SELECT engagement_id FROM proposals WHERE id=${row}.subject_id),(SELECT engagement_id FROM work_runs WHERE run_id=${row}.subject_id))`;
+}
+type CoreJoinParent = { column: string; parent: string; parentKey: string; pgResolver: string };
+const coreJoinParent = (table: string): CoreJoinParent | undefined => (CORE_JOIN_PARENTS as Record<string, CoreJoinParent>)[table];
 /** 行→engagement 解析：直连 engagement_id 列、父表 join、或 events 由 payload.engagement_id / subject_id 归属解析。 */
 function tenantEngagement(table: string, dialect: "sqlite" | "postgresql", row: string): string {
   const child = (EB_TENANT_CHILD_TABLES as Record<string, { column: string; parent: string; parentKey: string }>)[table];
   if (child) return `(SELECT engagement_id FROM ${child.parent} WHERE ${child.parentKey}=${row}.${child.column})`;
-  if (table === "action_intents") return `(SELECT engagement_id FROM work_runs WHERE run_id=${row}.run_id)`;
-  if (table === "events") {
-    const payloadEngagement = dialect === "sqlite" ? `json_extract(${row}.payload,'$.engagement_id')` : `(${row}.payload::jsonb->>'engagement_id')`;
-    return `COALESCE(${payloadEngagement},(SELECT engagement_id FROM object_refs WHERE id=${row}.subject_id),(SELECT engagement_id FROM proposals WHERE id=${row}.subject_id),(SELECT engagement_id FROM work_runs WHERE run_id=${row}.subject_id))`;
+  const join = coreJoinParent(table);
+  if (join) {
+    if (join.parent === "events") return `(SELECT ${eventEngagement(dialect, join.parent)} FROM events WHERE events.${join.parentKey}=${row}.${join.column})`;
+    return `(SELECT engagement_id FROM ${join.parent} WHERE ${join.parentKey}=${row}.${join.column})`;
   }
+  if (table === "events") return eventEngagement(dialect, row);
   return `${row}.engagement_id`;
+}
+/** PostgreSQL 行→租户解析：关联表经 SECURITY DEFINER 父租户函数（能看见其它租户的父行），其余表经 engagement 绑定。 */
+function pgTenantOf(table: string, row: string): string {
+  const join = coreJoinParent(table);
+  return join ? `${join.pgResolver}(${row}.${join.column})` : `taric_engagement_tenant(${tenantEngagement(table, "postgresql", row)})`;
 }
 /** 换绑守卫键：禁止 UPDATE 把一行挪到其他 engagement / 父记录 / run / subject。 */
 function tenantRowKey(table: string, row: string): string {
   const child = (EB_TENANT_CHILD_TABLES as Record<string, { column: string }>)[table];
   if (child) return `${row}.${child.column}`;
-  return table === "action_intents" ? `${row}.run_id` : table === "events" ? `${row}.subject_id` : `${row}.engagement_id`;
+  const join = coreJoinParent(table);
+  if (join) return `${row}.${join.column}`;
+  return table === "events" ? `${row}.subject_id` : `${row}.engagement_id`;
 }
 const isEbTenantTable = (table: string): boolean => EB_TENANT_TABLES.includes(table);
 
@@ -341,30 +380,36 @@ export function missingTenantLayout(columns: readonly { table_name: string; colu
 
 function pgTenantLayout(table: string): string {
   const strict = isEbTenantTable(table);
-  const engagement = tenantEngagement(table, "postgresql", "NEW");
+  const join = coreJoinParent(table);
   const tableEngagement = tenantEngagement(table, "postgresql", table);
+  // 关联表的回填经 SECURITY DEFINER 父租户函数（迁移角色 BYPASSRLS，能看见全部父行）；其余表经 engagement 绑定。
   const backfill = strict
     ? `UPDATE ${table} SET tenant_id=b.tenant_id FROM eb_engagement_tenants b WHERE b.engagement_id=${tableEngagement} AND ${table}.tenant_id='';`
-    : `UPDATE ${table} SET tenant_id=COALESCE(b.tenant_id,'${EZ_DEFAULT_TENANT_ID}') FROM eb_engagement_tenants b WHERE b.engagement_id=${tableEngagement} AND ${table}.tenant_id='';\nUPDATE ${table} SET tenant_id='${EZ_DEFAULT_TENANT_ID}' WHERE tenant_id='';`;
+    : join
+      ? `UPDATE ${table} SET tenant_id=${pgTenantOf(table, table)} WHERE tenant_id='' AND ${pgTenantOf(table, table)} IS NOT NULL;\nUPDATE ${table} SET tenant_id='${EZ_DEFAULT_TENANT_ID}' WHERE tenant_id='';`
+      : `UPDATE ${table} SET tenant_id=COALESCE(b.tenant_id,'${EZ_DEFAULT_TENANT_ID}') FROM eb_engagement_tenants b WHERE b.engagement_id=${tableEngagement} AND ${table}.tenant_id='';\nUPDATE ${table} SET tenant_id='${EZ_DEFAULT_TENANT_ID}' WHERE tenant_id='';`;
   // 核心表在租户会话内无法解析归属时落到会话租户（绝不落到缺省租户，否则被 RLS WITH CHECK 拒绝）；无会话租户时回落缺省租户（本地单租户迁移）。
   const sessionTenant = `NULLIF(current_setting('${PG_TENANT_SESSION_SETTING}', true),'')`;
   const resolved = strict ? "tid" : `COALESCE(tid, ${sessionTenant}, '${EZ_DEFAULT_TENANT_ID}')`;
+  // 关联表的父行若属于其它租户，显式拒绝（而不是把子行落回会话租户后再被 RLS 以 42501 拒绝）：跨租户 FK 伪造必须报 tenant_binding_mismatch。
+  // 只在会话本身带租户时判定：无会话租户（迁移角色 / 本地单租户）仍按 resolved 落到父租户，由 RLS 或 BYPASSRLS 决定能否写入
+  const parentGuard = join && !strict ? `IF ${sessionTenant} IS NOT NULL AND tid IS NOT NULL AND tid IS DISTINCT FROM ${sessionTenant} THEN RAISE EXCEPTION 'tenant_binding_mismatch: parent row belongs to tenant %, session is %', tid, ${sessionTenant}; END IF;\n    ` : "";
   const insert = strict
     ? `IF tid IS NULL THEN RAISE EXCEPTION 'tenant_binding_missing'; END IF;
     IF COALESCE(NEW.tenant_id,'') <> '' AND NEW.tenant_id <> tid THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;
     NEW.tenant_id := tid;`
-    : `IF COALESCE(NEW.tenant_id,'') <> '' AND NEW.tenant_id <> ${resolved} THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;
+    : `${parentGuard}IF COALESCE(NEW.tenant_id,'') <> '' AND NEW.tenant_id <> ${resolved} THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;
     NEW.tenant_id := ${resolved};`;
   const update = strict
     ? `IF tid IS NULL THEN RAISE EXCEPTION 'tenant_binding_missing'; END IF;
     IF ${tenantRowKey(table, "NEW")} IS DISTINCT FROM ${tenantRowKey(table, "OLD")} OR NEW.tenant_id IS DISTINCT FROM tid THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;`
-    : `IF ${tenantRowKey(table, "NEW")} IS DISTINCT FROM ${tenantRowKey(table, "OLD")} OR NEW.tenant_id IS DISTINCT FROM ${resolved} THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;`;
+    : `${parentGuard}IF ${tenantRowKey(table, "NEW")} IS DISTINCT FROM ${tenantRowKey(table, "OLD")} OR NEW.tenant_id IS DISTINCT FROM ${resolved} THEN RAISE EXCEPTION 'tenant_binding_mismatch'; END IF;`;
   return `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
 ${backfill}
 CREATE OR REPLACE FUNCTION ${table}_tenant_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $fn$
 DECLARE tid TEXT;
 BEGIN
-  tid := taric_engagement_tenant(${engagement});
+  tid := ${pgTenantOf(table, "NEW")};
   IF TG_OP = 'INSERT' THEN
     ${insert}
   ELSE
@@ -390,7 +435,34 @@ CREATE POLICY tenant_isolation ON ${table} USING (tenant_id = ${sessionTenant}) 
 }
 
 /** 注册表（eb_tenants / eb_engagement_tenants）亦受 RLS 保护：跨租户直接读取不可能；engagement→tenant 解析经 SECURITY DEFINER 的 taric_engagement_tenant 由迁移角色（BYPASSRLS）执行。 */
-export const AUTHORITY_PG_TENANT_DEFINERS = `CREATE OR REPLACE FUNCTION taric_engagement_tenant(engagement TEXT) RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT tenant_id FROM eb_engagement_tenants WHERE engagement_id = engagement $fn$;`;
+/**
+ * 核心关联表的父租户解析函数（按父表归组）。两条 PostgreSQL 规则决定了它们的写法：
+ * 1. LANGUAGE sql 函数在创建时校验列引用，因此每个函数必须紧跟在父表的 tenant_id 布局之后创建；
+ * 2. 参数名与列名相同时列名优先（`w.run_id = run_id` 会退化成恒真并返回任意行的租户），所以参数一律带 p_ 前缀。
+ */
+const PG_JOIN_TENANT_DEFINERS: Readonly<Record<string, string>> = {
+  work_runs: `CREATE OR REPLACE FUNCTION taric_work_run_tenant(p_run_id TEXT) RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT w.tenant_id FROM work_runs w WHERE w.run_id = p_run_id $fn$;`,
+  proposals: `CREATE OR REPLACE FUNCTION taric_proposal_tenant(p_proposal_id TEXT) RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT p.tenant_id FROM proposals p WHERE p.id = p_proposal_id $fn$;`,
+  artifact_catalog: `CREATE OR REPLACE FUNCTION taric_catalog_tenant(p_content_ref TEXT) RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT c.tenant_id FROM artifact_catalog c WHERE c.content_ref = p_content_ref $fn$;`,
+  events: `CREATE OR REPLACE FUNCTION taric_event_tenant(p_commit_seq BIGINT) RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT e.tenant_id FROM events e WHERE e.commit_seq = p_commit_seq $fn$;`,
+};
+export const AUTHORITY_PG_TENANT_DEFINERS = `CREATE OR REPLACE FUNCTION taric_engagement_tenant(engagement TEXT) RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT tenant_id FROM eb_engagement_tenants WHERE engagement_id = engagement $fn$;
+${Object.values(PG_JOIN_TENANT_DEFINERS).join("\n")}`;
+
+/**
+ * PostgreSQL metadata 不可变键守卫（SP-6 §4.1）：受限运行时角色保留 UPDATE 权限（store.commit 更新 display_sequence、
+ * updateIndexedWatermark 更新 indexed_seq），由 BEFORE 触发器拒绝一切 INSERT / DELETE 以及对其它键的 UPDATE。
+ * 必须在元数据种子语句之后创建：种子是幂等重跑的，武装后的 INSERT 会被守卫拒绝。
+ */
+export const AUTHORITY_PG_METADATA_GUARD = `CREATE OR REPLACE FUNCTION metadata_immutable_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $fn$
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.key = OLD.key AND NEW.key IN ('display_sequence', 'indexed_seq') THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'metadata_immutable: only display_sequence and indexed_seq may be updated; metadata rows cannot be inserted, deleted or otherwise changed';
+END $fn$;
+DROP TRIGGER IF EXISTS metadata_immutable_guard ON metadata;
+CREATE TRIGGER metadata_immutable_guard BEFORE INSERT OR UPDATE OR DELETE ON metadata FOR EACH ROW EXECUTE FUNCTION metadata_immutable_guard();`;
 
 /** events 纳入 RLS 后，nextEvent 的 commit_seq/prev_hash 不能按租户可见行计算（会分叉碰撞）；链头由 SECURITY DEFINER 函数以表 owner 身份全局读取。 */
 export const AUTHORITY_PG_AUDIT_HEAD = `CREATE OR REPLACE FUNCTION taric_audit_head() RETURNS TABLE(next_seq BIGINT, prev_hash TEXT) LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT COALESCE(MAX(events.commit_seq),0)+1, (SELECT e.hash FROM events e ORDER BY e.commit_seq DESC LIMIT 1) FROM events $fn$;`;
@@ -408,4 +480,11 @@ BEGIN
 END $fn$;`;
 
 /** PostgreSQL：definer 函数先行；触发器回填 tenant_id 并禁止篡改/换绑；每张覆盖表强制 RLS 按会话租户读写双向过滤。 */
-export const AUTHORITY_PG_TENANT_LAYOUT = [AUTHORITY_PG_MIGRATOR_BYPASS, AUTHORITY_PG_TENANT_DEFINERS, ...TENANT_TRIGGER_TABLES.map(pgTenantLayout), ...TENANT_POLICY_ONLY_TABLES.map(pgTenantPolicy), AUTHORITY_PG_AUDIT_HEAD].join("\n");
+export const AUTHORITY_PG_TENANT_LAYOUT = [
+  AUTHORITY_PG_MIGRATOR_BYPASS,
+  // engagement 绑定解析函数先于全部触发器函数；父租户解析函数各自紧跟在父表布局之后（创建时校验列引用）
+  AUTHORITY_PG_TENANT_DEFINERS.split("\n")[0]!,
+  ...TENANT_TRIGGER_TABLES.flatMap((table) => [pgTenantLayout(table), ...Object.keys(PG_JOIN_TENANT_DEFINERS).includes(table) ? [PG_JOIN_TENANT_DEFINERS[table]!] : []]),
+  ...TENANT_POLICY_ONLY_TABLES.map(pgTenantPolicy),
+  AUTHORITY_PG_AUDIT_HEAD,
+].join("\n");

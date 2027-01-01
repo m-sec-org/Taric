@@ -1,7 +1,7 @@
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { AuthorityStore, type ReadSnapshot, type TrustLevel } from "./store.js";
 import { PostgresAuthorityDriver, quotePostgresSchema, type PostgresQueryable, type PostgresQueryResult } from "./sql-driver.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingAuditObservationsLayout, missingObserverAuditStateLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, AUTHORITY_PG_TENANT_LAYOUT, AUTHORITY_TENANT_TABLES } from "./sql-schema.js";
+import { AUTHORITY_PG_METADATA_GUARD, AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, missingAuditObservationsLayout, missingObserverAuditStateLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, AUTHORITY_PG_TENANT_LAYOUT, AUTHORITY_TENANT_TABLES } from "./sql-schema.js";
 import { compatibilityDiagnosticDetails, ContractValidationError, type CompatibilityDiagnosticDetails } from "./validation.js";
 import { uuidv7 } from "./identity.js";
 import { AUTHORITY_RUNTIME_SCENARIOS, runAuthorityRuntimeConformance, runtimeConformancePassed, type AuthorityBackendMethod, type AuthorityRuntimeConformance, type AuthorityRuntimeScenario } from "./storage-contract.js";
@@ -43,6 +43,9 @@ export interface PostgresRuntimeReadiness {
     watermarks?: { committed_seq: number; projected_seq: number; indexed_seq: number };
     /** FORCE RLS 只约束非 owner 且无 BYPASSRLS 的角色；连接角色若拥有覆盖表或可绕过 RLS，运行时一律拒绝启用。 */
     runtime_role: { owned_tenant_tables: readonly string[]; superuser: boolean; bypassrls: boolean };
+    /** SP-6：覆盖清单中任一表未 ENABLE + FORCE RLS，或 metadata 不可变键触发器缺失/停用，运行时一律拒绝启用。 */
+    tenant_rls: { unforced_tables: readonly string[] };
+    metadata_guard: boolean;
   };
   domains: readonly {
     id: AuthorityRuntimeScenario; missing_methods: readonly AuthorityBackendMethod[];
@@ -101,7 +104,7 @@ export const POSTGRES_SCHEMA_NAME = "taric";
 /** Offline SQL is derived from the same versioned layout used by the drivers. */
 export const POSTGRES_MIGRATIONS: readonly { version: string; sql: string }[] = Object.freeze([{
   version: AUTHORITY_SQL_SCHEMA_VERSION,
-  sql: `CREATE SCHEMA IF NOT EXISTS taric; SET search_path TO taric,pg_catalog;\n${AUTHORITY_SQL_TABLES.replace("commit_seq INTEGER PRIMARY KEY AUTOINCREMENT", "commit_seq BIGINT PRIMARY KEY").replace("id INTEGER PRIMARY KEY AUTOINCREMENT", "id BIGSERIAL PRIMARY KEY").replace("snapshot_seq INTEGER PRIMARY KEY AUTOINCREMENT", "snapshot_seq BIGSERIAL PRIMARY KEY").replace("body_compressed BLOB NULL", "body_compressed BYTEA NULL")}\nALTER TABLE artifact_history_index ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', normalized_text)) STORED;\nCREATE INDEX IF NOT EXISTS artifact_history_index_fts ON artifact_history_index USING GIN(search_vector);\n${AUTHORITY_SQL_INDEXES}\n${AUTHORITY_PG_TENANT_LAYOUT}\n${AUTHORITY_SQL_INITIAL_METADATA.map(([key, value]) => `INSERT INTO metadata(key,value) VALUES('${key}','${value}') ON CONFLICT(key) DO NOTHING;`).join("\n")}\nINSERT INTO metadata(key,value) VALUES('authority_id',overlay(gen_random_uuid()::text placing '7' from 15 for 1)) ON CONFLICT(key) DO NOTHING;`,
+  sql: `CREATE SCHEMA IF NOT EXISTS taric; SET search_path TO taric,pg_catalog;\n${AUTHORITY_SQL_TABLES.replace("commit_seq INTEGER PRIMARY KEY AUTOINCREMENT", "commit_seq BIGINT PRIMARY KEY").replace("id INTEGER PRIMARY KEY AUTOINCREMENT", "id BIGSERIAL PRIMARY KEY").replace("snapshot_seq INTEGER PRIMARY KEY AUTOINCREMENT", "snapshot_seq BIGSERIAL PRIMARY KEY").replace("body_compressed BLOB NULL", "body_compressed BYTEA NULL")}\nALTER TABLE artifact_history_index ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', normalized_text)) STORED;\nCREATE INDEX IF NOT EXISTS artifact_history_index_fts ON artifact_history_index USING GIN(search_vector);\n${AUTHORITY_SQL_INDEXES}\n${AUTHORITY_PG_TENANT_LAYOUT}\n${AUTHORITY_SQL_INITIAL_METADATA.map(([key, value]) => `INSERT INTO metadata(key,value) SELECT '${key}','${value}' WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE key='${key}');`).join("\n")}\nINSERT INTO metadata(key,value) SELECT 'authority_id',overlay(gen_random_uuid()::text placing '7' from 15 for 1) WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE key='authority_id');\n${AUTHORITY_PG_METADATA_GUARD}`,
 }]);
 type SnapshotOptions = { asOf?: number; trustLevel?: TrustLevel; includeCandidates?: boolean; readTime?: string };
 
@@ -131,7 +134,9 @@ export class PostgresAuthorityStore extends AuthorityStore {
     let missingAuditObsLayout: string[] = [];
     let missingAuditStateLayout: string[] = [];
     let missingTenantColumns: string[] = [];
-    let health: PostgresRuntimeReadiness["health"] = { available: false, schema_valid: false, fencing: false, runtime_role: { owned_tenant_tables: [], superuser: false, bypassrls: false } };
+    let unforcedRlsTables: string[] = [];
+    let metadataGuard = false;
+    let health: PostgresRuntimeReadiness["health"] = { available: false, schema_valid: false, fencing: false, runtime_role: { owned_tenant_tables: [], superuser: false, bypassrls: false }, tenant_rls: { unforced_tables: [] }, metadata_guard: false };
     try {
       await this.driver.inspect(async (client) => {
         const shape = await client.query<{ table_name: string; column_name: string; data_type?: string }>("SELECT table_name,column_name,data_type FROM information_schema.columns WHERE table_schema=$1", [this.driver.schema]);
@@ -162,7 +167,17 @@ export class PostgresAuthorityStore extends AuthorityStore {
         const role = (await client.query<{ rolsuper: boolean; rolbypassrls: boolean }>("SELECT rolsuper,rolbypassrls FROM pg_catalog.pg_roles WHERE rolname=current_user")).rows[0];
         const owned = await client.query<{ relname: string }>("SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_roles r ON r.oid=c.relowner WHERE c.relnamespace=$1::regnamespace AND r.rolname=current_user AND c.relname=ANY($2)", [this.driver.schema, [...AUTHORITY_TENANT_TABLES]]);
         if (!role) throw new Error("PostgreSQL runtime role is not resolvable");
-        health = { available: true, schema_valid, fencing, read_seq: watermarks?.committed_seq, watermarks, runtime_role: { owned_tenant_tables: owned.rows.map((row) => row.relname).sort(), superuser: role.rolsuper === true, bypassrls: role.rolbypassrls === true } };
+        // SP-6：全部覆盖表必须 ENABLE + FORCE ROW LEVEL SECURITY；metadata 不可变键触发器必须存在且启用（O = 默认启用，A = always）。
+        const rlsRows = await client.query<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+          "SELECT c.relname,c.relrowsecurity,c.relforcerowsecurity FROM pg_catalog.pg_class c WHERE c.relnamespace=$1::regnamespace AND c.relname=ANY($2)", [this.driver.schema, [...AUTHORITY_TENANT_TABLES]],
+        );
+        const rlsByTable = new Map(rlsRows.rows.map((row) => [row.relname, row] as const));
+        unforcedRlsTables = AUTHORITY_TENANT_TABLES.filter((table) => rlsByTable.get(table)?.relrowsecurity !== true || rlsByTable.get(table)?.relforcerowsecurity !== true);
+        const guardRows = await client.query<{ tgenabled: string }>(
+          "SELECT t.tgenabled FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace=$1::regnamespace AND c.relname='metadata' AND t.tgname='metadata_immutable_guard' AND NOT t.tgisinternal", [this.driver.schema],
+        );
+        metadataGuard = guardRows.rows.some((row) => row.tgenabled === "O" || row.tgenabled === "A");
+        health = { available: true, schema_valid, fencing, read_seq: watermarks?.committed_seq, watermarks, runtime_role: { owned_tenant_tables: owned.rows.map((row) => row.relname).sort(), superuser: role.rolsuper === true, bypassrls: role.rolbypassrls === true }, tenant_rls: { unforced_tables: unforcedRlsTables }, metadata_guard: metadataGuard };
       });
     } catch { unavailable = true; }
     const domains = AUTHORITY_RUNTIME_SCENARIOS.map((id) => {
@@ -173,8 +188,8 @@ export class PostgresAuthorityStore extends AuthorityStore {
       return { id, missing_methods, missing_tables, missing_columns, persistence_shape: missing_methods.length || missing_tables.length || missing_columns.length ? "missing" as const : "available" as const, runtime_evidence: evidence?.passed ? "passed" as const : report ? "failed" as const : "missing" as const };
     });
     const privileged = health.runtime_role.owned_tenant_tables.length > 0 || health.runtime_role.superuser || health.runtime_role.bypassrls;
-    const healthy = health.available && health.schema_valid && health.fencing && !missingSelectionLayout.length && !missingAuditObsLayout.length && !missingAuditStateLayout.length && !missingTenantColumns.length && !privileged && domains.every((domain) => domain.persistence_shape === "available");
-    const missingRuntimeColumns = [...missingSelectionLayout, ...missingAuditObsLayout, ...missingAuditStateLayout, ...missingTenantColumns, ...domains.flatMap((domain) => domain.missing_columns)].slice(0, 32);
+    const healthy = health.available && health.schema_valid && health.fencing && !missingSelectionLayout.length && !missingAuditObsLayout.length && !missingAuditStateLayout.length && !missingTenantColumns.length && !unforcedRlsTables.length && metadataGuard && !privileged && domains.every((domain) => domain.persistence_shape === "available");
+    const missingRuntimeColumns = [...missingSelectionLayout, ...missingAuditObsLayout, ...missingAuditStateLayout, ...missingTenantColumns, ...unforcedRlsTables.map((table) => `${table}.force_rls`), ...(metadataGuard ? [] : ["metadata.immutable_guard"]), ...domains.flatMap((domain) => domain.missing_columns)].slice(0, 32);
     const compatibility = !health.available ? undefined : !health.schema_valid
       ? compatibilityDiagnosticDetails({ backend: "postgresql", expected: { schema_version: SCHEMA_VERSION, storage_format: AUTHORITY_SQL_SCHEMA_VERSION, authority_id: "uuidv7" }, observed: observedMetadata, failed_marker: observedMetadata.schema_version !== SCHEMA_VERSION ? "metadata.schema_version" : observedMetadata.storage_format !== AUTHORITY_SQL_SCHEMA_VERSION ? "metadata.storage_format" : "metadata.authority_id" })
       : !health.fencing

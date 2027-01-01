@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { uuidv7 } from "./identity.js";
 import { SCHEMA_VERSION } from "@taric/schemas";
 import { compatibilityDiagnosticDetails, ContractValidationError } from "./validation.js";
-import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingAuditObservationsLayout, missingObserverAuditStateLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, PG_TENANT_SESSION_SETTING, sqliteTenantLayoutStatements } from "./sql-schema.js";
+import { AUTHORITY_SQL_TABLES, AUTHORITY_SQL_INDEXES, AUTHORITY_SQL_INITIAL_METADATA, AUTHORITY_SQL_SCHEMA_VERSION, AUTHORITY_PG_METADATA_GUARD, AUTHORITY_PG_TENANT_LAYOUT, assertSqliteTenantBindingsComplete, missingAuditObservationsLayout, missingObserverAuditStateLayout, missingPlannerAuthorizationSelectionLayout, missingTenantLayout, PG_TENANT_SESSION_SETTING, sqliteTenantLayoutStatements } from "./sql-schema.js";
 import { currentTenantContext } from "./ez-buddy/tenant.js";
 
 /** Bun 运行时没有 node:sqlite 内置模块：延迟到构造 node 驱动时才加载，
@@ -278,8 +278,10 @@ export class PostgresAuthorityDriver implements AuthoritySqlDriver {
         await client.query("CREATE INDEX IF NOT EXISTS artifact_history_index_fts ON artifact_history_index USING GIN(search_vector)");
         await client.query(AUTHORITY_SQL_INDEXES);
         await client.query(AUTHORITY_PG_TENANT_LAYOUT);
-        for (const [key, value] of AUTHORITY_SQL_INITIAL_METADATA) await client.query("INSERT INTO metadata(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING", [key, value]);
-        await client.query("INSERT INTO metadata(key,value) VALUES('authority_id',$1) ON CONFLICT(key) DO NOTHING", [uuidv7()]);
+        // 元数据种子按“键不存在才插入”执行（不是 ON CONFLICT DO NOTHING）：BEFORE INSERT 触发器先于冲突判定触发，武装后的守卫会拒绝重跑的种子
+        for (const [key, value] of AUTHORITY_SQL_INITIAL_METADATA) await client.query("INSERT INTO metadata(key,value) SELECT $1,$2 WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE key=$1)", [key, value]);
+        await client.query("INSERT INTO metadata(key,value) SELECT 'authority_id',$1 WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE key='authority_id')", [uuidv7()]);
+        await client.query(AUTHORITY_PG_METADATA_GUARD);
       } else {
         const prior = await client.query<{ table_name: string; column_name: string; data_type: string }>("SELECT table_name,column_name,data_type FROM information_schema.columns WHERE table_schema=$1", [this.schema]);
         const metadata = prior.rows.some((row) => row.table_name === "metadata" && row.column_name === "value" && row.data_type === "text");
