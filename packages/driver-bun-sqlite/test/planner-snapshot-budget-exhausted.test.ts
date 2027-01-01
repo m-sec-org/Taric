@@ -44,9 +44,10 @@ test("budgetExhaustedForNewSolver：作业上限被设成几乎整个授权账�
   // 已结算作业的实际消耗成为参考成本后：剩余不足以支付一次这样的任务时才为 true
   const nearlyEmpty = budgetItem("authorization:solver-a", engagementId, big, { tokens: 15_650_000, bytes: 95_600_000, costMicros: 78_600_000 });
   expect(budgetExhaustedForNewSolver([root, nearlyEmpty, settledJob("1")], solverRefs, engagementId)).toBe(true);
-  // 仍在运行（有预留）的作业不算已结算，不提供参考成本；此时沿用上限口径
+  // 仍在运行（有预留）的作业不算已结算，不提供参考成本；没有已结算作业时按最小任务预算下限判断，余额充足即为未耗尽
   const running = { ...budgetItem("job:2", "authorization:solver-a", { tokens: 15_992_752, bytes: 99_974_800, costMicros: 79_991_952 }, { tokens: 100_000, bytes: 1_000_000, costMicros: 300_000 }), value: { ...budgetItem("job:2", "authorization:solver-a", { tokens: 15_992_752, bytes: 99_974_800, costMicros: 79_991_952 }).value, consumed: { tokens: 100_000, bytes: 1_000_000, costMicros: 300_000 }, reserved: { tokens: 500_000, bytes: 5_000_000, costMicros: 1_500_000 } } };
-  expect(budgetExhaustedForNewSolver([root, account, running], solverRefs, engagementId)).toBe(true);
+  expect(budgetExhaustedForNewSolver([root, account, running], solverRefs, engagementId)).toBe(false);
+  expect(budgetExhaustedForNewSolver([root, nearlyEmpty, running], solverRefs, engagementId)).toBe(true);
 });
 
 test("budgetExhaustedForNewSolver：没有作业预算账户时，参考成本取授权账户被已完成 Solver 作业消耗的平均单任务成本", () => {

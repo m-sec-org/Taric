@@ -497,6 +497,9 @@ async function page(tx: EbTransaction, principal: EbPrincipal, header: PlannerSn
   return result;
 }
 
+/** 启动一个新的 Solver 任务至少需要的预算（与 EZ-Buddy Planner 提示词里给 adaptive 分派的建议下限一致）。 */
+export const MIN_SOLVER_TASK_COST = Object.freeze({ tokens: 500_000, bytes: 8_000_000, costMicros: 1_000_000 });
+
 /**
  * 权威预算信号 `budgetExhaustedForNewSolver`：以冻结的预算账户判断是否已无法再启动一个 Solver 任务。
  * 参考成本取“最便宜的可行 Solver 任务”= 历史 Solver 任务分配与 Solver 授权预算中的最小值（避免把“还能跑小任务”误判为耗尽）；
@@ -519,6 +522,9 @@ export function budgetExhaustedForNewSolver(items: readonly PlannerSnapshotItem[
     .map(item => item.value as unknown as { kind: string; status: string; processingAuthorizationRef: string | null })
     .filter(job => job.kind === "solver" && job.status === "completed" && job.processingAuthorizationRef === authorizationRef).length;
   const referenceCosts = [
+    // 下限：Planner 提示词建议的最小 Solver 任务预算（tokens 50 万、bytes 800 万）。授权上限只是封顶，不是任务成本：
+    // 只按上限比较会在任何消耗之后都判定耗尽（实跑中剩余约 90% 时信号仍为 true）。
+    MIN_SOLVER_TASK_COST,
     ...solverAccounts.map(account => account.limits),
     ...solverJobs.map(account => account.limits),
     ...solverJobs.filter(account => settled(account.reserved)).map(account => account.consumed),
