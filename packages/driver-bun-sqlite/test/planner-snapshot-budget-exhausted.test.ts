@@ -28,6 +28,27 @@ const budgetItem = (accountId: string, parentId: string | null, limits: { tokens
 const FULL = { tokens: 1000, bytes: 10000, costMicros: 10000 };
 const consume = (tokens: number) => ({ tokens, bytes: 0, costMicros: 0 });
 
+test("budgetExhaustedForNewSolver：作业上限被设成几乎整个授权账户时，参考成本取已结算 Solver 作业的实际消耗，不误判为耗尽", () => {
+  // 2027-01-01 实跑形态：Solver 授权 16M token / 100MB / 80M 费用，每个作业的上限≈整个账户，实际消耗约 40 万 token
+  const engagementId = "eng-1";
+  const solverRefs = new Set(["solver-a"]);
+  const big = { tokens: 16_000_000, bytes: 100_000_000, costMicros: 80_000_000 };
+  const root = budgetItem(engagementId, null, big, { tokens: 1_600_000, bytes: 6_200_000, costMicros: 2_100_000 });
+  const account = budgetItem("authorization:solver-a", engagementId, big, { tokens: 1_535_000, bytes: 4_770_000, costMicros: 1_630_000 });
+  const settledJob = (id: string) => ({
+    ...budgetItem(`job:${id}`, "authorization:solver-a", { tokens: 15_992_752, bytes: 99_974_800, costMicros: 79_991_952 }, { tokens: 400_000, bytes: 4_640_000, costMicros: 1_470_000 }),
+  value: { ...budgetItem(`job:${id}`, "authorization:solver-a", { tokens: 15_992_752, bytes: 99_974_800, costMicros: 79_991_952 }, { tokens: 400_000, bytes: 4_640_000, costMicros: 1_470_000 }).value, reserved: { tokens: 0, bytes: 0, costMicros: 0 } },
+  });
+  // 旧逻辑：参考成本 = min(授权上限, 作业上限) ≈ 整个账户 → 任何消耗后都为 true
+  expect(budgetExhaustedForNewSolver([root, account, settledJob("1")], solverRefs, engagementId)).toBe(false);
+  // 已结算作业的实际消耗成为参考成本后：剩余不足以支付一次这样的任务时才为 true
+  const nearlyEmpty = budgetItem("authorization:solver-a", engagementId, big, { tokens: 15_650_000, bytes: 95_600_000, costMicros: 78_600_000 });
+  expect(budgetExhaustedForNewSolver([root, nearlyEmpty, settledJob("1")], solverRefs, engagementId)).toBe(true);
+  // 仍在运行（有预留）的作业不算已结算，不提供参考成本；此时沿用上限口径
+  const running = { ...budgetItem("job:2", "authorization:solver-a", { tokens: 15_992_752, bytes: 99_974_800, costMicros: 79_991_952 }, { tokens: 100_000, bytes: 1_000_000, costMicros: 300_000 }), value: { ...budgetItem("job:2", "authorization:solver-a", { tokens: 15_992_752, bytes: 99_974_800, costMicros: 79_991_952 }).value, consumed: { tokens: 100_000, bytes: 1_000_000, costMicros: 300_000 }, reserved: { tokens: 500_000, bytes: 5_000_000, costMicros: 1_500_000 } } };
+  expect(budgetExhaustedForNewSolver([root, account, running], solverRefs, engagementId)).toBe(true);
+});
+
 test("budgetExhaustedForNewSolver：参考成本取历史 Solver 分配与授权预算的最小值，某个 Solver 授权链仍有余额即可启动", () => {
   const engagementId = "eng-1";
   const solverRefs = new Set(["solver-a", "solver-b"]);

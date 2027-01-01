@@ -509,14 +509,21 @@ export function budgetExhaustedForNewSolver(items: readonly PlannerSnapshotItem[
   const solverAccounts = budgets.filter(account => account.accountId.startsWith("authorization:") && solverAuthorizationRefs.has(account.accountId.slice("authorization:".length)));
   if (!root || solverAccounts.length === 0) return false;
   const solverAccountIds = new Set(solverAccounts.map(account => account.accountId));
+  const solverJobs = budgets.filter(account => account.parentId !== null && solverAccountIds.has(account.parentId));
+  const settled = (amounts: { tokens: number; bytes: number; costMicros: number }): boolean => amounts.tokens === 0 && amounts.bytes === 0 && amounts.costMicros === 0;
+  // 已结算（无预留）且有实际消耗的 Solver 作业提供“真实任务成本”：作业上限可能被设成几乎整个授权账户，
+  // 只按上限取参考成本会把“还能跑任务”误判为耗尽（实跑中每个作业上限≈整个账户，信号在首个作业后恒为 true，Planner 因此死锁）。
   const referenceCosts = [
     ...solverAccounts.map(account => account.limits),
-    ...budgets.filter(account => account.parentId !== null && solverAccountIds.has(account.parentId)).map(account => account.limits),
+    ...solverJobs.map(account => account.limits),
+    ...solverJobs.filter(account => settled(account.reserved)).map(account => account.consumed),
   ];
+  // 各维度取正数最小值：已结算作业在某一维度消耗为 0 只表示没有数据，不代表该维度免费
+  const minPositive = (values: number[]) => { const candidates = values.filter(value => value > 0); return candidates.length ? Math.min(...candidates) : 0; };
   const reference = {
-    tokens: Math.min(...referenceCosts.map(cost => cost.tokens)),
-    bytes: Math.min(...referenceCosts.map(cost => cost.bytes)),
-    costMicros: Math.min(...referenceCosts.map(cost => cost.costMicros)),
+    tokens: minPositive(referenceCosts.map(cost => cost.tokens)),
+    bytes: minPositive(referenceCosts.map(cost => cost.bytes)),
+    costMicros: minPositive(referenceCosts.map(cost => cost.costMicros)),
   };
   const fits = (account: PlannerSnapshotBudget) => (["tokens", "bytes", "costMicros"] as const).every(key => account.limits[key] - account.consumed[key] - account.reserved[key] >= reference[key]);
   return !solverAccounts.some(account => fits(account) && fits(root));
