@@ -37,6 +37,8 @@ export type PlannerAdaptiveBatchShard = {
   modelProfileRef?: string;
   forkSource?: PlannerContextForkSource;
   positiveTargetCellRefs?: string[];
+  /** 本次分片要验证的 Authority 威胁假设（至多 4 个，必须已由 eb.hypothesis.sync 落在当前项目）。 */
+  hypothesisNodeIds?: string[];
 };
 export type PlannerAdaptiveBatchShardEffect = {
   shardIndex: number;
@@ -76,6 +78,7 @@ export type PlannerDecisionContent = { scratchpadUpdate?: PlannerScratchpadUpdat
       modelProfileRef?: string;
       forkSource?: PlannerContextForkSource;
       positiveTargetCellRefs?: string[];
+      hypothesisNodeIds?: string[];
     }
   | {
       kind: "dispatch_adaptive_batch";
@@ -203,7 +206,7 @@ export type PlannerSnapshotItem = { domain: "scope"; id: string; value: PlannerS
 export type PlannerCoverageProof = { manifestRef: string; manifestDigest: string; readSeq: number; snapshotDigest: string; expectedCount: number; domainCount: number; returnedCount: number; expectedComplete: boolean; manifestBindingVerified: boolean; missingComplete: boolean; missingCount: number; unexpectedCount: number; complete: boolean; truncated: boolean };
 /** 有界只读态势建议简报：纳入快照证据摘要（snapshotDigest）与冻结提示词，严格排除出 semanticDigest 防自唤醒。digest = sha256(canonicalJson(content))。 */
 export type AdvisoryBriefPayload = { digest: string; maxBytes: number; content: string };
-export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number; board: number; candidate: number; lead: number; collab_board?: number; roster?: number; action_summary?: number; history_summary?: number; provider_summary?: number  }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: []; advisoryBrief?: AdvisoryBriefPayload; scratchpad?: PlannerScratchpadPayload; snapshotDigest: string; semanticDigest: string ; budgetExhaustedForNewSolver?: boolean };
+export type PlannerSnapshotHeader = { version: "eb.planner.snapshot/1"; snapshotId: string; engagementId: string; principalId: string; principalRole: "host"; managerEpoch: number; executionGeneration: number; controlRevision: number; productRevision: number; scopeRevision: string; planRevision: string; authoritySeq: number; createdAt: string; processingAuthorizationRef: string; policyDigest: string; totals: { scope: number; plan: number; asset: number; test_item: number; coverage: number; assignment: number; job: number; run: number; effect: number; action: number; provider: number; review: number; budget: number; history: number; board: number; candidate: number; lead: number; collab_board?: number; roster?: number; action_summary?: number; history_summary?: number; provider_summary?: number  }; totalItems: number; coverageProof: PlannerCoverageProof; unsupported: []; advisoryBrief?: AdvisoryBriefPayload; scratchpad?: PlannerScratchpadPayload; snapshotDigest: string; semanticDigest: string ; budgetExhaustedForNewSolver?: boolean; hypothesisClosure?: import("./hypothesis.js").EbHypothesisClosure };
 export type EbPlannerSnapshotResult = { header: PlannerSnapshotHeader; items: (PlannerSnapshotItem)[]; offset: number; complete: boolean; nextCursor?: string };
 export type PlannerDecision = { version: 1; requestId: string; engagementId: string; expectedRevision: number; snapshotDigest: string; scopeRevision: string; planRevision: string; policyDigest: string } & PlannerDecisionContent;
 export type EbPlannerSnapshotRequest = { engagementId: string; mode: "create"; requestId: string; processingAuthorizationRef: string; policyDigest: string; limit: number; advisoryBrief?: AdvisoryBriefPayload } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; cursor: string } | { engagementId: string; mode: "read"; snapshotId: string; snapshotDigest: string; limit: number };

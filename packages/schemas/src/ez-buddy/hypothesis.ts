@@ -30,6 +30,9 @@ export type EbHypothesisSyncResult = {
   releasedNodeIds: string[];
 };
 
+/** 分派清单中冻结的假设验证简报：由 Authority 在 createAssignment 之前注入，验收项 id 指向追加的 criterion:N。 */
+export type EbHypothesisBrief = { nodeId: string; strideCategory: string; title: string; criterionItemIds: string[] };
+
 export type EbHypothesisItem = {
   nodeId: string;
   strideCategory: string;

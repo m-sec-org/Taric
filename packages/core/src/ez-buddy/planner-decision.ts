@@ -1,7 +1,7 @@
 import { contextChainDigests } from "./history.js";
 import type { EbPrincipal, EbTaskManifest, JsonObject, JsonValue, PerAssignmentSoftCap, PlannerAdaptiveBatchShard, PlannerContextForkSource, PlannerJobInput, PlannerSnapshotHeader, PlannerSnapshotItem, PlannerCommitRequest, PlannerProgressRequest, PlannerQueryRequest, PlannerDecisionContent, PlannerModelEvidence } from "@taric/schemas";
 import { retireCancelledAssignment } from "./finding-candidates.js";
-import { releaseHypothesisActiveAssignment } from "./hypotheses.js";
+import { activateHypothesesForMaterializedAssignment, activeHypothesisNodeIdsForAssignment, assertKnownHypothesisNodeIds, enrichAdaptiveManifestWithHypotheses, releaseHypothesisActiveAssignment } from "./hypotheses.js";
 import { validateContract, ContractValidationError as DomainError } from "../validation.js";
 import { uuidv7 } from "../identity.js";
 import { scopeTargetContains } from "../scope-revision.js";
@@ -709,7 +709,9 @@ export async function commitPlannerDecision(
     );
     const deadlineAt = new Date(Math.min(...[context.plan.budgets.deadlineAt, context.scope.validUntil!, context.solver.expiresAt, input.deadlineAt].map(Date.parse))).toISOString();
     const credentialRefs = context.scope.credentialUseRule.mode === "named_refs_only" ? [...context.scope.credentialUseRule.allowedRefs] : [];
-    const taskManifest = buildAdaptiveTaskManifest(sortedAssetScope, content, coverage.manifestRef, credentialRefs);
+    // 假设验证在 createAssignment 之前注入清单（input_digest 一次绑定）；未知假设在派发前拒绝
+    await assertKnownHypothesisNodeIds(tx.sql, principal.engagementId, content.hypothesisNodeIds ?? [], reject);
+    const taskManifest = await enrichAdaptiveManifestWithHypotheses(tx.sql, principal.engagementId, buildAdaptiveTaskManifest(sortedAssetScope, content, coverage.manifestRef, credentialRefs), content.hypothesisNodeIds);
     const assignment = await createAssignment(tx, principal, {
       engagementId: principal.engagementId,
       requestId: `planner:adaptive:${job.job_id}`,
@@ -796,7 +798,7 @@ export async function commitPlannerDecision(
       // 未指定 rosterName 的分片按 groupSlug 顺序命名；sliceBrief 可覆盖工作组 directiveBrief
       const rosterName = entry.shard.rosterName ?? `${content.groupSlug}-${idx + 1}`;
       const shardWithIdentity = { ...entry.shard, rosterName, ...(entry.shard.sliceBrief !== undefined ? { directiveBrief: entry.shard.sliceBrief } : {}) };
-      const taskManifest = buildAdaptiveTaskManifest(entry.sortedAssetScope, shardWithIdentity, coverage.manifestRef, credentialRefs, content.workGroupId, { groupSlug: content.groupSlug, completionMode: content.completionMode });
+      const taskManifest = await enrichAdaptiveManifestWithHypotheses(tx.sql, principal.engagementId, buildAdaptiveTaskManifest(entry.sortedAssetScope, shardWithIdentity, coverage.manifestRef, credentialRefs, content.workGroupId, { groupSlug: content.groupSlug, completionMode: content.completionMode }), entry.shard.hypothesisNodeIds);
       const dispatchState: "queued_ready" | "capacity_deferred" = idx < availableSlots ? "queued_ready" : "capacity_deferred";
       const assignment = await createAssignment(tx, principal, {
         engagementId: principal.engagementId,
@@ -1045,6 +1047,10 @@ export async function commitPlannerDecision(
     const handedOff = await tx.sql.run("UPDATE eb_assignments SET phase='handed_off',revision=revision+1 WHERE engagement_id=? AND assignment_id=? AND revision=? AND phase='awaiting_planner'", principal.engagementId, predecessor.assignment_id, predecessor.revision);
     if (handedOff.changes !== 1) reject("continuation前身分派移交CAS失败");
     await retireCancelledAssignment(tx, principal.engagementId, predecessor.assignment_id, `continuation_handed_off:${successor.assignmentId}`);
+    // 无条件继承：前身当前绑定的 verifying 假设（无论清单是否声明）全部转到后继分派，再把前身移出活动分派；后续 sync 自愈不会误判为终态
+    const inheritedHypothesisNodeIds = [...new Set([...(oldManifest.hypothesisNodeIds ?? []), ...(await activeHypothesisNodeIdsForAssignment(tx.sql, principal.engagementId, predecessor.assignment_id))])].sort();
+    await activateHypothesesForMaterializedAssignment(tx.sql, principal.engagementId, String(successor.assignmentId), inheritedHypothesisNodeIds);
+    await releaseHypothesisActiveAssignment(tx.sql, principal.engagementId, predecessor.assignment_id);
     await autoDeferExhaustedLeads(tx, principal, predecessor.assignment_id);
     await tx.sql.run("INSERT INTO eb_assignment_continuations(engagement_id,predecessor_assignment_id,predecessor_job_id,predecessor_run_id,successor_assignment_id,successor_job_id,review_case_id,snapshot_hash,decision_id,missing_item_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", principal.engagementId, predecessor.assignment_id, predecessor.job_id, fence.runId, successor.assignmentId, successor.jobId, content.reviewCaseId, review.snapshot_hash, decisionId, canonicalJson(json(content.missingItemIds)), await tx.sql.now());
     // 带检查点的续跑同时登记为接力（全部 20 列）：宿主按 successorJobId 回读 resume 绑定并经 eb.checkpoint.get 读取该检查点的历史上下文

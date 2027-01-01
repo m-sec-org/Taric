@@ -1,5 +1,5 @@
 import type {
-  EbHypothesisCandidate, EbHypothesisItem, EbHypothesisQueryRequest, EbHypothesisQueryResult, EbHypothesisStatus, EbHypothesisSyncRequest, EbHypothesisSyncResult,
+  EbHypothesisCandidate, EbHypothesisClosure, EbHypothesisItem, EbHypothesisQueryRequest, EbHypothesisQueryResult, EbHypothesisStatus, EbHypothesisSyncRequest, EbHypothesisSyncResult,
   EbPrincipal, JsonObject,
 } from "@taric/schemas";
 import { ContractValidationError as DomainError } from "../validation.js";
@@ -69,6 +69,52 @@ async function transition(sql: Sql, row: HypothesisRow, next: HypothesisState, n
     next.status, JSON.stringify(uniqueSorted(next.activeAssignmentIds)), JSON.stringify(uniqueSorted(next.evidenceRefs)), next.boundaryNote, next.lastScopeRevision, now,
     next.strideCategory ?? row.stride_category, next.title ?? row.title, row.engagement_id, row.node_id,
   );
+}
+
+/** 假设收敛计数（全项目按状态），供 Planner 快照 header 与只读查询共用。 */
+export async function hypothesisClosureOf(sql: Sql, engagementId: string): Promise<EbHypothesisClosure> {
+  const closure: EbHypothesisClosure = { untested: 0, verifying: 0, confirmed: 0, refutedWithBoundary: 0, outOfScope: 0 };
+  for (const row of await sql.all<{ status: EbHypothesisStatus; value: number }>("SELECT status,COUNT(*) AS value FROM eb_threat_hypotheses WHERE engagement_id=? GROUP BY status", engagementId)) {
+    closure[CLOSURE_KEY[row.status]] = Number(row.value);
+  }
+  return closure;
+}
+
+/** 当前把某分派记为活动分派的 verifying 假设节点（continuation 无条件继承用）。 */
+export async function activeHypothesisNodeIdsForAssignment(sql: Sql, engagementId: string, assignmentId: string): Promise<string[]> {
+  const rows = await sql.all<HypothesisRow>("SELECT * FROM eb_threat_hypotheses WHERE engagement_id=? AND status='verifying'", engagementId);
+  return uniqueSorted(rows.filter(row => parseIds(row.active_assignment_ids).includes(assignmentId)).map(row => row.node_id));
+}
+
+/** 规划决策引用的假设必须已知：在派发前拒绝未知节点，而不是等 createAssignment 之后才失败。 */
+export async function assertKnownHypothesisNodeIds(sql: Sql, engagementId: string, nodeIds: readonly string[], reject: (message: string) => never): Promise<void> {
+  if (!nodeIds.length) return;
+  const known = new Set((await rowsFor(sql, engagementId, nodeIds)).map(row => row.node_id));
+  const unknown = nodeIds.filter(nodeId => !known.has(nodeId));
+  if (unknown.length) reject(`假设不存在或不属于当前项目：${unknown.join("、")}`);
+}
+
+/**
+ * 在 createAssignment 之前把假设验证注入分派清单：为每个假设追加 `【假设验证 <nodeId>】<title>` 验收项并冻结 hypothesisBriefs，
+ * 使作业 input_digest 一次绑定（之后不可变）；返回新清单，不改写入参。
+ */
+export async function enrichAdaptiveManifestWithHypotheses<T extends { acceptanceCriteria: string[] }>(sql: Sql, engagementId: string, manifest: T, hypothesisNodeIds?: readonly string[]): Promise<T> {
+  if (!hypothesisNodeIds?.length) return manifest;
+  const nodeIds = uniqueSorted(hypothesisNodeIds);
+  const byNode = new Map((await rowsFor(sql, engagementId, nodeIds)).map(row => [row.node_id, row]));
+  if (byNode.size !== nodeIds.length) throw new DomainError("validation_error", `假设不存在或不属于当前项目：${nodeIds.filter(nodeId => !byNode.has(nodeId)).join("、")}`);
+  const base = manifest.acceptanceCriteria.length;
+  const briefs = nodeIds.map((nodeId, index) => {
+    const row = byNode.get(nodeId)!;
+    return { nodeId, strideCategory: row.stride_category, title: row.title, criterionItemIds: [`criterion:${base + index + 1}`] };
+  });
+  return {
+    ...manifest,
+    acceptanceCriteria: [...manifest.acceptanceCriteria, ...briefs.map(brief => `【假设验证 ${brief.nodeId}】${brief.title}`)],
+    hypothesisNodeIds: nodeIds,
+    hypothesisCriterionItemIds: briefs.map(brief => brief.criterionItemIds[0]!),
+    hypothesisBriefs: briefs,
+  };
 }
 
 /** 分派清单引用的假设必须已由 sync 落在当前项目；验收项 id 必须落在 criterion:1..N 内。 */
@@ -238,9 +284,5 @@ export async function queryHypotheses(tx: EbTransaction, principal: EbPrincipal,
   const rows = await tx.sql.all<HypothesisRow>(`SELECT * FROM eb_threat_hypotheses WHERE ${where} ORDER BY node_id ASC LIMIT ?`, ...values, limit + 1);
   const selected = rows.slice(0, limit);
   const nextCursor = rows.length > limit && selected.length ? cursorFor(readSeq, selected.at(-1)!.node_id) : null;
-  const closure: EbHypothesisQueryResult["closure"] = { untested: 0, verifying: 0, confirmed: 0, refutedWithBoundary: 0, outOfScope: 0 };
-  for (const row of await tx.sql.all<{ status: EbHypothesisStatus; value: number }>("SELECT status,COUNT(*) AS value FROM eb_threat_hypotheses WHERE engagement_id=? GROUP BY status", principal.engagementId)) {
-    closure[CLOSURE_KEY[row.status]] = Number(row.value);
-  }
-  return { engagementId: principal.engagementId, readSeq, count, items: selected.map(item), nextCursor, closure };
+  return { engagementId: principal.engagementId, readSeq, count, items: selected.map(item), nextCursor, closure: await hypothesisClosureOf(tx.sql, principal.engagementId) };
 }

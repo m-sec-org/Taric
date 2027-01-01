@@ -8895,6 +8895,10 @@
         "budgetExhaustedForNewSolver": {
           "type": "boolean",
           "description": "权威预算信号：项目根预算或全部 Solver 授权账户的剩余额度已不足以再启动一个参考成本的 Solver 任务（参考成本取历史 Solver 任务的最大分配，无历史时取 Solver 授权预算）。为 true 时 Planner 应收口产出 seal_ready（完全耗尽时 pause_project），宿主不得越权调用操作员专属暂停。"
+        },
+        "hypothesisClosure": {
+          "$ref": "#/$defs/ebHypothesisClosure",
+          "description": "Authority 威胁假设收敛计数（untested / verifying / confirmed / refutedWithBoundary / outOfScope），供 Planner 封板前判断是否先派发有界假设验证。"
         }
       },
       "required": [
@@ -9343,6 +9347,15 @@
           "minLength": 1,
           "maxLength": 256,
           "pattern": "\\S"
+        },
+        "hypothesisNodeIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
         },
         "positiveTargetCellRefs": {
           "type": "array",
@@ -10425,6 +10438,15 @@
           "minLength": 1,
           "maxLength": 256,
           "pattern": "\\S"
+        },
+        "hypothesisNodeIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
         },
         "positiveTargetCellRefs": {
           "type": "array",
@@ -13201,6 +13223,42 @@
             "claimType",
             "minimumEvidenceRefs"
           ]
+        },
+        "hypothesisBriefs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "nodeId": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "strideCategory": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "title": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "criterionItemIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^criterion:[1-9][0-9]*$"
+                }
+              }
+            },
+            "required": [
+              "nodeId",
+              "strideCategory",
+              "title",
+              "criterionItemIds"
+            ]
+          }
         },
         "hypothesisNodeIds": {
           "type": "array",
@@ -31706,6 +31764,15 @@
         },
         "forkSource": {
           "$ref": "#/$defs/plannerContextForkSource"
+        },
+        "hypothesisNodeIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
         },
         "positiveTargetCellRefs": {
           "type": "array",
