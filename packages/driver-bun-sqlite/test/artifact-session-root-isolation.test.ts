@@ -16,6 +16,8 @@ test("artifact.session.bind 断言 root 严格位于 <contentRoot>/<safeTenant>/
     // 落在 contentRoot 之外、或位于其它项目的前缀下，同样拒绝
     await expect(bind(f, "foreign", join(f.contentRoot, safeTenantSegment(EZ_DEFAULT_TENANT_ID), "other-engagement", "foreign"))).rejects.toMatchObject({ code: "authorization_error" });
     await expect(bind(f, "sibling", join(f.contentRoot, safeTenantSegment(EZ_DEFAULT_TENANT_ID)))).rejects.toMatchObject({ code: "authorization_error" });
+    // 等于项目前缀本身的根也不行：它会与本项目之后的所有会话根重叠
+    await expect(bind(f, "prefix", tenantRoot)).rejects.toMatchObject({ code: "authorization_error" });
     // 项目自己的前缀之下（含更深的子目录）被接受，并记录规范化后的根
     await expect(bind(f, "deep", join(tenantRoot, "executions", "attempt-1"))).resolves.toBeDefined();
     await expect(bind(f, "nested", join(tenantRoot, "sessions", "nested"))).resolves.toBeDefined();

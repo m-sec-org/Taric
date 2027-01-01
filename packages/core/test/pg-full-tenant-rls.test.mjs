@@ -400,6 +400,9 @@ test("PG 全表（含非 eb_ 核心表与补齐 eb_ 表）RLS 隔离：租户 A 
     await assert.rejects(sessionA.query(`DELETE FROM ${s("metadata")} WHERE key='display_sequence'`), /metadata_immutable/, "metadata 不得删行");
     assert.equal((await sessionA.query(`UPDATE ${s("metadata")} SET value='5' WHERE key='display_sequence'`)).rowCount, 1, "display_sequence 必须可更新（store.commit）");
     assert.equal((await sessionA.query(`UPDATE ${s("metadata")} SET value='7' WHERE key='indexed_seq'`)).rowCount, 1, "indexed_seq 必须可更新（updateIndexedWatermark）");
+    // 计数器的新值必须是十进制整数：非数字值会让 authorityDrift 对所有租户报计数器漂移并阻断全部写入
+    await assert.rejects(sessionA.query(`UPDATE ${s("metadata")} SET value='evil' WHERE key='display_sequence'`), /metadata_immutable/, "display_sequence 不得被写成非数字");
+    await assert.rejects(sessionA.query(`UPDATE ${s("metadata")} SET value='-1' WHERE key='indexed_seq'`), /metadata_immutable/, "indexed_seq 不得为负");
     assert.equal((await admin.query(`SELECT value FROM "${schema}".metadata WHERE key='schema_version'`)).rows[0].value, "1.0.0");
 
     // 16. 审计链校验在租户视图下成立：租户只看得到全局链中自己的事件，缺口处经只返回哈希的 definer 核对前驱；
