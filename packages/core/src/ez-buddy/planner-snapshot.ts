@@ -21,7 +21,7 @@ import type { EzBuddyConfiguration } from "./types.js";
 import { syncStateFoldNodes } from "./state-fold.js";
 import { nonTerminalLeadProtection, leadChainStats } from "./leads.js";
 import { assertTenantBinding } from "./tenant.js";
-import { hypothesisClosureOf } from "./hypotheses.js";
+import { healStaleVerifyingHypotheses, hypothesisClosureOf } from "./hypotheses.js";
 import { PLANNER_SCRATCHPAD_MAX_BYTES, readPlannerScratchpadPayload } from "./planner-scratchpad.js";
 
 export { PLANNER_SCRATCHPAD_MAX_BYTES };
@@ -549,6 +549,8 @@ export async function plannerSnapshot(tx: EbTransaction, principal: EbPrincipal,
   const budgetExhausted = budgetExhaustedForNewSolver(items, solverAuthorizationRefs, principal.engagementId);
   // 便签只信任 Authority 表（经规划决定 scratchpadUpdate 写入），不信任客户端入参。
   const scratchpad = await readPlannerScratchpadPayload(tx, principal.engagementId);
+  // 假设收敛计数只信任 Authority 表，且每次新冻结快照都先把陈旧的 verifying 收敛掉（宿主可能因候选集未变而不再 sync）。
+  await healStaleVerifyingHypotheses(tx.sql, principal.engagementId, await tx.sql.now());
   const body: HeaderBody = { version: "eb.planner.snapshot/1", snapshotId: uuidv7(), engagementId: principal.engagementId, principalId: principal.id, principalRole: "host", managerEpoch: control.manager_epoch, executionGeneration: control.execution_generation, controlRevision: control.revision, productRevision: context.product.revision, scopeRevision: context.scope.scopeRevision, planRevision: context.plan.planRevision, authoritySeq: readSeq, createdAt: await tx.sql.now(), processingAuthorizationRef: request.processingAuthorizationRef, policyDigest: request.policyDigest, totals, totalItems: items.length, coverageProof: proof, unsupported: [], budgetExhaustedForNewSolver: budgetExhausted, hypothesisClosure: await hypothesisClosureOf(tx.sql, principal.engagementId), ...(request.advisoryBrief !== undefined ? { advisoryBrief: { digest: request.advisoryBrief.digest, maxBytes: request.advisoryBrief.maxBytes, content: request.advisoryBrief.content } } : {}), ...(scratchpad !== undefined ? { scratchpad } : {}) };
   const header = { ...body, ...plannerSnapshotDigests(body, items, { modelAuditJobIds, modelAuditAuthAccountIds }) };
   await tx.sql.run("INSERT INTO eb_planner_snapshots(snapshot_id,engagement_id,principal_id,header) VALUES(?,?,?,?)", header.snapshotId, principal.engagementId, principal.id, canonicalJson(header));

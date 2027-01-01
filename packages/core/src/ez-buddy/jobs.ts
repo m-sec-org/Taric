@@ -139,7 +139,7 @@ export async function createAssignment(
   tx: EbTransaction,
   principal: EbPrincipal,
   request: EbAssignmentCreateRequest,
-  options?: { skipConcurrencyCheck?: boolean; jobKind?: "solver" | "retester" },
+  options?: { skipConcurrencyCheck?: boolean; jobKind?: "solver" | "retester"; /** continuation 继承前身绑定：verifying 假设随之转移到后继分派，已确认的节点跳过。 */ inheritHypotheses?: boolean },
 ): Promise<JsonObject> {
   const prior = await priorRequest(tx, principal, "eb.assignment.create", request);
   if (prior) return prior;
@@ -168,7 +168,7 @@ export async function createAssignment(
   const assignmentId = uuidv7();
   await tx.sql.run("INSERT INTO eb_assignments(assignment_id,job_id,engagement_id,scope_revision,deadline_at,task_manifest,control_revision,revision) VALUES(?,?,?,?,?,?,?,?)", assignmentId, job.job_id, principal.engagementId, request.scopeRevision, request.deadlineAt, JSON.stringify(request.taskManifest), control.revision, control.revision);
   // 分派物化即绑定清单声明的假设（进入 verifying），不推迟到作业被领取
-  await activateHypothesesForMaterializedAssignment(tx.sql, principal.engagementId, assignmentId, request.taskManifest.hypothesisNodeIds ?? []);
+  await activateHypothesesForMaterializedAssignment(tx.sql, principal.engagementId, assignmentId, request.taskManifest.hypothesisNodeIds ?? [], { inherit: options?.inheritHypotheses === true });
   return rememberRequest(tx, principal, "eb.assignment.create", request, { assignmentId, jobId: job.job_id, workItemId: job.work_item_id, revision: control.revision });
 }
 export async function validateSolverJob(sql: AuthoritySqlDriver, job: JobRow): Promise<AssignmentRow> {

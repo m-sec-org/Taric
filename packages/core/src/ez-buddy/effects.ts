@@ -245,6 +245,8 @@ export async function reconcileExecution(tx: EbTransaction, principal: EbPrincip
         }
         await tx.sql.run("UPDATE eb_review_cases SET phase='manual_review' WHERE review_case_id=? AND engagement_id=?", rev.review_case_id, principal.engagementId);
         await tx.sql.run("UPDATE eb_assignments SET phase='manual_review',revision=revision+1 WHERE assignment_id=? AND engagement_id=?", rev.assignment_id, principal.engagementId);
+        // 与 Reviewer 隔离同口径：转入 manual_review 的分派不再验证假设，立即释放 verifying 绑定
+        await releaseHypothesisActiveAssignment(tx.sql, principal.engagementId, rev.assignment_id);
       }
     }
   }

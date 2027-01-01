@@ -149,3 +149,75 @@ test("stop_assignment 取消与 Reviewer 隔离都立即释放 verifying 假设�
     }
   });
 }, 120_000);
+
+test("物理收口把审核执行转入 manual_review 时释放 verifying 假设（与 Reviewer 隔离同口径）", async () => {
+  await withEbAuthority(async f => {
+    await readyEbAuthority(f);
+    await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host));
+    const r = await readyReview(f, { criteria: CRITERIA, assignment: await createEbAssignment(f, { acceptanceCriteria: CRITERIA, manifestPatch: hypothesisBinding }) });
+    await f.dispatch("eb.review.execution.begin", f.host, { engagementId: f.engagementId, requestId: uuidv7(), executionId: r.input.executionId, execution: r.execution });
+    const { claimEbStop, currentEbManager, physicalProof, signEbPhysical } = await import("../../core/test/helpers/ez-buddy.mjs");
+    const stop = await claimEbStop(f, { execution: r.execution });
+    const reconcile = signEbPhysical("eb.execution.reconcile", {
+      ...await currentEbManager(f), requestId: uuidv7(), fence: r.execution.fence, effectId: stop.target.effectId, claimRef: stop.claim.claimRef,
+      observation: await physicalProof(f, { state: "unbound" }, "absent"), outcome: "cancelled",
+    });
+    expect(await f.dispatch("eb.execution.reconcile", f.host, reconcile)).toMatchObject({ executionTerminal: true });
+    expect((await f.dispatch("eb.assignment.query", f.host, { engagementId: f.engagementId, assignmentId: r.snapshot.assignmentId })).phase).toBe("manual_review");
+    // 分派已转入 manual_review（封板口径的终态）：假设不得以 verifying 滞留
+    for (const node of [SQLI.nodeId, SSRF.nodeId]) {
+      expect(await hypothesis(f, node)).toMatchObject({ status: "untested", activeAssignmentIds: [] });
+    }
+  });
+}, 60_000);
+
+test("manual_review / deadline_exceeded 的活动分派不再算活跃：新冻结快照创建时自愈，sync 同样自愈", async () => {
+  await withEbAuthority(async f => {
+    let staleAssignmentId = "";
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 4, assetCount: 1, async beforeTick(_f, workbench) {
+      await f.dispatch("eb.hypothesis.sync", workbench.host, { engagementId: workbench.engagementId, requestId: uuidv7(), scopeRevision: workbench.scope.scope.scopeRevision, candidateDigest: digest(candidates), candidates });
+      const bound = await createPlannerAssignment(_f, workbench, 0, workbench.budget, { hypothesisNodeIds: [SQLI.nodeId], hypothesisCriterionItemIds: ["criterion:1"] });
+      staleAssignmentId = bound.assignmentId;
+      // 漏释放兜底：活动分派已被转入 manual_review，假设行仍停留在 verifying
+      await _f.driver.run("UPDATE eb_assignments SET phase='manual_review' WHERE engagement_id=? AND assignment_id=?", workbench.engagementId, bound.assignmentId);
+      expect((await _f.dispatch("eb.hypothesis.query", workbench.host, { engagementId: workbench.engagementId, nodeId: SQLI.nodeId })).items[0]).toMatchObject({ status: "verifying", activeAssignmentIds: [bound.assignmentId] });
+    } });
+    const node = async (nodeId: string) => (await f.dispatch("eb.hypothesis.query", p.host, { engagementId: p.engagementId, nodeId })).items[0];
+    // 宿主缓存未变时不会再次 sync：冻结快照创建本身必须把陈旧的 verifying 收敛掉，封板计数不得失真
+    const frozen = await f.dispatch("eb.planner.snapshot", p.host, { engagementId: p.engagementId, mode: "read", snapshotId: queued.snapshotId, snapshotDigest: queued.snapshotDigest, limit: 2 });
+    expect(frozen.header.hypothesisClosure).toEqual({ untested: 2, verifying: 0, confirmed: 0, refutedWithBoundary: 0, outOfScope: 0 });
+    expect(await node(SQLI.nodeId)).toMatchObject({ status: "untested", activeAssignmentIds: [] });
+
+    // deadline_exceeded 同属封板口径的终态：sync 自愈不得把它当作仍在验证
+    await f.driver.run("UPDATE eb_assignments SET phase='deadline_exceeded' WHERE engagement_id=? AND phase='manual_review'", p.engagementId);
+    await f.driver.run("UPDATE eb_threat_hypotheses SET status='verifying',active_assignment_ids=? WHERE engagement_id=? AND node_id=?", JSON.stringify([staleAssignmentId]), p.engagementId, SSRF.nodeId);
+    expect(await f.dispatch("eb.hypothesis.sync", p.host, { engagementId: p.engagementId, requestId: uuidv7(), scopeRevision: p.scope.scope.scopeRevision, candidateDigest: digest(candidates), candidates })).toMatchObject({ mutated: true, releasedNodeIds: [SSRF.nodeId] });
+    expect(await node(SSRF.nodeId)).toMatchObject({ status: "untested", activeAssignmentIds: [] });
+  });
+}, 120_000);
+
+test("只有 untested 与 refuted_with_boundary 假设可绑定新分派：confirmed 不得被降级，verifying 不得被重复绑定", async () => {
+  // Authority 级闸门：宿主直接 createAssignment 引用已确认假设同样被拒绝
+  await withEbAuthority(async f => {
+    await readyEbAuthority(f);
+    await f.dispatch("eb.hypothesis.sync", f.host, syncRequest(f, f.host));
+    const confirmed = await readyReview(f, { criteria: CRITERIA, assignment: await createEbAssignment(f, { acceptanceCriteria: CRITERIA, manifestPatch: { ...hypothesisBinding, hypothesisNodeIds: [SQLI.nodeId], hypothesisCriterionItemIds: ["criterion:1"] } }) });
+    await applyStopDecision(f, confirmed, ["verified", "verified"]);
+    expect((await hypothesis(f, SQLI.nodeId)).status).toBe("confirmed");
+    await expect(createEbAssignment(f, { acceptanceCriteria: CRITERIA, manifestPatch: { ...hypothesisBinding, hypothesisNodeIds: [SQLI.nodeId], hypothesisCriterionItemIds: ["criterion:1"] } })).rejects.toMatchObject({ code: "conflict" });
+    expect(await hypothesis(f, SQLI.nodeId)).toMatchObject({ status: "confirmed", revision: 3, evidenceRefs: expect.arrayContaining([expect.any(String)]) });
+  });
+
+  // 规划决策级闸门：验证中的假设已有活动分派，不得被另一条决策重复绑定
+  await withEbAuthority(async f => {
+    const { p, queued } = await prepareQueuedDecision(f, { count: 1, concurrencyLimit: 4, assetCount: 1, async beforeTick(_f, workbench) {
+      await f.dispatch("eb.hypothesis.sync", workbench.host, { engagementId: workbench.engagementId, requestId: uuidv7(), scopeRevision: workbench.scope.scope.scopeRevision, candidateDigest: digest(candidates), candidates });
+    } });
+    const bound = await createPlannerAssignment(f, p, 0, p.budget, { hypothesisNodeIds: [SSRF.nodeId], hypothesisCriterionItemIds: ["criterion:1"] });
+    const verifying = (await f.dispatch("eb.hypothesis.query", p.host, { engagementId: p.engagementId, nodeId: SSRF.nodeId })).items[0];
+    expect(verifying).toMatchObject({ status: "verifying", activeAssignmentIds: [bound.assignmentId] });
+    const decision = await prepareDecisionFor(f, p, "dispatch_adaptive", { content: { kind: "dispatch_adaptive", targets: [], reason: "重复绑定验证中的假设", assetScope: [p.assets.assets[0].assetId], directiveBrief: "有界验证假设", sourceRefs: [], predecessorAssignmentIds: [], priorEvidenceRefs: [], contextIds: [], budget: { tokens: 500, bytes: 5000, costMicros: 5000 }, hypothesisNodeIds: [SSRF.nodeId] } }, queued);
+    await expect(f.dispatch("eb.planner.commit", p.host, decision.request)).rejects.toMatchObject({ code: "conflict" });
+    expect((await f.dispatch("eb.hypothesis.query", p.host, { engagementId: p.engagementId, nodeId: SSRF.nodeId })).items[0]).toMatchObject({ status: "verifying", activeAssignmentIds: [bound.assignmentId] });
+  });
+}, 120_000);

@@ -19,7 +19,11 @@ import type { EzBuddyConfiguration } from "./types.js";
 export const EB_HYPOTHESIS_STATUSES: readonly EbHypothesisStatus[] = ["untested", "verifying", "confirmed", "refuted_with_boundary", "out_of_scope"];
 export const MAX_HYPOTHESIS_CANDIDATES = 32;
 const TERMINAL_ASSIGNMENT_PHASES = new Set(["verified_complete", "verified_blocked", "handed_off", "cancelled", "completed", "closed"]);
-const NON_ASSIGNABLE: Partial<Record<EbHypothesisStatus, string>> = { out_of_scope: "范围外假设不得绑定分派验证" };
+/** 封板口径的终态（reporting.ts 同样把 manual_review / deadline_exceeded 视为不再执行）：这些分派不再算假设的活动分派。 */
+const RELEASED_ASSIGNMENT_PHASES = new Set([...TERMINAL_ASSIGNMENT_PHASES, "manual_review", "deadline_exceeded"]);
+const NON_ASSIGNABLE: Partial<Record<EbHypothesisStatus, string>> = { out_of_scope: "范围外假设不得绑定分派验证", confirmed: "已确认的假设不得再次绑定分派验证" };
+/** 规划决策可绑定的假设状态（与 Planner systemPrompt 的资格规则一致，由 Authority 强制）。 */
+const DISPATCHABLE: ReadonlySet<EbHypothesisStatus> = new Set(["untested", "refuted_with_boundary"]);
 const CLOSURE_KEY: Readonly<Record<EbHypothesisStatus, keyof EbHypothesisQueryResult["closure"]>> = {
   untested: "untested", verifying: "verifying", confirmed: "confirmed", refuted_with_boundary: "refutedWithBoundary", out_of_scope: "outOfScope",
 };
@@ -103,6 +107,9 @@ export async function enrichAdaptiveManifestWithHypotheses<T extends { acceptanc
   const nodeIds = uniqueSorted(hypothesisNodeIds);
   const byNode = new Map((await rowsFor(sql, engagementId, nodeIds)).map(row => [row.node_id, row]));
   if (byNode.size !== nodeIds.length) throw new DomainError("validation_error", `假设不存在或不属于当前项目：${nodeIds.filter(nodeId => !byNode.has(nodeId)).join("、")}`);
+  // 已确认的结论不得被后续决策降级；验证中的假设已有活动分派，不得重复绑定
+  const ineligible = nodeIds.filter(nodeId => !DISPATCHABLE.has(byNode.get(nodeId)!.status));
+  if (ineligible.length) throw new DomainError("conflict", `假设只能派发 untested 或 refuted_with_boundary 的节点：${ineligible.map(nodeId => `${nodeId}（${byNode.get(nodeId)!.status}）`).join("、")}`);
   const base = manifest.acceptanceCriteria.length;
   const briefs = nodeIds.map((nodeId, index) => {
     const row = byNode.get(nodeId)!;
@@ -127,8 +134,11 @@ export async function assertHypothesisBinding(sql: Sql, engagementId: string, ma
   if (unknown.length) throw new DomainError("validation_error", `假设不存在或不属于当前项目：${unknown.join("、")}`);
 }
 
-/** 分派物化后的假设绑定：分派进入 active_assignment_ids，假设进入 verifying（可重复调用，幂等）。 */
-export async function activateHypothesesForMaterializedAssignment(sql: Sql, engagementId: string, assignmentId: string, nodeIds: readonly string[]): Promise<string[]> {
+/**
+ * 分派物化后的假设绑定：分派进入 active_assignment_ids，假设进入 verifying（可重复调用，幂等）。
+ * 默认拒绝 confirmed / out_of_scope 与仍在验证中的假设；continuation 以 inherit 继承前身绑定时不拒绝（已确认的节点直接跳过）。
+ */
+export async function activateHypothesesForMaterializedAssignment(sql: Sql, engagementId: string, assignmentId: string, nodeIds: readonly string[], options: { inherit?: boolean } = {}): Promise<string[]> {
   if (!nodeIds.length) return [];
   const now = await sql.now();
   const rows = await rowsFor(sql, engagementId, nodeIds);
@@ -137,14 +147,39 @@ export async function activateHypothesesForMaterializedAssignment(sql: Sql, enga
   for (const nodeId of uniqueSorted(nodeIds)) {
     const row = byNode.get(nodeId);
     if (!row) throw new DomainError("validation_error", `假设不存在或不属于当前项目：${nodeId}`);
-    if (NON_ASSIGNABLE[row.status]) throw new DomainError("conflict", `${nodeId}：${NON_ASSIGNABLE[row.status]}`);
+    if (NON_ASSIGNABLE[row.status]) {
+      if (options.inherit) continue;
+      throw new DomainError("conflict", `${nodeId}：${NON_ASSIGNABLE[row.status]}`);
+    }
     const actives = parseIds(row.active_assignment_ids);
+    if (row.status === "verifying" && !actives.includes(assignmentId) && !options.inherit) throw new DomainError("conflict", `${nodeId}：假设正在另一条分派中验证，不得重复绑定`);
     if (row.status === "verifying" && actives.includes(assignmentId)) continue;
     // 重新验证只保留上一轮的边界说明，证据引用随新一轮作废
     await transition(sql, row, { ...stateOf(row), status: "verifying", activeAssignmentIds: [...actives, assignmentId], evidenceRefs: [] }, now);
     activated.push(nodeId);
   }
   return activated;
+}
+
+/**
+ * 自愈：活动分派全部不再执行（终态、manual_review、deadline_exceeded 或已不存在）的 verifying 假设回到 untested。
+ * 在 sync 与每次新冻结快照创建时调用：宿主按候选集缓存 sync，不能依赖它兜底，否则陈旧的 verifying 会进入 hypothesisClosure。
+ */
+export async function healStaleVerifyingHypotheses(sql: Sql, engagementId: string, now: string): Promise<string[]> {
+  const verifying = await sql.all<HypothesisRow>("SELECT * FROM eb_threat_hypotheses WHERE engagement_id=? AND status='verifying'", engagementId);
+  if (!verifying.length) return [];
+  const assignmentIds = uniqueSorted(verifying.flatMap(row => parseIds(row.active_assignment_ids)));
+  const phases = new Map((await sql.all<{ assignment_id: string; phase: string }>(
+    `SELECT assignment_id,phase FROM eb_assignments WHERE engagement_id=?${assignmentIds.length ? ` AND assignment_id IN (${assignmentIds.map(() => "?").join(",")})` : ""}`, engagementId, ...assignmentIds,
+  )).map(row => [row.assignment_id, row.phase]));
+  const released: string[] = [];
+  for (const row of verifying) {
+    const actives = parseIds(row.active_assignment_ids);
+    if (actives.length && actives.every(id => phases.has(id) && !RELEASED_ASSIGNMENT_PHASES.has(phases.get(id)!))) continue;
+    await transition(sql, row, { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], boundaryNote: null }, now);
+    released.push(row.node_id);
+  }
+  return released;
 }
 
 /** 非审终态释放：把分派从所有假设的 active_assignment_ids 移除；不再有活动分派的 verifying 假设回到 untested。 */
@@ -236,20 +271,8 @@ export async function syncHypotheses(tx: EbTransaction, principal: EbPrincipal, 
       changed.reopenedNodeIds.push(row.node_id);
     }
   }
-  // 自愈：活动分派全部终结（或引用已不存在）的 verifying 假设不得滞留到封板
-  const verifying = (await tx.sql.all<HypothesisRow>("SELECT * FROM eb_threat_hypotheses WHERE engagement_id=? AND status='verifying'", principal.engagementId));
-  if (verifying.length) {
-    const assignmentIds = uniqueSorted(verifying.flatMap(row => parseIds(row.active_assignment_ids)));
-    const phases = new Map((await tx.sql.all<{ assignment_id: string; phase: string }>(
-      `SELECT assignment_id,phase FROM eb_assignments WHERE engagement_id=?${assignmentIds.length ? ` AND assignment_id IN (${assignmentIds.map(() => "?").join(",")})` : ""}`, principal.engagementId, ...assignmentIds,
-    )).map(row => [row.assignment_id, row.phase]));
-    for (const row of verifying) {
-      const actives = parseIds(row.active_assignment_ids);
-      if (actives.length && actives.every(id => phases.has(id) && !TERMINAL_ASSIGNMENT_PHASES.has(phases.get(id)!))) continue;
-      await transition(tx.sql, row, { ...stateOf(row), status: "untested", activeAssignmentIds: [], evidenceRefs: [], boundaryNote: null }, now);
-      changed.releasedNodeIds.push(row.node_id);
-    }
-  }
+  // 自愈：活动分派全部不再执行的 verifying 假设不得滞留到封板
+  changed.releasedNodeIds.push(...await healStaleVerifyingHypotheses(tx.sql, principal.engagementId, now));
   const mutated = Object.values(changed).some(list => list.length > 0);
   const result: EbHypothesisSyncResult = { engagementId: principal.engagementId, mutated, candidateDigest: input.candidateDigest, scopeRevision: input.scopeRevision, ...changed };
   if (!mutated) { tx.auditSuppressed = true; return result; }

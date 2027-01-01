@@ -1043,13 +1043,13 @@ export async function commitPlannerDecision(
       title: `continuation：${predecessor.assignment_id}`,
       objective: `${String(oldManifest.objective ?? "")}；本任务是权威审核确认missing后的新执行，前身为${predecessor.assignment_id}/${predecessor.job_id}/${fence.runId}。`,
     } as EbTaskManifest;
-    const successor = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:continuation:${job.job_id}:${predecessor.assignment_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: solverAuthorizationRef, deadlineAt, budget, taskManifest });
+    const successor = await createAssignment(tx, principal, { engagementId: principal.engagementId, requestId: `planner:continuation:${job.job_id}:${predecessor.assignment_id}`, expectedRevision: control.revision, scopeRevision: input.scopeRevision, processingAuthorizationRef: solverAuthorizationRef, deadlineAt, budget, taskManifest }, { inheritHypotheses: true });
     const handedOff = await tx.sql.run("UPDATE eb_assignments SET phase='handed_off',revision=revision+1 WHERE engagement_id=? AND assignment_id=? AND revision=? AND phase='awaiting_planner'", principal.engagementId, predecessor.assignment_id, predecessor.revision);
     if (handedOff.changes !== 1) reject("continuation前身分派移交CAS失败");
     await retireCancelledAssignment(tx, principal.engagementId, predecessor.assignment_id, `continuation_handed_off:${successor.assignmentId}`);
     // 无条件继承：前身当前绑定的 verifying 假设（无论清单是否声明）全部转到后继分派，再把前身移出活动分派；后续 sync 自愈不会误判为终态
     const inheritedHypothesisNodeIds = [...new Set([...(oldManifest.hypothesisNodeIds ?? []), ...(await activeHypothesisNodeIdsForAssignment(tx.sql, principal.engagementId, predecessor.assignment_id))])].sort();
-    await activateHypothesesForMaterializedAssignment(tx.sql, principal.engagementId, String(successor.assignmentId), inheritedHypothesisNodeIds);
+    await activateHypothesesForMaterializedAssignment(tx.sql, principal.engagementId, String(successor.assignmentId), inheritedHypothesisNodeIds, { inherit: true });
     await releaseHypothesisActiveAssignment(tx.sql, principal.engagementId, predecessor.assignment_id);
     await autoDeferExhaustedLeads(tx, principal, predecessor.assignment_id);
     await tx.sql.run("INSERT INTO eb_assignment_continuations(engagement_id,predecessor_assignment_id,predecessor_job_id,predecessor_run_id,successor_assignment_id,successor_job_id,review_case_id,snapshot_hash,decision_id,missing_item_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", principal.engagementId, predecessor.assignment_id, predecessor.job_id, fence.runId, successor.assignmentId, successor.jobId, content.reviewCaseId, review.snapshot_hash, decisionId, canonicalJson(json(content.missingItemIds)), await tx.sql.now());
