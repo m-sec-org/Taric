@@ -43,7 +43,7 @@ test("带受信 transport session 的主机仍可写入派生恢复会话", asyn
     const a = await prepareEbReport(f);
     const spool = await prepareEbSpool(f, a);
     const transportHost = createPrincipal("host", f.host.id, f.engagementId, ["content_read"], undefined, "稳定传输会话");
-    await f.dispatch("artifact.session.bind", transportHost, { engagement_id: f.engagementId, session_id: "稳定传输会话", root: join(f.contentRoot, "稳定传输会话"), mode: "host-session" });
+    await f.dispatch("artifact.session.bind", transportHost, { engagement_id: f.engagementId, session_id: "稳定传输会话", root: f.sessionRoot("稳定传输会话"), mode: "host-session" });
     const request = { ...spool.manager, requestId: "传输恢复正文", spoolProof: spool.proof, entryId: "正文", path: "正文" };
     const result = await f.dispatch("eb.recovery.ingest", transportHost, request);
     expect(result).toMatchObject({ recoverySessionId: spool.sessionId, entryId: "正文" });
@@ -193,7 +193,7 @@ test("未受理原报告在激活推进后专用恢复原子接受且旧普通�
     const binding = { engagementId: f.engagementId, hostId: f.host.id, managerEpoch: 2, recoveryIncarnation: "恢复二" };
     const suffix = (await import("../../core/dist/index.js")).digest(binding).slice(7);
     const { mkdir, copyFile } = await import("node:fs/promises");
-    const root = join(f.contentRoot,".ez-buddy-recovery",suffix); await mkdir(root,{ recursive:true,mode:0o700 });
+    const root = f.sessionRoot(".ez-buddy-recovery",suffix); await mkdir(root,{ recursive:true,mode:0o700 });
     for (const payload of spool.payloads) await copyFile(join(spool.root,payload.entryId),join(root,payload.entryId));
     await expireExecution(f);
     const commit = await ingestEbSpool(f, spool);

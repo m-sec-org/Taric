@@ -28,7 +28,7 @@ async function settlementFor(f, p, begin, overrides = {}) {
   const terminalDigest = digest({ role: "assistant", content: [{ type: "text", text: "合成终态" }], stopReason: "stop", timestamp: 1 });
   const usage = { tokens: 120, inputTokens: 110, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, bytes: 110, costMicros: 130, tokenSource: "provider", byteSource: "transport", costSource: "approved_rate", rateVersion: "测试费率一", currency: "USD", ...overrides };
   const session = `用量:${begin.providerAttemptId}`;
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: session, root: join(f.contentRoot, session), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: session, root: f.engagementSessionRoot(p.engagementId, session), mode: "host-session" });
   const evidence = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, session, JSON.stringify({ version: "eb.provider.usage/2", engagementId: p.engagementId, providerAttemptId: begin.providerAttemptId, requestDigest: begin.requestDigest, modelDigest: begin.modelDigest, fence: p.execution.fence, outcome: "completed", terminalDigest, usage }), p.host);
   return { engagementId: p.engagementId, requestId: uuidv7(), providerAttemptId: begin.providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: evidence.content_ref }, outcome: "completed", terminalDigest };
 }

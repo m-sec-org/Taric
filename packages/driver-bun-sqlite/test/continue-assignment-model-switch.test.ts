@@ -57,7 +57,7 @@ async function awaitingPlannerPredecessor(f: any, p: any, options: { modelProfil
   const assignment = await createPredecessor(f, p, options.modelProfileRef);
   const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: assignment.jobId });
   const sessionId = `worker-${execution.fence.attemptId}`;
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: f.engagementSessionRoot(p.engagementId, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
   await f.dispatch("eb.roster.upsert", p.host, { engagementId: p.engagementId, requestId: uuidv7(), name: "scout-switch", roleKind: "solver", state: "working", workGroupId: "wg-switch", assignmentId: assignment.assignmentId, currentNodeId: null, modelProfileRef: options.modelProfileRef ?? null });
   const messages = [{ role: "system", content: "系统提示", timestamp: 0 }, { role: "user", content: "复验请求", timestamp: 1 }];
   let previousHash: string | null = null;

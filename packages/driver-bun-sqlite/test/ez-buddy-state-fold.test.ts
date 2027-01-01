@@ -48,7 +48,7 @@ async function foldProvider(f: any, p: any, execution: any, group: any) {
   const terminalDigest = digest({ summaryText });
   const usage = { tokens: 1, inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, bytes: 1, costMicros: 1, tokenSource: "provider", byteSource: "transport", costSource: "approved_rate", rateVersion: approval.rateVersion, currency: approval.currency };
   const session = `折叠用量-${providerAttemptId}`;
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: session, root: join(f.contentRoot, session), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: session, root: f.engagementSessionRoot(p.engagementId, session), mode: "host-session" });
   const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, session, JSON.stringify({ version: "eb.provider.usage/2", engagementId: p.engagementId, providerAttemptId, requestDigest, modelDigest: approval.modelDigest, fence: execution.fence, outcome: "completed", terminalDigest, usage }), p.host);
   await f.dispatch("eb.provider.settle", p.host, { engagementId: p.engagementId, requestId: `provider:settle:${providerAttemptId}`, providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: artifact.content_ref }, outcome: "completed", terminalDigest });
   return { summaryId: uuidv7(), summaryText, recoveryEntries: [`eb.state.fold.expand ${group.groupKey}`], limitations: ["合成摘要"], providerAttemptId };
@@ -176,7 +176,7 @@ test("紧凑封板≤48KiB且Taric规划提交接受eb.planner.model-input/3", a
     expect(fullPrompt.length).toBeGreaterThan(65536);
     // 注入一条非终态线索：紧凑视图必须携带其 ID（不可折叠/消失）。
     const leadId = uuidv7();
-    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "折叠线索证据", root: join(f.contentRoot, "折叠线索证据"), mode: "host-session" });
+    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "折叠线索证据", root: f.engagementSessionRoot(p.engagementId, "折叠线索证据"), mode: "host-session" });
     const leadArtifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, "折叠线索证据", "折叠线索证据原文", p.host, { history_content_class: "execution_history", category: "tool-output" });
     const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
     await f.dispatch("eb.lead.intake", p.host, { engagementId: p.engagementId, requestId: uuidv7(), executionGeneration: control.executionGeneration, leadId, kind: "anomaly", priority: 9, assetId: p.assets.assets[0].assetId, statement: "折叠保护线索", evidenceRefs: [{ ref: leadArtifact.content_ref, hash: `sha256:${createHash("sha256").update("折叠线索证据原文").digest("hex")}`, watermark: leadArtifact.version, visibility: "shared", assignmentId: null }], limitations: ["尚未复验"], recoveryEntry: "回读证据复验", originAssignmentId: null, originRunId: null, originObservationId: null, originCandidateId: null });

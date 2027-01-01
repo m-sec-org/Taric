@@ -363,7 +363,7 @@ test("域级 CAS：stop_assignment、stop_work_group 与 dispatch 在兄弟停�
     await f.dispatch("artifact.session.bind", p.host, {
       engagement_id: p.engagementId,
       session_id: sessionId,
-      root: join(f.contentRoot, sessionId),
+      root: f.engagementSessionRoot(p.engagementId, sessionId),
       mode: "run-bound",
       work_run_id: siblingExec.fence.runId,
       attempt_id: siblingExec.fence.attemptId,

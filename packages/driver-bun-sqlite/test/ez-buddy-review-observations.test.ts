@@ -140,7 +140,7 @@ test("checks archived evidence bytes without changing the observation's frozen p
     const evidenceRef = r.evidence.content_ref;
     const archived = { ...r.request, source: { kind: "archived", snapshotRevision: 1, evidenceRef } };
     const chunk = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", evidenceRef);
-    const path = join(f.contentRoot, r.evidence.session_id, chunk.relative_path);
+    const path = f.sessionRoot(r.evidence.session_id, chunk.relative_path);
     const bytes = await readFile(path);
     await unlink(path);
     await expect(f.dispatch(record, r.operator, archived)).rejects.toMatchObject({ code: "source_incomplete" });

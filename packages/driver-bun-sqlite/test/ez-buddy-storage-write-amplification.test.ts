@@ -159,7 +159,7 @@ test("状态变更后生成新快照且保留上限维持 8 份（并发翻页�
       await f.dispatch("artifact.session.bind", f.host, {
         engagement_id: f.engagementId,
         session_id: `并发会话-${i}`,
-        root: `${f.contentRoot}/并发会话-${i}`,
+        root: `${f.sessionRoot()}/并发会话-${i}`,
         mode: "host-session",
       });
     }
@@ -177,7 +177,7 @@ test("状态变更后生成新快照且保留上限维持 8 份（并发翻页�
       await f.dispatch("artifact.session.bind", f.host, {
         engagement_id: f.engagementId,
         session_id: `变更会话-${i}`,
-        root: `${f.contentRoot}/变更会话-${i}`,
+        root: `${f.sessionRoot()}/变更会话-${i}`,
         mode: "host-session",
       });
       const page = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
@@ -207,7 +207,7 @@ test("状态变更后生成新快照且保留上限维持 8 份（并发翻页�
       await f.dispatch("artifact.session.bind", f.host, {
         engagement_id: f.engagementId,
         session_id: `变更会话-${i}`,
-        root: `${f.contentRoot}/变更会话-${i}`,
+        root: `${f.sessionRoot()}/变更会话-${i}`,
         mode: "host-session",
       });
       await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
@@ -234,7 +234,7 @@ test("非 control.revision 域变更使恢复快照指纹失效并重建快照�
     await f.dispatch("artifact.session.bind", f.host, {
       engagement_id: f.engagementId,
       session_id: sessionId,
-      root: `${f.contentRoot}/executions/${exec.fence.attemptId}`,
+      root: `${f.sessionRoot()}/executions/${exec.fence.attemptId}`,
       mode: "run-bound",
       work_run_id: exec.fence.runId,
       attempt_id: exec.fence.attemptId,
@@ -317,7 +317,7 @@ test("launch_gate=open 且恢复项超过单页 limit 时，连续多页完整�
       await f.dispatch("artifact.session.bind", f.host, {
         engagement_id: f.engagementId,
         session_id: `多页稳态会话-${i}`,
-        root: `${f.contentRoot}/多页稳态会话-${i}`,
+        root: `${f.sessionRoot()}/多页稳态会话-${i}`,
         mode: "host-session",
       });
     }
@@ -383,7 +383,7 @@ test("窄查询复用未耗尽（completed=0）完整快照时不得将其误标
     await f.dispatch("artifact.session.bind", f.host, {
       engagement_id: f.engagementId,
       session_id: sessionId,
-      root: `${f.contentRoot}/executions/${exec.fence.attemptId}`,
+      root: `${f.sessionRoot()}/executions/${exec.fence.attemptId}`,
       mode: "run-bound",
       work_run_id: exec.fence.runId,
       attempt_id: exec.fence.attemptId,
@@ -450,7 +450,7 @@ test("冷路径窄恢复查询新建完整快照时不得将其误标为 complet
     await f.dispatch("artifact.session.bind", f.host, {
       engagement_id: f.engagementId,
       session_id: sessionId,
-      root: `${f.contentRoot}/executions/${exec.fence.attemptId}`,
+      root: `${f.sessionRoot()}/executions/${exec.fence.attemptId}`,
       mode: "run-bound",
       work_run_id: exec.fence.runId,
       attempt_id: exec.fence.attemptId,

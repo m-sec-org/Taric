@@ -10,7 +10,7 @@ export async function prepareToolExecution(f, options: { credential?: boolean; f
   const assets = await call("eb.asset.put", { requestId: uuidv7(), expectedRevision: 1, assets: [{ kind: "url", canonicalTarget: "http://approved.example/", tags: [] }, { kind: "url", canonicalTarget: "http://second.example/", tags: [] }] });
   const items = await call("eb.test-item.put", { requestId: uuidv7(), expectedRevision: assets.revision, testItems: [{ actionCategory: "读取", applicableAssetIds: assets.assets.map(a => a.assetId), acceptanceCriteria: ["保留响应"], requiredEvidenceKinds: ["http"], riskTags: [] }] });
   const sessionId = "工具范围正文";
-  await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: sessionId, root: join(f.contentRoot, engagementId), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: sessionId, root: f.engagementSessionRoot(engagementId, "tool-sessions", sessionId), mode: "host-session" });
   const source = await uploadEbArtifact({ ...f, engagementId }, sessionId, "批准的请求来源", host);
   const credential = options.credential ? await uploadEbArtifact({ ...f, engagementId }, sessionId, "测试专用凭据字节", host, { category: "task_credential" }) : undefined;
   const scopeInput = { assetIds: assets.assets.map(a => a.assetId), excludedTargets: ["excluded.approved.example"], allowedActionCategories: ["读取", "未分派检查"], forbiddenActions: ["破坏"], allowedProtocols: ["http"], allowedPorts: [80, 8080], validFrom: engagement.testWindow.startsAt, validUntil: null, credentialUseRule: { mode: "none", allowedRefs: [] }, sourceRefs: [source.content_ref], transportPolicy: { methods: ["GET"], dns: { require_pinned_addresses: true, reject_private_addresses: false, max_addresses: 1 }, redirects: { max_hops: 0, same_scope_only: true } } };
@@ -39,7 +39,7 @@ export async function prepareToolExecution(f, options: { credential?: boolean; f
 }
 
 export async function toolReceipt(f, p, edit = (value) => value) {
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: p.runSessionId, root: join(f.contentRoot, `执行-${p.execution.fence.attemptId}`), mode: "run-bound", work_run_id: p.execution.fence.runId, attempt_id: p.execution.fence.attemptId, generation: p.execution.fence.generation, owner_host: p.execution.fence.owner });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: p.runSessionId, root: f.engagementSessionRoot(p.engagementId, `执行-${p.execution.fence.attemptId}`), mode: "run-bound", work_run_id: p.execution.fence.runId, attempt_id: p.execution.fence.attemptId, generation: p.execution.fence.generation, owner_host: p.execution.fence.owner });
   const usage = { byteSource: "transport", requestBytes: 3, responseBytes: 4 };
   const envelope = { version: "eb.http.evidence/1", engagementId: p.engagementId, jobId: p.assignment.jobId, fence: p.execution.fence, requestId: p.begin.permit.requestId, requestDigest: p.input.requestDigest, request: { method: p.input.method, url: p.input.target, byteLength: 3, bodyHash: digest("req") }, response: { status: 200, location: null, byteLength: 4, bodyHash: digest("body"), mediaType: "text/plain", charset: "utf-8", text: "body" }, usage, network: { address: "127.0.0.1", family: 4, port: p.input.port, resolvedAt: new Date().toISOString(), connectedAt: new Date().toISOString() } };
   const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, p.runSessionId, JSON.stringify(edit(envelope)), p.host);

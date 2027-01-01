@@ -329,7 +329,7 @@ test("超过8KiB预览截断回执与白名单自定义响应头证据通过严�
     const preview = fullText.slice(0, 8192);
     const guidance = "如需核对截断部分，请先 `search_session_history` 再分页调用 `read_evidence_artifact`";
     const usage = { byteSource: "transport", requestBytes: 3, responseBytes: 9000 };
-    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: p.runSessionId, root: join(f.contentRoot, `执行-${p.execution.fence.attemptId}`), mode: "run-bound", work_run_id: p.execution.fence.runId, attempt_id: p.execution.fence.attemptId, generation: p.execution.fence.generation, owner_host: p.execution.fence.owner });
+    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: p.runSessionId, root: f.engagementSessionRoot(p.engagementId, `执行-${p.execution.fence.attemptId}`), mode: "run-bound", work_run_id: p.execution.fence.runId, attempt_id: p.execution.fence.attemptId, generation: p.execution.fence.generation, owner_host: p.execution.fence.owner });
     const envelope = {
       version: "eb.http.evidence/1", engagementId: p.engagementId, jobId: p.assignment.jobId, fence: p.execution.fence,
       requestId: begin.permit.requestId, requestDigest: p.input.requestDigest,
@@ -363,7 +363,7 @@ test("截断回执扩展字段篡改（guidance/totalBytes/capture）必须拒�
     await f.dispatch("eb.action.begin", p.host, begin);
     const fullText = "a".repeat(9000);
     const usage = { byteSource: "transport", requestBytes: 3, responseBytes: 9000 };
-    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: p.runSessionId, root: join(f.contentRoot, `执行-${p.execution.fence.attemptId}`), mode: "run-bound", work_run_id: p.execution.fence.runId, attempt_id: p.execution.fence.attemptId, generation: p.execution.fence.generation, owner_host: p.execution.fence.owner });
+    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: p.runSessionId, root: f.engagementSessionRoot(p.engagementId, `执行-${p.execution.fence.attemptId}`), mode: "run-bound", work_run_id: p.execution.fence.runId, attempt_id: p.execution.fence.attemptId, generation: p.execution.fence.generation, owner_host: p.execution.fence.owner });
     const envelope = {
       version: "eb.http.evidence/1", engagementId: p.engagementId, jobId: p.assignment.jobId, fence: p.execution.fence,
       requestId: begin.permit.requestId, requestDigest: p.input.requestDigest,

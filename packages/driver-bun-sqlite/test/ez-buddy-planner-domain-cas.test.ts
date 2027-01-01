@@ -15,7 +15,7 @@ async function prepareRunningSolver(f: any, p: any, cellIndex = 0) {
   await f.dispatch("artifact.session.bind", p.host, {
     engagement_id: p.engagementId,
     session_id: sessionId,
-    root: join(f.contentRoot, sessionId),
+    root: f.engagementSessionRoot(p.engagementId, sessionId),
     mode: "run-bound",
     work_run_id: execution.fence.runId,
     attempt_id: execution.fence.attemptId,

@@ -32,7 +32,7 @@ test("恢复查询按当前 Run、Attempt 和 Session 返回窄投影且暴露 C
     const sessionId = `worker-${firstExecution.fence.attemptId}`;
     await f.dispatch("artifact.session.bind", f.host, {
       engagement_id: f.engagementId, session_id: sessionId,
-      root: `${f.contentRoot}/executions/${firstExecution.fence.attemptId}`, mode: "run-bound",
+      root: `${f.sessionRoot()}/executions/${firstExecution.fence.attemptId}`, mode: "run-bound",
       work_run_id: firstExecution.fence.runId, attempt_id: firstExecution.fence.attemptId,
       generation: firstExecution.fence.generation, owner_host: f.host.id,
     });
@@ -182,12 +182,12 @@ for (const mode of ["没有快照", "只读取第一页", "耗尽后发生新写
   await withEbAuthority(async f => {
     const { signedReceipt } = await import("../../core/test/helpers/ez-buddy.mjs");
     const activated = await f.dispatch("eb.authority.activate", f.host, f.activation());
-    for (let index = 0; index < 2; index++) await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: `盘点${index}`, root: `${f.contentRoot}/盘点${index}`, mode: "host-session" });
+    for (let index = 0; index < 2; index++) await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: `盘点${index}`, root: `${f.sessionRoot()}/盘点${index}`, mode: "host-session" });
     if (mode !== "没有快照") {
       const snapshot = await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: mode === "只读取第一页" ? 1 : 100 });
       expect(snapshot.completeness).toBe(mode === "只读取第一页" ? "partial" : "complete");
     }
-    if (mode === "耗尽后发生新写入") await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: "后到会话", root: `${f.contentRoot}/后到会话`, mode: "host-session" });
+    if (mode === "耗尽后发生新写入") await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: "后到会话", root: `${f.sessionRoot()}/后到会话`, mode: "host-session" });
     const context = { engagementId: f.engagementId, managerEpoch: activated.managerEpoch, expectedRevision: activated.revision };
     await expect(f.dispatch("eb.authority.ready", f.host, { ...context, requestId: uuidv7(), reconciliationReceipt: signedReceipt(context) })).rejects.toMatchObject({ code: "invalid_receipt" });
     expect(await f.dispatch("eb.authority.query", f.host, { engagementId: f.engagementId })).toMatchObject({ launchGate: "closed" });
@@ -198,7 +198,7 @@ test("系统时钟回拨不能让旧完整快照覆盖最新未耗尽快照", as
   await withEbAuthority(async f => {
     const { signedReceipt } = await import("../../core/test/helpers/ez-buddy.mjs");
     const activated = await f.dispatch("eb.authority.activate", f.host, f.activation());
-    for (let index = 0; index < 2; index++) await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: `回拨盘点${index}`, root: `${f.contentRoot}/回拨盘点${index}`, mode: "host-session" });
+    for (let index = 0; index < 2; index++) await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: `回拨盘点${index}`, root: `${f.sessionRoot()}/回拨盘点${index}`, mode: "host-session" });
     const now = Date.now, fixed = now();
     try {
       Date.now = () => fixed;

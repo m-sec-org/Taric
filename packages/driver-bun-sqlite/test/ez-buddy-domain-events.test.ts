@@ -10,7 +10,7 @@ const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest
 async function leadFixture(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0]) {
   const p = await preparePlannerWorkbench(f);
   const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "事件证据", root: join(f.contentRoot, "事件证据"), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "事件证据", root: f.engagementSessionRoot(p.engagementId, "事件证据"), mode: "host-session" });
   const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, "事件证据", "事件证据原文", p.host, { history_content_class: "execution_history", category: "tool-output" });
   const source = { ref: artifact.content_ref, hash: sha("事件证据原文"), watermark: artifact.version, visibility: "shared" as const, assignmentId: null };
   const intake = (leadId: string) => ({

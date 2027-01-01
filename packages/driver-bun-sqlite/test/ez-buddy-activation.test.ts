@@ -132,7 +132,7 @@ test("内部栅栏复用真实WorkRun并拒绝旧epoch、错Attempt和过期租�
     await ensureApprovedScope(f.store, f.engagementId);
     const workItemId = uuidv7();
     await f.store.commit({ id: workItemId, schema_version: "1.0.0", engagement_id: f.engagementId, kind: "work_item", title: "验证栅栏", status: "queued", acceptance_criteria: ["已验证"] }, "L2");
-    await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: "真实会话", root: `${f.contentRoot}/真实会话`, mode: "host-session" });
+    await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: "真实会话", root: `${f.sessionRoot()}/真实会话`, mode: "host-session" });
     const run = await f.store.claimWorkRun({ work_item_id: workItemId, engagement_id: f.engagementId, host_id: f.host.id, agent_id: "真实工作代理", task_session_ref: "真实会话" });
     const principal = { role: "host", id: f.host.id, engagementId: f.engagementId };
     const fence = { workItemId, runId: run.run_id, attemptId: run.attempt_ref, generation: run.generation, owner: f.host.id, managerEpoch: 1 };

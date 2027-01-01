@@ -28,7 +28,7 @@ test("missing证据的权威continuation保留旧账目并创建可领取后继"
     const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: assignment.jobId });
     const sessionId = `worker-${execution.fence.attemptId}`;
     await f.dispatch("artifact.session.bind", p.host, {
-      engagement_id: p.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "run-bound",
+      engagement_id: p.engagementId, session_id: sessionId, root: f.engagementSessionRoot(p.engagementId, sessionId), mode: "run-bound",
       work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id,
     });
     const reportBytes = Buffer.from("缺少验收证据的首次报告", "utf8");

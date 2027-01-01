@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AdapterDispatchFailure, AuthorityStore, createCoreService, createPrincipal, dispatchWithAdapterRecovery, listenAdapterHttpsRpc, listenAdapterRpc, listenArtifactBinaryRpc, uuidv7 } from "../dist/index.js";
+import { AdapterDispatchFailure, AuthorityStore, createCoreService, createPrincipal, dispatchWithAdapterRecovery, listenAdapterHttpsRpc, listenAdapterRpc, listenArtifactBinaryRpc, uuidv7, EZ_DEFAULT_TENANT_ID, tenantSessionRoot } from "../dist/index.js";
 import { ensureApprovedScope } from "./scope-fixture.mjs";
 
 async function request(socketPath, params) {
@@ -353,7 +353,7 @@ test("authenticated Artifact binary socket streams bounded bytes and rejects bad
   const service = await createCoreService(store, contentRoot); const path = join(dir, "artifact.sock");
   const listener = await listenArtifactBinaryRpc(service, { socket_path: path, token, principal });
   try {
-    assert.equal((await service.dispatch("artifact.session.bind", principal, { engagement_id, session_id, root: join(contentRoot, session_id), mode: "host-session" })).ok, true);
+    assert.equal((await service.dispatch("artifact.session.bind", principal, { engagement_id, session_id, root: tenantSessionRoot(contentRoot, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" })).ok, true);
     const bytes = Buffer.alloc(384 * 1024); for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
     const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const begun = await service.dispatch("artifact.store.begin", principal, { engagement_id, session_id, payload_kind: "binary", media_type: "application/octet-stream", expected_bytes: bytes.length, expected_hash: digest });

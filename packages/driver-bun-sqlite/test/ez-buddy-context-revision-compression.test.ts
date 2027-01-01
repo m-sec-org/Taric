@@ -47,7 +47,7 @@ function bindHostSession(f: any, sessionId: string) {
   return f.dispatch("artifact.session.bind", f.host, {
     engagement_id: f.engagementId,
     session_id: sessionId,
-    root: `${f.contentRoot}/${sessionId}`,
+    root: `${f.sessionRoot()}/${sessionId}`,
     mode: "host-session",
   });
 }

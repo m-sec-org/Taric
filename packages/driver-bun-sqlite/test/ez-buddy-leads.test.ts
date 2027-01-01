@@ -13,7 +13,7 @@ const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest
 async function leadFixture(f: Parameters<Parameters<typeof withEbAuthority>[0]>[0]) {
   const p = await preparePlannerWorkbench(f);
   const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "线索证据", root: join(f.contentRoot, "线索证据"), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "线索证据", root: f.engagementSessionRoot(p.engagementId, "线索证据"), mode: "host-session" });
   const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, "线索证据", "线索证据原文", p.host, { history_content_class: "execution_history", category: "tool-output" });
   const source = { ref: artifact.content_ref, hash: sha("线索证据原文"), watermark: artifact.version, visibility: "shared" as const, assignmentId: null };
   const assetId = p.assets.assets[0].assetId;
@@ -146,7 +146,7 @@ test("undigested 线索阻断封板预检，dismiss 后通过", async () => {
     const plannerStop = await claimEbStop(local, { execution: request.execution });
     await ackEbEffect(local, plannerStop.target, plannerStop.claim);
     const control = await f.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
-    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "封板线索证据", root: join(f.contentRoot, "封板线索证据"), mode: "host-session" });
+    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: "封板线索证据", root: f.engagementSessionRoot(p.engagementId, "封板线索证据"), mode: "host-session" });
     const artifact = await uploadEbArtifact(local, "封板线索证据", "封板线索证据原文", p.host, { history_content_class: "execution_history", category: "tool-output" });
     const leadId = uuidv7();
     await f.dispatch("eb.lead.intake", p.host, {

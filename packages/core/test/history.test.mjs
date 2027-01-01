@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ArtifactContentStore, AuthorityStore, createCoreService, createPrincipal, uuidv7 } from "../dist/index.js";
+import { ArtifactContentStore, AuthorityStore, createCoreService, createPrincipal, uuidv7, EZ_DEFAULT_TENANT_ID, tenantSessionRoot } from "../dist/index.js";
 
 const digest = (value) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
 
@@ -22,7 +22,7 @@ async function fixture() {
   await service.dispatch("artifact.session.bind", host, {
     engagement_id,
     session_id,
-    root,
+    root: tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id),
     mode: "host-session",
   });
   return { directory, store, service, engagement_id, session_id, host, model, otherModel, foreignModel };
@@ -209,7 +209,7 @@ test("history.query pins pages across later events and authority restart", async
     return execution_id;
   };
   try {
-    await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root, mode: "host-session" });
+    await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" });
     const firstId = await insert(1, "checkpoint");
     const secondId = await insert(2, "result");
     const first = await service.dispatch("history.query", model, { engagement_id, session_id, page_size: 1 });
@@ -330,7 +330,7 @@ test("reconcile re-indexes a repaired execution-history Artifact", async () => {
   try {
     const committed = await publishText(fixtureValue, "repairable history original\n", "execution_history");
     const row = await fixtureValue.store.artifactCatalogRow(fixtureValue.engagement_id, fixtureValue.session_id, committed.content_ref);
-    const payloadPath = join(fixtureValue.directory, "content", row.relative_dir, "payload-000001.part");
+    const payloadPath = join(tenantSessionRoot(join(fixtureValue.directory, "content"), EZ_DEFAULT_TENANT_ID, fixtureValue.engagement_id, fixtureValue.session_id), row.relative_dir, "payload-000001.part");
     const original = readFileSync(payloadPath);
     writeFileSync(payloadPath, "tampered history\n");
     const restarted = new ArtifactContentStore(join(fixtureValue.directory, "content"), fixtureValue.store);

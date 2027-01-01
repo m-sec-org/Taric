@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { ARTIFACT_CHUNK_BYTES, AuthorityStore, createCoreService, createPrincipal, uuidv7 } from "../dist/index.js";
+import { ARTIFACT_CHUNK_BYTES, AuthorityStore, createCoreService, createPrincipal, uuidv7, EZ_DEFAULT_TENANT_ID, tenantSessionRoot } from "../dist/index.js";
 
 const sha256 = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
@@ -69,7 +69,7 @@ test("synthetic 100 GiB catalog stays metadata-paged and indexed across UTC part
     store = new AuthorityStore(dbPath);
     const service = (await createCoreService(store, contentRoot));
     const host = createPrincipal("host", "scale-host", engagement_id);
-    (await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: join(contentRoot, session_id), mode: "host-session" }));
+    (await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: tenantSessionRoot(contentRoot, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" }));
 
     let cursor;
     let seen = 0;
@@ -113,7 +113,7 @@ test("session output resumes within the 64 MiB response bound", async () => {
   const bytes = Buffer.from("bounded resumable output");
   const digest = sha256(bytes);
   try {
-    (await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: join(dir, "content", session_id), mode: "host-session" }));
+    (await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: tenantSessionRoot(join(dir, "content"), EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" }));
     const begun = (await service.dispatch("artifact.store.begin", host, { engagement_id, session_id, payload_kind: "binary", media_type: "application/octet-stream", expected_bytes: bytes.length, expected_hash: digest }));
     assert.equal(begun.ok, true);
     (await service.dispatch("artifact.store.append", host, { engagement_id, session_id, upload_id: begun.data.upload_id, ordinal: 0, data: bytes.toString("base64"), chunk_hash: digest }));

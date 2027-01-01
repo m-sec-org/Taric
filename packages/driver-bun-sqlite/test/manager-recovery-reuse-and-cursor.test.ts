@@ -80,7 +80,7 @@ test("双并发读取复用快照互不干扰；9 次真实状态变更淘汰最
       await f.dispatch("artifact.session.bind", f.host, {
         engagement_id: f.engagementId,
         session_id: `init-session-${i}`,
-        root: `${f.contentRoot}/init-session-${i}`,
+        root: `${f.sessionRoot()}/init-session-${i}`,
         mode: "host-session",
       });
     }
@@ -104,7 +104,7 @@ test("双并发读取复用快照互不干扰；9 次真实状态变更淘汰最
       await f.dispatch("artifact.session.bind", f.host, {
         engagement_id: f.engagementId,
         session_id: `mutated-session-${i}`,
-        root: `${f.contentRoot}/mutated-session-${i}`,
+        root: `${f.sessionRoot()}/mutated-session-${i}`,
         mode: "host-session",
       });
       await f.dispatch("eb.manager.recovery.query", f.host, { engagementId: f.engagementId, limit: 100 });
@@ -127,7 +127,7 @@ test("launch_gate=closed 冷恢复屏障完整保留：未耗尽 limit:1 仍拒�
       await f.dispatch("artifact.session.bind", f.host, {
         engagement_id: f.engagementId,
         session_id: `cold-session-${i}`,
-        root: `${f.contentRoot}/cold-session-${i}`,
+        root: `${f.sessionRoot()}/cold-session-${i}`,
         mode: "host-session",
       });
     }

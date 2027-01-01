@@ -352,7 +352,7 @@ test("leadRetestPolicy 策略门控：默认计划拒绝 positive 单元线索�
     await f.dispatch("artifact.session.bind", p.host, {
       engagement_id: p.engagementId,
       session_id: leadSession,
-      root: join(f.contentRoot, leadSession),
+      root: f.engagementSessionRoot(p.engagementId, leadSession),
       mode: "host-session",
     });
     const leadArt = await uploadEbArtifact({ ...f, engagementId: p.engagementId, host: p.host }, leadSession, "线索证据", p.host);
@@ -440,7 +440,7 @@ test("leadRetestPolicy 策略门控：默认计划拒绝 positive 单元线索�
     await f.dispatch("artifact.session.bind", p.host, {
       engagement_id: p.engagementId,
       session_id: leadSession,
-      root: join(f.contentRoot, leadSession),
+      root: f.engagementSessionRoot(p.engagementId, leadSession),
       mode: "host-session",
     });
     const leadArt = await uploadEbArtifact({ ...f, engagementId: p.engagementId, host: p.host }, leadSession, "高价值提权线索证据", p.host);

@@ -1,3 +1,5 @@
+import { EZ_DEFAULT_TENANT_ID } from "./sql-schema.js";
+import { tenantSessionRoot } from "./tenant-session-root.js";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -71,6 +73,8 @@ interface Upload { upload_id: string; artifact_id: string; version: number; bind
 interface ArtifactScope { engagement_id?: string; session_id?: string; }
 interface ArtifactCatalogAuthority {
   artifactMutation<T>(operation: () => Promise<T>): Promise<T>;
+  /** engagement -> 租户绑定；提供时 artifact.session.bind 断言 root 严格位于 <contentRoot>/<safeTenant>/<engagementId>/ 之下。 */
+  resolveTenantId?(engagementId: string): Promise<string | undefined>;
   artifactSessions(scope?: ArtifactScope): Promise<ArtifactBinding[]>; saveArtifactSession(binding: ArtifactBinding): Promise<void>;
   artifactCatalogRows(scope?: ArtifactScope): Promise<Array<Record<string, unknown>>>; saveArtifactCatalogRow(row: ArtifactRow, chunks: Array<{ ordinal: number; offset: number; bytes: number; hash: string; path: string }>, uploadId?: string, idempotency?: { key: string; principal: string; request_hash: string; result: unknown }, principal?: string): Promise<void>;
   indexArtifactHistory?(row: ArtifactRow, text: string): Promise<void>;
@@ -206,8 +210,15 @@ export class ArtifactContentStore {
     }
     const requested = resolve(input.root);
     if (requested !== this.#configuredRoot && !requested.startsWith(`${this.#configuredRoot}${sep}`)) fail("authorization_error", "session root is outside configured content root");
+    // 与核心表的租户合同一致：没有绑定的 engagement 回落缺省租户（行写入也是这样归属的），目录前缀随之确定。
+    // 先按词法路径断言再创建目录：被拒绝的绑定不得在 spool 里留下任何目录。
+    const boundTenantId = this.#authority?.resolveTenantId ? (await this.#authority.resolveTenantId(input.engagement_id)) ?? EZ_DEFAULT_TENANT_ID : undefined;
+    if (boundTenantId !== undefined && !isWithin(tenantSessionRoot(resolve(this.#configuredRoot), boundTenantId, input.engagement_id), requested)) fail("authorization_error", "session root is outside the tenant/engagement directory");
     mkdirSync(requested, { recursive: true, mode: 0o700 }); const canonicalRequested = realpathSync(requested);
     if (canonicalRequested !== this.#root && !canonicalRequested.startsWith(`${this.#root}${sep}`)) fail("authorization_error", "session root is outside configured content root");
+    // 会话根按 <contentRoot>/<safeTenant>/<engagementId>/ 源头隔离：两个租户共用 contentRoot 时同名会话不会在 UNIQUE(root) 上冲突，
+    // 也不会把工件写进其它租户/项目的目录。Authority 提供租户绑定时强制断言（旧式 <contentRoot>/<sessionId> 根被拒绝）。
+    if (boundTenantId !== undefined && !isWithin(tenantSessionRoot(this.#root, boundTenantId, input.engagement_id), canonicalRequested)) fail("authorization_error", "session root is outside the tenant/engagement directory");
     for (const bound of this.#bindings.values()) {
       if (bound.engagement_id === input.engagement_id && bound.session_id === input.session_id) continue;
       if (isWithin(bound.root, canonicalRequested) || isWithin(canonicalRequested, bound.root)) fail("conflict", "task session roots cannot overlap");

@@ -77,7 +77,7 @@ async function foldProvider(f: any, p: any, execution: any, group: any) {
   const terminalDigest = digest({ summaryText });
   const usage = { tokens: 1, inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, bytes: 1, costMicros: 1, tokenSource: "provider", byteSource: "transport", costSource: "approved_rate", rateVersion: approval.rateVersion, currency: approval.currency };
   const session = `折叠用量-${providerAttemptId}`;
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: session, root: join(f.contentRoot, session), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: session, root: f.engagementSessionRoot(p.engagementId, session), mode: "host-session" });
   const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, session, JSON.stringify({ version: "eb.provider.usage/2", engagementId: p.engagementId, providerAttemptId, requestDigest, modelDigest: approval.modelDigest, fence: execution.fence, outcome: "completed", terminalDigest, usage }), p.host);
   await f.dispatch("eb.provider.settle", p.host, { engagementId: p.engagementId, requestId: `provider:settle:${providerAttemptId}`, providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: artifact.content_ref }, outcome: "completed", terminalDigest });
   return { summaryId: uuidv7(), summaryText, recoveryEntries: [`eb.state.fold.expand ${group.groupKey}`], limitations: ["合成摘要"], providerAttemptId };

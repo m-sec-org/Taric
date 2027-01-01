@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac, createHash } from "node:crypto";
-import { AuthorityStore, createCoreService, createPrincipal, uuidv7, digest } from "../../dist/index.js";
+import { AuthorityStore, EZ_DEFAULT_TENANT_ID, createCoreService, createPrincipal, tenantSessionRoot, uuidv7, digest } from "../../dist/index.js";
 
 export const approvedBuildDigest = "sha256:dcc87e5dbd822de845876e7f096548e2aecd538a971c881af172b64cad7cca28";
 const receiptKey = Buffer.from("测试监管密钥仅用于受控夹具三十二字节");
@@ -41,7 +41,13 @@ export async function withEbAuthority(callback, configOverrides = {}, initialDat
     if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
     return response.data;
   };
-  const f = { engagementId, operator, host, configuration: config, setClock(iso) { clockOverride = iso; }, injectFailure(point) { failurePoint = point; }, contentRoot: join(directory, "content"), get store() { return current.store; }, get driver() { return current.driver; },
+  const f = { engagementId, operator, host, configuration: config, setClock(iso) { clockOverride = iso; }, injectFailure(point) { failurePoint = point; }, contentRoot: join(directory, "content"),
+    // Artifact 会话根：<contentRoot>/<缺省租户>/<engagementId>/<segments...>（artifact.session.bind 断言此前缀）
+    // 以方法形式读取 this.engagementId：测试常用 { ...f, engagementId: other } 派生夹具，必须按调用对象的 engagement 解析
+    sessionRoot(...segments) { return tenantSessionRoot(join(directory, "content"), EZ_DEFAULT_TENANT_ID, this.engagementId, ...segments); },
+    // 其它项目的会话根（多项目夹具）
+    engagementSessionRoot: (otherEngagementId, ...segments) => tenantSessionRoot(join(directory, "content"), EZ_DEFAULT_TENANT_ID, otherEngagementId, ...segments),
+    get store() { return current.store; }, get driver() { return current.driver; },
     dispatch: (operation, principal, request) => invoke(current.service, operation, principal, request),
     async closeAndReopen() { await current.service.close(); services.splice(services.indexOf(current.service), 1); current = await open(); },
     async secondConnection() { const second = await open(); return { ...second, dispatch: (operation, principal, request) => invoke(second.service, operation, principal, request) }; },
@@ -88,7 +94,7 @@ export async function uploadEbArtifact(f, sessionId, text, principal = f.host, e
   return f.dispatch("artifact.store.commit", principal, { ...common, upload_id: begun.upload_id, total_bytes: bytes.length, chunk_count: ordinal, content_hash: contentHash });
 }
 export async function createEbScope(f) {
-  await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: "授权正文", root: join(f.contentRoot, "授权正文"), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: "授权正文", root: f.sessionRoot("授权正文"), mode: "host-session" });
   const roe = await uploadEbArtifact(f, "授权正文", "仅允许测试回环目标的正式授权正文");
   const engagement = await f.store.get(f.engagementId);
   const scope = await f.store.get(engagement.scope_ref);
@@ -181,7 +187,7 @@ export async function prepareEbReport(f, options = {}) {
   const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: assignment.jobId });
   const sessionId = `报告会话:${execution.fence.runId}`;
   const host = createPrincipal("host", f.host.id, f.engagementId, ["content_read"], undefined, sessionId);
-  await f.dispatch("artifact.session.bind", host, { engagement_id: f.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: f.host.id });
+  await f.dispatch("artifact.session.bind", host, { engagement_id: f.engagementId, session_id: sessionId, root: f.sessionRoot(sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: f.host.id });
   const bytes = Buffer.from(options.bytes ?? "最终报告原文\r\n只访问了回环目标。e\u0301");
   const content = { engagementId: f.engagementId, requestId: uuidv7(), expectedRevision: assignment.revision, assignmentId: assignment.assignmentId, fence: execution.fence, reportId: uuidv7(), submissionKind: options.submissionKind ?? "final", reportBytesBase64: bytes.toString("base64"), checklistResults: [{ itemId: "criterion:1", conclusion: "已遵守授权边界", evidenceRefs: ["尚未归档的声明"] }], evidenceRefs: [{ ref: "尚未归档的声明", hash: null }], historyWatermark: { sessionId, branchId: "main", throughSequence: 3 } };
   const payloadHash = ebDigest(content);
@@ -230,7 +236,7 @@ export async function prepareEbSpool(f, a, options = {}) {
   const entries = payloads.map((item) => ({ entryId: item.entryId, kind: item.kind, byteHash: `sha256:${createHash("sha256").update(item.bytes).digest("hex")}`, byteLength: item.bytes.length, sourceSessionId: a.sessionId, branchId: item.kind === "history" ? "main" : null, fromSequence: item.kind === "history" ? 0 : null, throughSequence: item.kind === "history" ? 3 : null, actionId: item.actionId ?? null }));
   const proof = signEbSpool({ engagementId: f.engagementId, assignmentId: a.assignmentId, fence: a.execution.fence, sourceRecoveryIncarnation: manager.recoveryIncarnation, deliveryId, reportRequestId: a.content.requestId, payloadHash: a.acceptRequest.payloadHash, capturedAt, hostId: "测试物理主机", bootId: "测试启动", supervisorIncarnation: envelope.supervisorIncarnation, entries, receiptId: uuidv7() });
   const binding = { engagementId: f.engagementId, hostId: f.host.id, managerEpoch: manager.managerEpoch, recoveryIncarnation: manager.recoveryIncarnation };
-  const suffix = ebDigest(binding).slice(7), sessionId = `eb-recovery-${suffix}`, root = join(f.contentRoot, ".ez-buddy-recovery", suffix);
+  const suffix = ebDigest(binding).slice(7), sessionId = `eb-recovery-${suffix}`, root = f.sessionRoot(".ez-buddy-recovery", suffix);
   await mkdir(root, { recursive: true, mode: 0o700 });
   for (const payload of payloads) await writeFile(join(root, payload.entryId), payload.bytes, { mode: 0o600 });
   return { proof, payloads, root, sessionId, manager };

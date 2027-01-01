@@ -67,7 +67,7 @@ test("非空摘要证据仍缺来源时拒绝且真实归档后可冻结", async
  await withEbAuthority(async (f: Fixture) => {
   const a = await prepareEbReport(f, { chunkBytes: 8 });
   const sessionId = "延迟归档证据";
-  await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", f.host, { engagement_id: f.engagementId, session_id: sessionId, root: f.sessionRoot(sessionId), mode: "host-session" });
   const bytes = Buffer.from("最终报告受理后才归档的真实证据");
   const hash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
   const common = { engagement_id: f.engagementId, session_id: sessionId };
@@ -122,7 +122,7 @@ for (const kind of ["水位", "缺段", "坏链", "错fence", "错epoch", "错ha
    if (kind === "正文篡改" || kind === "证据篡改") {
     const ref = kind === "证据篡改" ? r.evidence.content_ref : r.a.artifact.content_ref;
     const chunk = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? LIMIT 1", ref);
-    const file = join(f.contentRoot, r.a.sessionId, chunk.relative_path); const bytes = await readFile(file); bytes[0] ^= 1; await writeFile(file, bytes);
+    const file = f.sessionRoot(r.a.sessionId, chunk.relative_path); const bytes = await readFile(file); bytes[0] ^= 1; await writeFile(file, bytes);
    }
    if (kind === "非管理者") principal = createPrincipal("host", "其他主机", f.engagementId);
    if (kind === "执行会话") principal = r.a.host;

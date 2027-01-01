@@ -50,7 +50,7 @@ test("计划过期后独立行政授权仍可领取续租读取和提交", async
   await f.dispatch("eb.processing.authorize", p.actor, { ...authorize, requestId: uuidv7() });
   const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: job.jobId });
   const host = createPrincipal("host", p.host.id, p.engagementId, ["content_read"], undefined, "独立审核会话");
-  await f.dispatch("artifact.session.bind", host, { engagement_id: p.engagementId, session_id: "独立审核会话", root: `${f.contentRoot}/独立审核会话`, mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
+  await f.dispatch("artifact.session.bind", host, { engagement_id: p.engagementId, session_id: "独立审核会话", root: `${f.engagementSessionRoot(p.engagementId)}/独立审核会话`, mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
   await f.dispatch("work.renew", host, { engagement_id: p.engagementId, work_run_id: execution.fence.runId, generation: execution.fence.generation });
   const page = await f.dispatch("eb.processing.read", host, { engagementId: p.engagementId, execution, sourceRef: p.artifact.content_ref });
   expect(Buffer.from(page.data, "base64").toString()).toBe(p.bytes);

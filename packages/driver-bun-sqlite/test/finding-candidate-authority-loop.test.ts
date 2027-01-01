@@ -12,7 +12,7 @@ async function prepareForeignRun(f: any, a: any) {
   const execution = await f.dispatch("eb.job.claim", f.host, { engagementId: f.engagementId, jobId: assignment.jobId });
   const sessionId = `外部会话:${execution.fence.runId}`;
   await f.dispatch("artifact.session.bind", f.host, {
-    engagement_id: f.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "run-bound",
+    engagement_id: f.engagementId, session_id: sessionId, root: f.sessionRoot(sessionId), mode: "run-bound",
     work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: f.host.id,
   });
   return { assignment, execution, sessionId };

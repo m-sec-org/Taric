@@ -117,7 +117,7 @@ async function foldProvider(f: any, p: any, execution: any, group: any) {
   await f.dispatch("artifact.session.bind", p.host, {
     engagement_id: p.engagementId,
     session_id: session,
-    root: join(f.contentRoot, session),
+    root: f.engagementSessionRoot(p.engagementId, session),
     mode: "host-session",
   });
   const artifact = await uploadEbArtifact(

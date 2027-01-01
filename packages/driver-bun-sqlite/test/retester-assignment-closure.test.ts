@@ -23,7 +23,7 @@ async function submitCandidate(f: any, p: any, queued: any) {
   const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: target.jobId });
   const sessionId = `报告会话:${execution.fence.runId}`;
   const host = createPrincipal("host", p.host.id, p.engagementId, ["content_read"], undefined, sessionId);
-  await f.dispatch("artifact.session.bind", host, { engagement_id: p.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
+  await f.dispatch("artifact.session.bind", host, { engagement_id: p.engagementId, session_id: sessionId, root: f.engagementSessionRoot(p.engagementId, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
   const tier1 = await uploadEbArtifact(pf, sessionId, "uid=0 响应正文", host);
   await f.dispatch("eb.roster.upsert", p.host, {
     engagementId: p.engagementId, requestId: `roster:${target.assignmentId}`, name: "solver-alpha", roleKind: "solver", state: "working",

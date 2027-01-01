@@ -4,17 +4,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, mkdir, readdir, rename, rm, symlink, truncate, writeFile, access, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AuthorityStore, createCoreService, createPrincipal, uuidv7 } from "../dist/index.js";
+import { AuthorityStore, EZ_DEFAULT_TENANT_ID, createCoreService, createPrincipal, tenantSessionRoot, uuidv7 } from "../dist/index.js";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "taric-ingest-"));
   const contentRoot = join(directory, "content");
-  const root = join(contentRoot, "session-root");
-  await mkdir(root, { recursive: true });
   const store = new AuthorityStore();
   const service = await createCoreService(store, contentRoot);
   const engagement_id = uuidv7();
   const session_id = "ingest-session";
+  const root = tenantSessionRoot(contentRoot, EZ_DEFAULT_TENANT_ID, engagement_id, session_id);
+  await mkdir(root, { recursive: true });
   const host = createPrincipal("host", "host-a", engagement_id, ["content_read"]);
   const bound = await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root, mode: "host-session" });
   assert.equal(bound.ok, true, JSON.stringify(bound));

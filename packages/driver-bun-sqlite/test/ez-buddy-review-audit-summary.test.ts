@@ -147,7 +147,7 @@ test("legacy browsing requires an existing key to issue a continuation", async (
     const result = await f.dispatch(query, r.operator, r.input);
     const selection = { ...r.input, summaryDigest: result.digest, sourceRef: r.evidence.content_ref };
     await expect(f.dispatch("eb.review.audit-source.read", r.operator, selection)).rejects.toMatchObject({ code: "invalid_cursor" });
-    await expect(readFile(join(f.contentRoot, AUTHORITY_CURSOR_KEY_FILE))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(f.sessionRoot(AUTHORITY_CURSOR_KEY_FILE))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
 
@@ -164,7 +164,7 @@ test("legacy browsing uses the separately provisioned cursor key directory", asy
       const first = await f.dispatch("eb.review.audit-source.read", r.operator, selection);
       const tail = await f.dispatch("eb.review.audit-source.read", r.operator, { ...selection, cursor: first.nextCursor });
       expect(first.text + tail.text).toBe(evidence);
-      await expect(readFile(join(f.contentRoot, AUTHORITY_CURSOR_KEY_FILE))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFile(f.sessionRoot(AUTHORITY_CURSOR_KEY_FILE))).rejects.toMatchObject({ code: "ENOENT" });
     }, { legacyAuditCursorKeyRoot: keyRoot });
   } finally {
     await rm(keyRoot, { recursive: true, force: true });
@@ -370,7 +370,7 @@ test("source browsing preserves frozen identity when an artifact tail is missing
     const savedCatalog = await catalog();
     expect(JSON.parse(savedCatalog.body).content_status).toBe("available");
     const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
-    const path = join(f.contentRoot, r.report.sessionId, tail.relative_path);
+    const path = f.sessionRoot(r.report.sessionId, tail.relative_path);
     const bytes = await readFile(path);
     await unlink(path);
 
@@ -405,8 +405,8 @@ test("source browsing rejects artifact paths outside the bound session", async (
     const pageInput = { ...r.input, summaryDigest: summary.digest };
     const bodyInput = { ...pageInput, sourceRef: r.evidence.content_ref };
     const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
-    const path = join(f.contentRoot, r.report.sessionId, tail.relative_path);
-    const outsideSession = join(f.contentRoot, "synthetic-outside-session");
+    const path = f.sessionRoot(r.report.sessionId, tail.relative_path);
+    const outsideSession = f.sessionRoot("synthetic-outside-session");
     await writeFile(outsideSession, await readFile(path));
     await unlink(path);
     await symlink(outsideSession, path);
@@ -498,7 +498,7 @@ test.each(["paged", "cached"] as const)("%s checks the complete large artifact b
       expect(Buffer.byteLength(row.text, "utf8")).toBeLessThanOrEqual(256);
     }
     const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
-    await unlink(join(f.contentRoot, r.report.sessionId, tail.relative_path));
+    await unlink(f.sessionRoot(r.report.sessionId, tail.relative_path));
     await expect(f.dispatch(query, r.operator, r.input)).rejects.toMatchObject({ code: "source_incomplete" });
   });
 });
@@ -713,7 +713,7 @@ test("source continuations verify the whole artifact and bind the reader, source
     await expect(f.dispatch("eb.review.audit-source.page", r.operator, { ...input, summaryDigest: "sha256:" + "0".repeat(64) })).rejects.toMatchObject({ code: "source_snapshot_changed" });
 
     const tail = await f.driver.get("SELECT relative_path FROM artifact_chunks WHERE content_ref=? ORDER BY ordinal DESC LIMIT 1", r.evidence.content_ref);
-    await unlink(join(f.contentRoot, r.report.sessionId, tail.relative_path));
+    await unlink(f.sessionRoot(r.report.sessionId, tail.relative_path));
     const unavailable = { availability: "unavailable", text: null, nextCursor: null };
     expect(await f.dispatch("eb.review.audit-source.read", r.operator, body)).toEqual(unavailable);
     expect(await f.dispatch("eb.review.audit-source.read", r.operator, { ...body, cursor: first.nextCursor })).toEqual(unavailable);

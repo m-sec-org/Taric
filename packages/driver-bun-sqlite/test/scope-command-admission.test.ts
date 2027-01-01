@@ -42,7 +42,7 @@ async function setupLocalhostScopeEngagement(f: any, allowedProtocols: Array<"ht
   await f.dispatch("artifact.session.bind", host, {
     engagement_id: engagementId,
     session_id: sessionId,
-    root: join(f.contentRoot, engagementId),
+    root: f.engagementSessionRoot(engagementId, engagementId),
     mode: "host-session",
   });
   const source = await uploadEbArtifact({ ...f, engagementId }, sessionId, "批准的命令范围来源", host);

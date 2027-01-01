@@ -18,7 +18,7 @@ export async function prepareWorkbench(f) {
   const { buildScopeArtifact } = await import("../../core/dist/index.js");
   const bytes = buildScopeArtifact(engagement, assets.assets, request, actor.id);
   const session = "范围约束正文";
-  await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: session, root: join(f.contentRoot, engagementId), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: session, root: f.engagementSessionRoot(engagementId, engagementId), mode: "host-session" });
   const artifact = await uploadEbArtifact({ ...f, engagementId }, session, bytes, host);
   const scope = await call("eb.scope.commit", { ...request, artifactRef: artifact.content_ref, artifactVersion: artifact.version });
   const plan = await call("eb.plan.commit", { requestId: uuidv7(), expectedRevision: scope.revision, revision: { testItemIds: items.testItems.map((i) => i.testItemId), priorities: items.testItems.map((i) => ({ testItemId: i.testItemId, priority: 1 })), plannerPolicy: { promptDigest: `sha256:${"a".repeat(64)}`, modelRef: "测试模型" }, providerApproval: { approvalRef: "测试批准模型", modelDigest: `sha256:${"b".repeat(64)}`, endpointDigest: `sha256:${"c".repeat(64)}`, rateVersion: "测试费率一", currency: "USD", contextLimit: 10000, maxOutputTokens: 1000, thinking: "required" }, concurrencyLimit: 1, budgets: { deadlineAt: new Date(Date.now()+600000).toISOString(), tokenLimit: 10000, bytesLimit: 100000, costLimitMicros: 500000, currency: "USD" }, autoDispatch: true, pausePolicy: { onBudgetExhausted: "pause", onScopeExpiry: "pause" } } });

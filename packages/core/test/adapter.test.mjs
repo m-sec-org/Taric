@@ -22,6 +22,8 @@ import {
   TARIC_COMPATIBILITY_MANIFEST,
   uuidv7,
   validateAdapter,
+  EZ_DEFAULT_TENANT_ID,
+  tenantSessionRoot,
 } from "../dist/index.js";
 import { AuthorityStore } from "../dist/store.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -160,7 +162,7 @@ test("authenticated adapter Artifact calls use Core authorization and content co
   const bytes = Buffer.from("adapter artifact bytes");
   const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
   try {
-    assert.equal((await host.call("artifact.session.bind", { engagement_id, session_id, root: join(contentRoot, session_id), mode: "host-session" })).ok, true);
+    assert.equal((await host.call("artifact.session.bind", { engagement_id, session_id, root: tenantSessionRoot(contentRoot, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" })).ok, true);
     const begun = await host.call("artifact.store.begin", { engagement_id, session_id, payload_kind: "text", media_type: "text/plain", expected_bytes: bytes.length, expected_hash: digest });
     assert.equal(begun.ok, true);
     assert.equal((await host.call("artifact.store.append", { engagement_id, session_id, upload_id: begun.data.upload_id, ordinal: 0, data: bytes.toString("base64"), chunk_hash: digest })).ok, true);

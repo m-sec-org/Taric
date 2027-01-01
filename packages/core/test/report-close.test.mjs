@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AuthorityStore, ContractValidationError, createCoreService, createPrincipal, uuidv7 } from "../dist/index.js";
+import { AuthorityStore, ContractValidationError, createCoreService, createPrincipal, uuidv7, EZ_DEFAULT_TENANT_ID, tenantSessionRoot } from "../dist/index.js";
 
 const digest = (letter) => `sha256:${letter.repeat(64)}`;
 const contentDigest = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -12,7 +12,7 @@ const contentDigest = (bytes) => `sha256:${createHash("sha256").update(bytes).di
 async function commitArtifact(service, host, engagement_id, root, session_id, body) {
   const bytes = Buffer.from(body);
   const content_hash = contentDigest(bytes);
-  const bound = await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: join(root, session_id), mode: "host-session" });
+  const bound = await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" });
   assert.equal(bound.ok, true, JSON.stringify(bound));
   const begun = await service.dispatch("artifact.store.begin", host, { engagement_id, session_id, payload_kind: "text", media_type: "text/plain", expected_bytes: bytes.length, expected_hash: content_hash });
   assert.equal(begun.ok, true, JSON.stringify(begun));

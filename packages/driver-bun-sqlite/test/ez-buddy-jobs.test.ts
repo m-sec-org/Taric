@@ -94,7 +94,7 @@ async function advanceClock(f: Fixture, ms: number) {
 }
 async function bindProcessingSession(f: Fixture, execution: EbJobExecution, sessionId = "处理会话") {
   const host = createPrincipal("host", f.host.id, f.engagementId, ["content_read"], undefined, sessionId);
-  await f.dispatch("artifact.session.bind", host, { engagement_id: f.engagementId, session_id: sessionId, root: `${f.contentRoot}/${sessionId}`, mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: f.host.id });
+  await f.dispatch("artifact.session.bind", host, { engagement_id: f.engagementId, session_id: sessionId, root: `${f.sessionRoot()}/${sessionId}`, mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: f.host.id });
   return host;
 }
 

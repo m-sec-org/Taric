@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { ArtifactContentStore, AuthorityStore, ARTIFACT_CHUNK_BYTES, ARTIFACT_DEPLOYMENT_PROFILE, uuidv7 } from "../dist/index.js";
+import { ArtifactContentStore, AuthorityStore, ARTIFACT_CHUNK_BYTES, ARTIFACT_DEPLOYMENT_PROFILE, uuidv7, EZ_DEFAULT_TENANT_ID, tenantSessionRoot } from "../dist/index.js";
 import { ensureApprovedScope } from "./scope-fixture.mjs";
 
 const hash = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -20,8 +20,8 @@ test("Artifact profile keeps the 64 MiB limit and declares process-crash recover
 
 for (const point of points) test(`Artifact restart after ${point} exposes only verified publications`, async () => {
   const dir = mkdtempSync(join(tmpdir(), "taric-artifact-fault-"));
-  const path = join(dir, "authority.sqlite"); const root = join(dir, "content"); const sessionRoot = join(root, "session");
-  const engagement_id = uuidv7(); const session_id = "session";
+  const path = join(dir, "authority.sqlite"); const root = join(dir, "content");
+  const engagement_id = uuidv7(); const session_id = "session"; const sessionRoot = tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id);
   let authority = new AuthorityStore(path);
   try {
     let artifacts = new ArtifactContentStore(root, authority, { fault: (at) => { if (at === point) throw new Error("injected process stop"); } }); await artifacts.initialize();
@@ -52,13 +52,13 @@ test("restart cannot recover a published marker with a tampered chunk", async ()
   const engagement_id = uuidv7(); const session_id = "session";
   try {
     const artifacts = new ArtifactContentStore(root, authority, { fault: (point) => { if (point === "after_publication_marker") throw new Error("crash"); } }); await artifacts.initialize();
-    (await artifacts.bind({ engagement_id, session_id, root: join(root, session_id), mode: "host-session" }));
+    (await artifacts.bind({ engagement_id, session_id, root: tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" }));
     const body = Buffer.from([0, 255, 8, 42]); const content_hash = hash(body);
     const started = (await artifacts.begin({ engagement_id, session_id, payload_kind: "binary", media_type: "application/octet-stream" }));
     (await artifacts.append({ engagement_id, session_id, upload_id: started.upload_id, ordinal: 0, data: body.toString("base64"), chunk_hash: content_hash }));
     (await assert.rejects(async () => (await artifacts.commit({ engagement_id, session_id, upload_id: started.upload_id, total_bytes: body.length, content_hash })), /crash/));
     const marker = (await authority.artifactPublications())[0]; const row = marker.body.row;
-    writeFileSync(join(root, session_id, row.relative_dir, "payload-000001.part"), Buffer.from([1, 2, 3, 4]));
+    writeFileSync(join(tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), row.relative_dir, "payload-000001.part"), Buffer.from([1, 2, 3, 4]));
     (await authority.close()); authority = new AuthorityStore(path);
     const restarted = new ArtifactContentStore(root, authority); await restarted.initialize();
     assert.equal((await authority.artifactCatalogRows()).length, 0);
@@ -78,7 +78,7 @@ test("restart leaves run-bound publication pending after its Attempt lease expir
     const run = await authority.claimWorkRun({ work_item_id, engagement_id, host_id, agent_id: "worker", ttl_ms: 1000 });
     let artifacts = new ArtifactContentStore(root, authority, { fault: (point) => { if (point === "after_publication_marker") throw new Error("injected process stop"); } });
     await artifacts.initialize();
-    await artifacts.bind({ engagement_id, session_id, root: join(root, session_id), mode: "run-bound", work_run_id: run.run_id, attempt_id: run.attempt_ref, generation: run.generation, owner_host: host_id }, host_id);
+    await artifacts.bind({ engagement_id, session_id, root: tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "run-bound", work_run_id: run.run_id, attempt_id: run.attempt_ref, generation: run.generation, owner_host: host_id }, host_id);
     const body = Buffer.from("must remain unavailable"); const content_hash = hash(body);
     const started = await artifacts.begin({ engagement_id, session_id, payload_kind: "text", media_type: "text/plain" }, host_id);
     await artifacts.append({ engagement_id, session_id, upload_id: started.upload_id, ordinal: 0, data: body.toString("base64"), chunk_hash: content_hash }, host_id);
@@ -97,11 +97,11 @@ test("reconcile detects both absent and corrupted committed chunks", async () =>
   const dir = mkdtempSync(join(tmpdir(), "taric-artifact-reconcile-")); const root = join(dir, "content"); const authority = new AuthorityStore(join(dir, "authority.sqlite"));
   try {
     const artifacts = new ArtifactContentStore(root, authority); await artifacts.initialize(); const engagement_id = uuidv7(); const session_id = "session";
-    (await artifacts.bind({ engagement_id, session_id, root: join(root, session_id), mode: "host-session" }));
+    (await artifacts.bind({ engagement_id, session_id, root: tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" }));
     const put = async () => { const body = Buffer.from("same length"); const content_hash = hash(body); const started = (await artifacts.begin({ engagement_id, session_id, payload_kind: "text", media_type: "text/plain" })); (await artifacts.append({ engagement_id, session_id, upload_id: started.upload_id, ordinal: 0, data: body.toString("base64"), chunk_hash: content_hash })); return (await artifacts.commit({ engagement_id, session_id, upload_id: started.upload_id, total_bytes: body.length, content_hash })); };
     const absent = (await put()); const corrupt = (await put());
-    rmSync(join(root, session_id, absent.relative_dir, "payload-000001.part"));
-    writeFileSync(join(root, session_id, corrupt.relative_dir, "payload-000001.part"), "wrong bytes");
+    rmSync(join(tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), absent.relative_dir, "payload-000001.part"));
+    writeFileSync(join(tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), corrupt.relative_dir, "payload-000001.part"), "wrong bytes");
     const report = (await artifacts.reconcile({ engagement_id, session_id }));
     assert.deepEqual(report.unavailable, [absent.content_ref]); assert.deepEqual(report.integrity_failed, [corrupt.content_ref]);
     assert.equal((await authority.artifactCatalogRow(engagement_id, session_id, absent.content_ref)).content_status, "unavailable");

@@ -2062,6 +2062,16 @@ export class AuthorityStore {
             };
         }));
     }
+    /** Artifact 会话根隔离用：engagement -> 租户绑定。PostgreSQL 经 SECURITY DEFINER 解析（注册表受 FORCE RLS 保护），SQLite 直接读注册表。 */
+    async resolveTenantId(engagementId: string): Promise<string | undefined> {
+        if (typeof engagementId !== "string" || !engagementId) throw new ContractValidationError("validation_error", "engagement id is required to resolve a tenant");
+        return this.transaction(async () => {
+            const row = this.sql.backend === "postgresql"
+                ? await this.sql.get<{ tenant_id: string | null }>("SELECT taric_engagement_tenant(?) AS tenant_id", engagementId)
+                : await this.sql.get<{ tenant_id: string }>("SELECT tenant_id FROM eb_engagement_tenants WHERE engagement_id=?", engagementId);
+            return typeof row?.tenant_id === "string" && row.tenant_id.length > 0 ? row.tenant_id : undefined;
+        });
+    }
     async initializeEngagement(input: {
         name?: string;
         tenant_id?: string;

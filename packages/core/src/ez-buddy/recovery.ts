@@ -1,3 +1,5 @@
+import { EZ_DEFAULT_TENANT_ID } from "../sql-schema.js";
+import { tenantSessionRoot } from "../tenant-session-root.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { coreSchema } from "@taric/schemas";
@@ -19,7 +21,8 @@ const actionResultValidator = schemaValidator.compile({ ...coreSchema, $id: "htt
 export type VerifiedRecovery = RecoveryPreparation & { bytes: Map<string, Buffer> };
 export function recoveryBinding(contentRoot: string, principal: EbPrincipal, request: { managerEpoch: number; recoveryIncarnation: string }): { sessionId: string; root: string } {
   const suffix = digest({ engagementId: principal.engagementId, hostId: principal.id, managerEpoch: request.managerEpoch, recoveryIncarnation: request.recoveryIncarnation }).slice(7);
-  return { sessionId: `eb-recovery-${suffix}`, root: join(contentRoot, ".ez-buddy-recovery", suffix) };
+  // 恢复 spool 会话根同样位于 <contentRoot>/<safeTenant>/<engagementId>/ 之下（artifact.session.bind 断言此前缀）
+  return { sessionId: `eb-recovery-${suffix}`, root: tenantSessionRoot(contentRoot, principal.tenantId ?? EZ_DEFAULT_TENANT_ID, principal.engagementId, ".ez-buddy-recovery", suffix) };
 }
 async function verifySpool(tx: EbTransaction, principal: EbPrincipal, proof: EbSpoolProof, config?: EzBuddyConfiguration): Promise<void> {
   const { signature, ...receipt } = proof;

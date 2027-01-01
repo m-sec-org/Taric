@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AuthorityStore, createCoreService, createPrincipal } from "@taric/core";
+import { AuthorityStore, EZ_DEFAULT_TENANT_ID, createCoreService, createPrincipal, tenantSessionRoot } from "@taric/core";
 import { BunSqliteAuthorityDriver } from "../src/index.js";
 
 /**
@@ -34,8 +34,6 @@ test("Bun host embeds Core in-process over the injected driver", async () => {
 test("Bun embedding ingests one explicitly authorized opaque spool file and verifies identical bytes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "taric-bun-ingest-"));
   const contentRoot = join(directory, "content");
-  const sessionRoot = join(contentRoot, "session");
-  const source = join(sessionRoot, "opaque.bin");
   const bytes = Buffer.from([0, 255, 1, 254, 13, 10, 0, 42]);
   const store = new AuthorityStore(new BunSqliteAuthorityDriver(join(directory, "authority.sqlite")));
   const service = await createCoreService(store, contentRoot);
@@ -44,6 +42,9 @@ test("Bun embedding ingests one explicitly authorized opaque spool file and veri
     const initialized = await service.dispatch("engagement.init", operator, { name: "bun-ingest", scope: { allowed_targets: ["https://spool.invalid"], excluded_targets: [], rules_of_engagement_ref: "roe:bun-ingest" } });
     if (!initialized.ok) throw new Error(JSON.stringify(initialized));
     const engagementId = (initialized.data as { id: string }).id;
+    // 会话根必须位于 <contentRoot>/<safeTenant>/<engagementId>/ 之下（artifact.session.bind 断言此前缀）
+    const sessionRoot = tenantSessionRoot(contentRoot, EZ_DEFAULT_TENANT_ID, engagementId, "bun-task");
+    const source = join(sessionRoot, "opaque.bin");
     const host = createPrincipal("host", "bun-ingest-host", engagementId, ["content_read"]);
     const binding = await service.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: "bun-task", root: sessionRoot, mode: "host-session" });
     if (!binding.ok) throw new Error(JSON.stringify(binding));

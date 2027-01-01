@@ -21,7 +21,7 @@ export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1
   let credentialRef: string | undefined;
   if (options.credential) {
     const credentialSession = "规划批准凭据";
-    await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: credentialSession, root: join(f.contentRoot, "credentials", engagementId), mode: "host-session" });
+    await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: credentialSession, root: f.engagementSessionRoot(engagementId, "credentials"), mode: "host-session" });
     credentialRef = (await uploadEbArtifact({ ...f, engagementId }, credentialSession, JSON.stringify({ credential: "规划命名凭据" }), host, { category: "task_credential" })).content_ref;
   }
   const scopeInput = { assetIds: assets.assets.map(a => a.assetId), excludedTargets: [], allowedActionCategories: ["读取"], forbiddenActions: ["destructive"], allowedProtocols: ["http"], allowedPorts: [80], validFrom: engagement.testWindow.startsAt, validUntil: null, credentialUseRule: credentialRef ? { mode: "named_refs_only", allowedRefs: [credentialRef] } : { mode: "none", allowedRefs: [] }, sourceRefs: [], transportPolicy: { methods: ["GET", "POST"], dns: { require_pinned_addresses: true, reject_private_addresses: false, max_addresses: 1 }, redirects: { max_hops: 0, same_scope_only: true } } };
@@ -29,7 +29,7 @@ export async function preparePlannerWorkbench(f, count = 1, concurrencyLimit = 1
   const { buildScopeArtifact } = await import("../../../core/dist/index.js");
   const bytes = buildScopeArtifact(engagement, assets.assets, request, actor.id);
   const session = "范围约束正文";
-  await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: session, root: join(f.contentRoot, engagementId), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", host, { engagement_id: engagementId, session_id: session, root: f.engagementSessionRoot(engagementId, "planner-sessions", session), mode: "host-session" });
   const artifact = await uploadEbArtifact({ ...f, engagementId }, session, bytes, host);
   const scope = await call("eb.scope.commit", { ...request, artifactRef: artifact.content_ref, artifactVersion: artifact.version });
   const deadlineAt = new Date(Date.now()+600000).toISOString();

@@ -156,8 +156,8 @@ test("后续分块损坏不能用首块或目录元数据冒充完整报告", as
   await withEbAuthority(async (f: Fixture) => {
     const a = await prepareEbReport(f, { bytes: "第一块完整，第二块被改写", chunkBytes: 6 });
     const row = await f.store.artifactCatalogRow(f.engagementId, a.sessionId, a.artifact.content_ref);
-    const manifest = JSON.parse(await readFile(join(f.contentRoot, a.sessionId, row.manifest_path), "utf8"));
-    await writeFile(join(f.contentRoot, a.sessionId, manifest.chunks[1].path), "被改写");
+    const manifest = JSON.parse(await readFile(f.sessionRoot(a.sessionId, row.manifest_path), "utf8"));
+    await writeFile(f.sessionRoot(a.sessionId, manifest.chunks[1].path), "被改写");
     await f.closeAndReopen();
     await expect(f.dispatch("eb.report.accept", a.host, a.acceptRequest)).rejects.toBeDefined();
     expect(await a.queryAssignment()).toMatchObject({ reportCount: 0, reviewCaseCount: 0, stopEffectCount: 0 });

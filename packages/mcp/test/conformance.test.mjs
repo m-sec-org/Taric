@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AuthorityStore, createCoreService, createPrincipal, policyDigest, uuidv7 } from "@taric/core";
+import { AuthorityStore, EZ_DEFAULT_TENANT_ID, createCoreService, createPrincipal, policyDigest, tenantSessionRoot, uuidv7 } from "@taric/core";
 import { createMcpServer } from "../dist/server.js";
 import { ensureApprovedScope } from "../../core/test/scope-fixture.mjs";
 
@@ -47,7 +47,7 @@ function errorCode(envelope, expected) {
 
 async function bindSession(f, server, session_id) {
   const result = await invoke(server, "artifact.session.bind", {
-    engagement_id: f.engagement_id, session_id, root: join(f.contentRoot, session_id), mode: "host-session",
+    engagement_id: f.engagement_id, session_id, root: tenantSessionRoot(f.contentRoot, EZ_DEFAULT_TENANT_ID, f.engagement_id, session_id), mode: "host-session",
   });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal("root" in result.data, false);
@@ -201,7 +201,7 @@ test("host MCP binds Work claims and fences checkpoint, Action and Artifact call
     ["action.host-result", { ...run, action_id: decision.action_id, mode: "host_hitl", status: "unknown" }],
     ["artifact.store.begin", { engagement_id: f.engagement_id, session_id: "session-a", payload_kind: "text", media_type: "text/plain" }],
   ]) errorCode(await invoke(other, name, request), "authorization_error");
-  errorCode(await invoke(own, "artifact.session.bind", { engagement_id: f.engagement_id, session_id: "session-b", root: join(f.contentRoot, "session-b"), mode: "host-session" }), "authorization_error");
+  errorCode(await invoke(own, "artifact.session.bind", { engagement_id: f.engagement_id, session_id: "session-b", root: tenantSessionRoot(f.contentRoot, EZ_DEFAULT_TENANT_ID, f.engagement_id, "session-b"), mode: "host-session" }), "authorization_error");
   errorCode(await invoke(own, "action.recommend", { ...recommendation, generation: run.generation + 1 }), "stale_version");
   errorCode(await invoke(own, "action.host-decision", { ...decision, generation: run.generation + 1 }), "stale_version");
   errorCode(await invoke(own, "work.transition", { ...run, generation: run.generation + 1, status: "running" }), "stale_version");

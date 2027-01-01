@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AuthorityStore, createCoreService, createPrincipal, publishProjection, uuidv7 } from "../dist/index.js";
+import { AuthorityStore, createCoreService, createPrincipal, publishProjection, uuidv7, EZ_DEFAULT_TENANT_ID, tenantSessionRoot } from "../dist/index.js";
 import { ensureApprovedScope } from "./scope-fixture.mjs";
 const { ArtifactContentStore } = await import("../dist/artifact-content-store.js");
 
@@ -21,7 +21,7 @@ async function setup() {
 test("Core stores and retrieves exact binary bytes while list remains metadata-only", async () => {
   const ctx = (await setup());
   try {
-    const session_id = "task-session"; const root = join(ctx.dir, "content", "session-a");
+    const session_id = "task-session"; const root = tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, "session-a");
     const bind = (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root, mode: "host-session" }));
     assert.equal(bind.ok, true); assert.equal("root" in bind.data, false);
     const bytes = Buffer.from([0, 255, 1, 13, 10, 128]); const content_hash = sha256(bytes);
@@ -50,7 +50,7 @@ test("task-target credentials round-trip as opaque Artifact bytes through explic
   const ctx = (await setup());
   try {
     const session_id = "credential-session";
-    await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root: join(ctx.dir, "content", session_id), mode: "host-session" });
+    await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root: tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, session_id), mode: "host-session" });
     const bytes = Buffer.from("username=operator\npassword=TARGET-PASSWORD-CANARY\ncookie=session=TARGET-COOKIE-CANARY\ntoken=TARGET-TOKEN-CANARY\n", "utf8");
     const content_hash = sha256(bytes);
     const begun = await ctx.service.dispatch("artifact.store.begin", ctx.host, { engagement_id: ctx.engagement_id, session_id, payload_kind: "text", media_type: "text/plain", expected_bytes: bytes.length, expected_hash: content_hash });
@@ -76,7 +76,7 @@ test("transport rejects oversized or non-canonical base64 before decoding", asyn
   const ctx = (await setup());
   try {
     const session_id = "transport-session";
-    (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root: join(ctx.dir, "content", session_id), mode: "host-session" }));
+    (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root: tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, session_id), mode: "host-session" }));
     const begun = (await ctx.service.dispatch("artifact.store.begin", ctx.host, { engagement_id: ctx.engagement_id, session_id, payload_kind: "binary", media_type: "application/octet-stream" }));
     assert.equal((await ctx.service.dispatch("artifact.store.append", ctx.host, { engagement_id: ctx.engagement_id, session_id, upload_id: begun.data.upload_id, ordinal: 0, data: "YQ", chunk_hash: sha256(Buffer.from("a")) })).error.code, "validation_error");
     const direct = new ArtifactContentStore(join(ctx.dir, "direct-content")); await direct.initialize();
@@ -90,7 +90,7 @@ test("transport rejects oversized or non-canonical base64 before decoding", asyn
 test("incomplete and mismatched uploads stay invisible and session roots reject symlink escapes", async () => {
   const ctx = (await setup());
   try {
-    const root = join(ctx.dir, "content", "session-a"); const session_id = "task-session";
+    const root = tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, "session-a"); const session_id = "task-session";
     (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root, mode: "host-session" }));
     const begin = (await ctx.service.dispatch("artifact.store.begin", ctx.host, { engagement_id: ctx.engagement_id, session_id, payload_kind: "text", media_type: "text/plain" }));
     assert.equal((await ctx.service.dispatch("artifact.content.list", ctx.host, { engagement_id: ctx.engagement_id, session_id })).data.items.length, 0);
@@ -115,14 +115,14 @@ test("artifact catalog survives Core recreation and corrupt/missing payloads fai
   const dir = mkdtempSync(join(tmpdir(), "taric-artifacts-restart-")); const db = join(dir, "authority.sqlite"); const root = join(dir, "content");
   let store = new AuthorityStore(db); let service = (await createCoreService(store, root)); const engagement_id = uuidv7(); const host = createPrincipal("host", "host-a", engagement_id); const reader = createPrincipal("host", "reader-a", engagement_id, ["content_read"]); const session_id = "task-session";
   try {
-    (await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: join(root, "session-a"), mode: "host-session" }));
+    (await service.dispatch("artifact.session.bind", host, { engagement_id, session_id, root: tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, "session-a"), mode: "host-session" }));
     const bytes = Buffer.from("persisted"); const digest = sha256(bytes); const begun = (await service.dispatch("artifact.store.begin", host, { engagement_id, session_id, payload_kind: "text", media_type: "text/plain" }));
     (await service.dispatch("artifact.store.append", host, { engagement_id, session_id, upload_id: begun.data.upload_id, ordinal: 0, data: bytes.toString("base64"), chunk_hash: digest }));
     const committed = (await service.dispatch("artifact.store.commit", host, { engagement_id, session_id, upload_id: begun.data.upload_id, total_bytes: bytes.length, content_hash: digest })); (await store.close());
     store = new AuthorityStore(db); service = (await createCoreService(store, root));
     assert.equal((await service.dispatch("artifact.metadata", host, { engagement_id, session_id, content_ref: committed.data.content_ref })).data.content_hash, digest);
     const metadata = (await store.artifactCatalogRows()).find((row) => row.content_ref === committed.data.content_ref);
-    const payloadPath = join(root, "session-a", String(metadata.relative_dir), "payload-000001.part"); writeFileSync(payloadPath, "tampered");
+    const payloadPath = join(tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, "session-a"), String(metadata.relative_dir), "payload-000001.part"); writeFileSync(payloadPath, "tampered");
     assert.equal((await service.dispatch("artifact.content.read", reader, { engagement_id, session_id, content_ref: committed.data.content_ref })).error.code, "conflict");
     rmSync(payloadPath);
     assert.equal((await service.dispatch("artifact.content.read", reader, { engagement_id, session_id, content_ref: committed.data.content_ref })).error.code, "unavailable_host");
@@ -132,7 +132,7 @@ test("artifact catalog survives Core recreation and corrupt/missing payloads fai
 test("external references stay external and begin/commit retries are request-bound", async () => {
   const ctx = (await setup());
   try {
-    const session_id = "task-session"; const root = join(ctx.dir, "content", "session-a");
+    const session_id = "task-session"; const root = tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, "session-a");
     (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root, mode: "host-session" }));
     const external = (await ctx.service.dispatch("artifact.store.begin", ctx.host, { engagement_id: ctx.engagement_id, session_id, payload_kind: "binary", media_type: "application/octet-stream", storage_mode: "external", host_ref: "opaque-host-ref", idempotency_key: "external-1" }));
     assert.equal(external.data.content_status, "external"); assert.equal(external.data.upload_id, undefined);
@@ -164,7 +164,7 @@ test("external Artifact declarations keep declared hashes unverified and Core ne
     const session_id = "external-integrity-session";
     await ctx.service.dispatch("artifact.session.bind", ctx.host, {
       engagement_id: ctx.engagement_id, session_id,
-      root: join(ctx.dir, "content", session_id), mode: "host-session",
+      root: tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, session_id), mode: "host-session",
     });
     const begun = await ctx.service.dispatch("artifact.store.begin", ctx.host, {
       engagement_id: ctx.engagement_id, session_id,
@@ -219,7 +219,7 @@ test("derived Artifact versions retain opaque identity and publish bounded manif
   const ctx = (await setup());
   try {
     const session_id = "version-session";
-    const sessionRoot = join(ctx.dir, "content", session_id);
+    const sessionRoot = tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, session_id);
     (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root: sessionRoot, mode: "host-session" }));
     const put = async (body) => {
       const digest = sha256(body);
@@ -242,7 +242,7 @@ test("derived Artifact versions retain opaque identity and publish bounded manif
 test("run-scoped Artifact writes are bound to the active session Attempt and generation", async () => {
   const ctx = (await setup());
   try {
-    const session_id = "run-session"; const root = join(ctx.dir, "content", "run-session");
+    const session_id = "run-session"; const root = tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, "run-session");
     (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root, mode: "host-session" }));
     const runHost = createPrincipal("host", ctx.host.id, ctx.engagement_id, [], undefined, session_id);
     const work_item_id = uuidv7();
@@ -274,7 +274,7 @@ test("run-bound sessions establish the run link atomically and inherit attributi
     const bound = (await ctx.service.dispatch("artifact.session.bind", ctx.host, {
       engagement_id: ctx.engagement_id,
       session_id,
-      root: join(ctx.dir, "content", session_id),
+      root: tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, session_id),
       mode: "run-bound",
       work_run_id: claimed.data.run_id,
       attempt_id: claimed.data.attempt_ref,
@@ -298,7 +298,7 @@ test("run-bound sessions establish the run link atomically and inherit attributi
     assert.equal(catalogRow.attempt_id, claimed.data.attempt_ref);
     assert.equal(catalogRow.generation, claimed.data.generation);
     assert.equal((await ctx.store.artifactSessions({ engagement_id: ctx.engagement_id, session_id }))[0].mode, "run-bound");
-    assert.equal((await ctx.service.dispatch("artifact.session.bind", ctx.model, { engagement_id: ctx.engagement_id, session_id: "model-session", root: join(ctx.dir, "content", "model-session"), mode: "host-session" })).error.code, "authorization_error");
+    assert.equal((await ctx.service.dispatch("artifact.session.bind", ctx.model, { engagement_id: ctx.engagement_id, session_id: "model-session", root: tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, "model-session"), mode: "host-session" })).error.code, "authorization_error");
   } finally { (await ctx.store.close()); rmSync(ctx.dir, { recursive: true, force: true }); }
 });
 
@@ -306,7 +306,7 @@ test("session binding mode is mandatory and cannot be downgraded or created by a
   const ctx = (await setup());
   try {
     const session_id = "strict-session";
-    const root = join(ctx.dir, "content", session_id);
+    const root = tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, session_id);
     const missingMode = (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root }));
     assert.equal(missingMode.ok, false);
     assert.equal(missingMode.error.code, "validation_error");
@@ -334,7 +334,7 @@ test("session binding mode is mandatory and cannot be downgraded or created by a
 test("execution sidecars expose metadata and correlated Artifact references without bodies", async () => {
   const ctx = (await setup());
   try {
-    const session_id = "execution-session"; const root = join(ctx.dir, "content", "execution-session");
+    const session_id = "execution-session"; const root = tenantSessionRoot(join(ctx.dir, "content"), EZ_DEFAULT_TENANT_ID, ctx.engagement_id, "execution-session");
     (await ctx.service.dispatch("artifact.session.bind", ctx.host, { engagement_id: ctx.engagement_id, session_id, root, mode: "host-session" }));
     const runHost = createPrincipal("host", ctx.host.id, ctx.engagement_id, [], undefined, session_id);
     const { scope } = await ensureApprovedScope(ctx.store, ctx.engagement_id);

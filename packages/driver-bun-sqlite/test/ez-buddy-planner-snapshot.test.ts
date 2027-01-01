@@ -191,7 +191,7 @@ test("正常Planner claim和Provider结算不自触发，未知Provider与未解
     expect(claimed.items.some(item => item.domain === "run" && item.id === execution.fence.runId)).toBe(true);
     expect(claimed.items.some(item => item.domain === "effect" && item.value.kind === "launch")).toBe(true);
     const sessionId = "Planner真实历史";
-    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: `${f.contentRoot}/planner-history`, mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
+    await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: `${f.engagementSessionRoot(p.engagementId)}/planner-history`, mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
     await f.dispatch("eb.history.append", p.host, { engagementId: p.engagementId, requestId: uuidv7(), sessionId, branchId: "main", sequence: 1, previousHash: null, event: { text: "合成Planner历史正文不得进入快照" } });
     const historyPage = await snapshot();
     expect(historyPage.header.semanticDigest).toBe(first.header.semanticDigest);

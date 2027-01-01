@@ -30,7 +30,7 @@ export async function prepareDecisionFor(f, p, kind = "dispatch", options = {}, 
   const execution = await f.dispatch("eb.job.claim", p.host, { engagementId: p.engagementId, jobId: queued.jobId });
   await options.afterClaim?.(f, p, execution);
   const sessionId = `规划模型-${execution.fence.attemptId}`;
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: join(f.contentRoot, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: sessionId, root: f.engagementSessionRoot(p.engagementId, sessionId), mode: "run-bound", work_run_id: execution.fence.runId, attempt_id: execution.fence.attemptId, generation: execution.fence.generation, owner_host: p.host.id });
   let userText = serializeOrderedPlannerPrompt({ header: first.header, items: frozen.items });
   if (options.compact) {
     const sealed = await f.dispatch("eb.state.fold.seal", p.host, { version: "eb.state.fold.seal/1", engagementId: p.engagementId, requestId: uuidv7(), snapshotId: first.header.snapshotId });
@@ -48,7 +48,7 @@ export async function prepareDecisionFor(f, p, kind = "dispatch", options = {}, 
   const begin = await f.dispatch("eb.provider.begin", p.host, { engagementId: p.engagementId, requestId: `provider:${providerAttemptId}`, providerAttemptId, jobId: execution.jobId, runId: execution.fence.runId, attemptId: execution.fence.attemptId, generation: execution.fence.generation, managerEpoch: execution.fence.managerEpoch, requestDigest: providerRequestDigest(approval.modelDigest, messages, approval.maxOutputTokens), modelDigest: approval.modelDigest, approvalRef: approval.approvalRef, rateVersion: approval.rateVersion, currency: approval.currency, deadlineAt: execution.input.deadlineAt, reserve: { tokens: 100, bytes: 1000, costMicros: 100 } });
   const usage = { tokens: 1, inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, bytes: 1, costMicros: 1, tokenSource: "provider", byteSource: "transport", costSource: "approved_rate", rateVersion: approval.rateVersion, currency: approval.currency };
   const usageSession = `规划用量-${providerAttemptId}`;
-  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: usageSession, root: join(f.contentRoot, usageSession), mode: "host-session" });
+  await f.dispatch("artifact.session.bind", p.host, { engagement_id: p.engagementId, session_id: usageSession, root: f.engagementSessionRoot(p.engagementId, usageSession), mode: "host-session" });
   const artifact = await uploadEbArtifact({ ...f, engagementId: p.engagementId }, usageSession, JSON.stringify({ version: "eb.provider.usage/2", engagementId: p.engagementId, providerAttemptId, requestDigest: begin.requestDigest, modelDigest: approval.modelDigest, fence: execution.fence, outcome: "completed", terminalDigest: digest(assistant), usage }), p.host);
   await f.dispatch("eb.provider.settle", p.host, { engagementId: p.engagementId, requestId: `provider:settle:${providerAttemptId}`, providerAttemptId, expectedRevision: 0, usage: { ...usage, evidenceRef: artifact.content_ref }, outcome: "completed", terminalDigest: digest(assistant) });
   await append(2, user.hash, assistant);
