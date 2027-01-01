@@ -477,6 +477,8 @@ export interface CoreService {
     artifactHistoryRead(principal: Principal, input: { engagement_id: string; session_id: string; content_ref: string; offset?: number; length?: number; chunk_cursor?: string; max_response_bytes?: number }): Promise<ApiResponse<Record<string, unknown>>>;
     capabilityStatus(principal?: Principal): Promise<ApiResponse<Record<string, unknown>>>;
     dispatch(operation: string, principal: Principal, request: Record<string, unknown>): Promise<ApiResponse<unknown>>;
+    /** 网关托管的 Artifact 会话根需要 engagement 的租户绑定（与 ArtifactContentStore.bind 同一解析），在调用主体的租户上下文内读取。 */
+    resolveEngagementTenantId?(engagementId: string, principal?: Principal): Promise<string | undefined>;
     /** 宿主面（host/operator）进程内订阅：信号无内容，投递前重鉴权，漏信号由权威状态读取恢复。 */
     subscribe(principal: Principal, options: {
         engagement_id: string;
@@ -2364,6 +2366,7 @@ export async function createCoreService(store: AuthorityStore, contentRoot = pro
     return {
         ...runtime,
         dispatch: (operation: string, principal: Principal, request: Record<string, unknown>) => withTenantContext(principal?.tenant_id, () => runtime.dispatch(operation, principal, request)),
+        resolveEngagementTenantId: (engagementId: string, principal?: Principal) => withTenantContext(principal?.tenant_id, () => store.resolveTenantId(engagementId)),
     };
 }
 function authorize(principal: Principal, operation: string, engagementId?: string): ApiResponse<{

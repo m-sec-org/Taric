@@ -7,7 +7,7 @@ import { ContractValidationError } from "./validation.js";
  */
 export function safeTenantSegment(tenantId: string): string {
   if (typeof tenantId !== "string" || !tenantId.trim()) throw new ContractValidationError("validation_error", "tenant id is required for a tenant directory segment");
-  const encoded = tenantId.replace(/[^A-Za-z0-9_.-]/g, (char) => `%${char.charCodeAt(0).toString(16)}`);
+  const encoded = tenantId.replace(/[^A-Za-z0-9_.-]/g, (char) => `%${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
   // 只含点的租户 id 会成为 "." / ".." 目录段：把点也编码掉
   return encoded === "." || encoded === ".." ? encoded.replace(/\./g, "%2e") : encoded;
 }

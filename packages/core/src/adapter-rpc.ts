@@ -2,14 +2,14 @@ import { createServer, type Server, type Socket } from "node:net";
 import { createServer as createTlsServer, type TlsOptions } from "node:tls";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createHash } from "node:crypto";
-import { join } from "node:path";
 import { access, chmod, mkdir, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ApiResponse, CoreService, Principal } from "./service.js";
 import { registerTransportPrincipal } from "./service.js";
 import { ContractValidationError } from "./validation.js";
 import { ARTIFACT_CHUNK_BYTES, ARTIFACT_DEPLOYMENT_PROFILE, type ArtifactBinaryAppendStreamInput } from "./artifact-content-store.js";
+import { tenantSessionRoot } from "./tenant-session-root.js";
+import { EZ_DEFAULT_TENANT_ID } from "./ez-buddy/tenant.js";
 
 export interface AdapterRpcOptions {
   socket_path?: string;
@@ -227,8 +227,10 @@ async function dispatchAdapterOperation(service: CoreService, principal: Princip
   if (network && operation === "artifact.ingest_file") return { ok: false, error: { code: "unsupported_capability", message: "path-based Artifact ingestion is local to the Core host; use bounded Artifact transfer or an external reference" } };
   if (network && operation === "artifact.session.bind") {
     if (!networkContentRoot || typeof request.session_id !== "string" || !request.session_id.trim()) return { ok: false, error: { code: "unsupported_capability", message: "remote Artifact session binding requires a gateway-managed content root" } };
-    const bindingKey = `${principal.id}\0${request.engagement_id}\0${request.session_id}`;
-    request = { ...request, root: join(networkContentRoot, "remote-sessions", createHash("sha256").update(bindingKey).digest("hex")) };
+    // 远端不能自选目录：会话根由网关按 <contentRoot>/<safeTenant>/<engagementId>/<sessionId> 托管生成（与本地绑定同一合同），
+    // 租户取 engagement 的绑定（未绑定即缺省租户），否则 ArtifactContentStore.bind 会按租户/项目目录合同拒绝。
+    const tenantId = (await service.resolveEngagementTenantId?.(String(request.engagement_id), principal)) ?? EZ_DEFAULT_TENANT_ID;
+    request = { ...request, root: tenantSessionRoot(networkContentRoot, tenantId, String(request.engagement_id), request.session_id) };
   }
   const readsArtifactContent = operation === "artifact.content.read" || (operation === "artifact.content.list" && request.include_content === true) || (operation === "artifact.session.output" && request.include_content === true);
   const requestedMax = request.max_response_bytes;

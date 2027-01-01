@@ -456,7 +456,8 @@ ${Object.values(PG_JOIN_TENANT_DEFINERS).join("\n")}`;
  */
 export const AUTHORITY_PG_METADATA_GUARD = `CREATE OR REPLACE FUNCTION metadata_immutable_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $fn$
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW.key = OLD.key AND NEW.key IN ('display_sequence', 'indexed_seq') THEN
+  -- 计数器只接受非负十进制整数：非数字值会让 authorityDrift 对所有租户报计数器漂移并阻断全部写入
+  IF TG_OP = 'UPDATE' AND NEW.key = OLD.key AND NEW.key IN ('display_sequence', 'indexed_seq') AND NEW.value ~ '^[0-9]+$' THEN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'metadata_immutable: only display_sequence and indexed_seq may be updated; metadata rows cannot be inserted, deleted or otherwise changed';

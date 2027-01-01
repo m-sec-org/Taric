@@ -127,6 +127,7 @@ function jsonBytes(value: unknown): number { return Buffer.byteLength(JSON.strin
 function checkHash(value: string, label: string): void { if (!SHA.test(value)) fail("validation_error", `${label} must be sha256`); }
 function safeSegment(value: string, label: string): void { if (!value || value === "." || value === ".." || value.includes("/") || value.includes("\\")) fail("validation_error", `${label} must be an opaque segment`); }
 function isWithin(root: string, candidate: string): boolean { return candidate === root || candidate.startsWith(`${root}${sep}`); }
+function isStrictlyUnder(root: string, candidate: string): boolean { return candidate.startsWith(`${root}${sep}`); }
 function canonicalWithin(root: string, candidate: string): string { const requested = resolve(candidate); if (!isWithin(root, requested)) fail("authorization_error", "path escaped the task session"); const resolved = realpathSync(requested); if (!isWithin(root, resolved)) fail("authorization_error", "path escaped the task session"); return resolved; }
 function cursorEncode(value: Record<string, unknown>): string { return Buffer.from(JSON.stringify(value)).toString("base64url"); }
 function cursorDecode(value: string): Record<string, unknown> { try { const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(); return parsed as Record<string, unknown>; } catch { fail("validation_error", "invalid catalog cursor"); } }
@@ -213,12 +214,14 @@ export class ArtifactContentStore {
     // 与核心表的租户合同一致：没有绑定的 engagement 回落缺省租户（行写入也是这样归属的），目录前缀随之确定。
     // 先按词法路径断言再创建目录：被拒绝的绑定不得在 spool 里留下任何目录。
     const boundTenantId = this.#authority?.resolveTenantId ? (await this.#authority.resolveTenantId(input.engagement_id)) ?? EZ_DEFAULT_TENANT_ID : undefined;
-    if (boundTenantId !== undefined && !isWithin(tenantSessionRoot(resolve(this.#configuredRoot), boundTenantId, input.engagement_id), requested)) fail("authorization_error", "session root is outside the tenant/engagement directory");
+    if (boundTenantId !== undefined && !isStrictlyUnder(tenantSessionRoot(resolve(this.#configuredRoot), boundTenantId, input.engagement_id), requested)) fail("authorization_error", "session root is outside the tenant/engagement directory");
     mkdirSync(requested, { recursive: true, mode: 0o700 }); const canonicalRequested = realpathSync(requested);
     if (canonicalRequested !== this.#root && !canonicalRequested.startsWith(`${this.#root}${sep}`)) fail("authorization_error", "session root is outside configured content root");
     // 会话根按 <contentRoot>/<safeTenant>/<engagementId>/ 源头隔离：两个租户共用 contentRoot 时同名会话不会在 UNIQUE(root) 上冲突，
-    // 也不会把工件写进其它租户/项目的目录。Authority 提供租户绑定时强制断言（旧式 <contentRoot>/<sessionId> 根被拒绝）。
-    if (boundTenantId !== undefined && !isWithin(tenantSessionRoot(this.#root, boundTenantId, input.engagement_id), canonicalRequested)) fail("authorization_error", "session root is outside the tenant/engagement directory");
+    // 也不会把工件写进其它租户/项目的目录。Authority 提供租户绑定时强制断言（旧式 <contentRoot>/<sessionId> 根被拒绝），
+    // 且必须严格位于项目前缀之下：等于前缀的根会与本项目之后的所有会话根重叠。
+    const canonicalTenantPrefix = boundTenantId !== undefined ? tenantSessionRoot(this.#root, boundTenantId, input.engagement_id) : undefined;
+    if (canonicalTenantPrefix !== undefined && !isStrictlyUnder(canonicalTenantPrefix, canonicalRequested)) fail("authorization_error", "session root is outside the tenant/engagement directory");
     for (const bound of this.#bindings.values()) {
       if (bound.engagement_id === input.engagement_id && bound.session_id === input.session_id) continue;
       if (isWithin(bound.root, canonicalRequested) || isWithin(canonicalRequested, bound.root)) fail("conflict", "task session roots cannot overlap");
