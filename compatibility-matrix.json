@@ -2,8 +2,8 @@
   "extensions": [
     {
       "version": "ez-buddy-lifecycle/1",
-      "implementation_digest": "sha256:b8877146042d689340010213807d6be34fc27bcd117b4fbcd49f7e87bbc5196e",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/45",
+      "implementation_digest": "sha256:802265b322447221b5d0951469af9fcf299df65867c344086dbe862413035643",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/46",
       "runtime_conformance_version": "ez-buddy-lifecycle-conformance/1",
       "runtime_scenario": "activation_cas_and_signed_ready",
       "operations": [
@@ -175,7 +175,7 @@
     {
       "version": "ez-buddy-workbench/55",
       "storage_contract_version": "authority-storage/5+ez-buddy-lifecycle/5+ez-buddy-workbench/55",
-      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/45",
+      "sql_schema_version": "authority-sql/5+ez-buddy-lifecycle/9+ez-buddy-workbench/46",
       "contracts": [
         "ebEngagementPauseRequest",
         "ebEngagementResumeBusinessRequest",
