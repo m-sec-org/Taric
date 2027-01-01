@@ -1380,7 +1380,9 @@ export class AuthorityStore {
         const events = (await this.sql.all("SELECT commit_seq FROM events ORDER BY commit_seq")) as Array<{
             commit_seq: number;
         }>;
-        events.forEach((event, index) => { if (Number(event.commit_seq) !== index + 1)
+        // PostgreSQL 多租户：FORCE RLS 下会话只看得到本租户的事件，序号缺口来自其它租户，不是漂移；
+        // 跨缺口的前驱哈希完整性由 verifyAudit 经只返回哈希的 definer 函数核对。SQLite（无 RLS）缺口即损坏。
+        events.forEach((event, index) => { if (Number(event.commit_seq) !== index + 1 && this.sql.backend !== "postgresql")
             errors.push(`event sequence gap at ${event.commit_seq}`); });
         const counter = Number(((await this.sql.get("SELECT value FROM metadata WHERE key='display_sequence'")) as {
             value?: string;
@@ -5465,11 +5467,22 @@ export class AuthorityStore {
             const events = (await this.sql.all("SELECT * FROM events ORDER BY commit_seq")) as any[];
             const errors: string[] = [];
             let prev: string | null = null;
-            for (const [index, event] of events.entries()) {
-                if (Number(event.commit_seq) !== index + 1)
-                    errors.push(`event ${event.event_id}: sequence gap, expected ${index + 1}, found ${event.commit_seq}`);
-                if (event.prev_hash !== prev)
+            let prevSeq = 0;
+            for (const event of events) {
+                const commitSeq = Number(event.commit_seq);
+                if (commitSeq !== prevSeq + 1) {
+                    // 租户视图下的缺口：经 SECURITY DEFINER 的哈希查询核对全局前驱（只暴露哈希，不暴露其它租户的事件内容）
+                    const bridged = this.sql.backend === "postgresql"
+                        ? (await this.sql.get<{ prev_hash: string | null }>("SELECT taric_audit_prev_hash(?) AS prev_hash", commitSeq))?.prev_hash
+                        : undefined;
+                    if (bridged === undefined)
+                        errors.push(`event ${event.event_id}: sequence gap, expected ${prevSeq + 1}, found ${event.commit_seq}`);
+                    else if (event.prev_hash !== bridged)
+                        errors.push(`event ${event.event_id}: previous hash mismatch`);
+                }
+                else if (event.prev_hash !== prev)
                     errors.push(`event ${event.event_id}: previous hash mismatch`);
+                prevSeq = commitSeq;
                 try {
                     const expected = hash(json({ event_id: event.event_id, eventType: event.event_type, subjectId: event.subject_id ?? undefined, payload: JSON.parse(event.payload), prev_hash: event.prev_hash, created_at: event.created_at }));
                     if (event.hash !== expected)

@@ -402,6 +402,24 @@ test("PG 全表（含非 eb_ 核心表与补齐 eb_ 表）RLS 隔离：租户 A 
     assert.equal((await sessionA.query(`UPDATE ${s("metadata")} SET value='7' WHERE key='indexed_seq'`)).rowCount, 1, "indexed_seq 必须可更新（updateIndexedWatermark）");
     assert.equal((await admin.query(`SELECT value FROM "${schema}".metadata WHERE key='schema_version'`)).rows[0].value, "1.0.0");
 
+    // 16. 审计链校验在租户视图下成立：租户只看得到全局链中自己的事件，缺口处经只返回哈希的 definer 核对前驱；
+    //     本租户事件被篡改仍被识别，且不影响其它租户的校验结果。
+    const auditPool = new pgModule.Pool({ connectionString: appUrl.toString(), max: 1 });
+    const auditStore = new PostgresAuthorityStore(auditPool, { schema, migrate: false });
+    try {
+      // 第 2 步种下的探测事件（rls.probe）使用占位哈希，其自身的 hash mismatch 是夹具数据，不是链问题；除此之外不得有任何错误
+      const placeholders = (await admin.query(`SELECT event_id FROM "${schema}".events WHERE event_type IN ('rls.probe','orphan.probe')`)).rows.map((row) => row.event_id);
+      const realB = (await admin.query(`SELECT event_id FROM "${schema}".events WHERE tenant_id='tenant-b' AND NOT (event_id = ANY($1)) ORDER BY commit_seq LIMIT 1`, [placeholders])).rows[0].event_id;
+      const notPlaceholder = (error) => !placeholders.some((id) => error.includes(id));
+      assert.deepEqual((await withTenantContext("tenant-a", () => auditStore.verifyAudit())).errors.filter(notPlaceholder), []);
+      assert.deepEqual((await withTenantContext("tenant-b", () => auditStore.verifyAudit())).errors.filter(notPlaceholder), []);
+      assert.match(AUTHORITY_PG_TENANT_LAYOUT, /CREATE OR REPLACE FUNCTION taric_audit_prev_hash\(p_commit_seq BIGINT\) RETURNS TEXT[\s\S]*?SECURITY DEFINER/);
+      await admin.query(`UPDATE "${schema}".events SET payload='{"tampered":true}' WHERE event_id=$1`, [realB]);
+      const tamperedB = await withTenantContext("tenant-b", () => auditStore.verifyAudit());
+      assert.ok(tamperedB.errors.some((error) => error.includes(realB) && error.includes("hash mismatch")), JSON.stringify(tamperedB.errors));
+      assert.deepEqual((await withTenantContext("tenant-a", () => auditStore.verifyAudit())).errors.filter(notPlaceholder), []);
+    } finally { await auditStore.close(); await auditPool.end(); }
+
     // 13. 迁移角色必须 BYPASSRLS 或超级用户：普通角色迁移在 DO 块 fail-closed（不得留下半迁移 schema 可用）。
     const plainRole = `taric_rls_plain_${suffix}`;
     await admin.query(`CREATE ROLE ${plainRole} LOGIN PASSWORD 'taric'`);

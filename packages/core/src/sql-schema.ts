@@ -465,7 +465,9 @@ DROP TRIGGER IF EXISTS metadata_immutable_guard ON metadata;
 CREATE TRIGGER metadata_immutable_guard BEFORE INSERT OR UPDATE OR DELETE ON metadata FOR EACH ROW EXECUTE FUNCTION metadata_immutable_guard();`;
 
 /** events 纳入 RLS 后，nextEvent 的 commit_seq/prev_hash 不能按租户可见行计算（会分叉碰撞）；链头由 SECURITY DEFINER 函数以表 owner 身份全局读取。 */
-export const AUTHORITY_PG_AUDIT_HEAD = `CREATE OR REPLACE FUNCTION taric_audit_head() RETURNS TABLE(next_seq BIGINT, prev_hash TEXT) LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT COALESCE(MAX(events.commit_seq),0)+1, (SELECT e.hash FROM events e ORDER BY e.commit_seq DESC LIMIT 1) FROM events $fn$;`;
+export const AUTHORITY_PG_AUDIT_HEAD = `CREATE OR REPLACE FUNCTION taric_audit_head() RETURNS TABLE(next_seq BIGINT, prev_hash TEXT) LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT COALESCE(MAX(events.commit_seq),0)+1, (SELECT e.hash FROM events e ORDER BY e.commit_seq DESC LIMIT 1) FROM events $fn$;
+CREATE OR REPLACE FUNCTION taric_audit_prev_hash(p_commit_seq BIGINT) RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $fn$ SELECT e.hash FROM events e WHERE e.commit_seq = p_commit_seq - 1 $fn$;`;
+/** taric_audit_prev_hash 只返回全局链上前一个事件的哈希：租户视图下的审计链校验用它核对跨缺口的前驱，不暴露其它租户的事件内容。 */
 
 /** FORCE ROW LEVEL SECURITY 下 definer 函数（taric_engagement_tenant / taric_audit_head）以 owner 身份执行也会被策略过滤，除非该角色 BYPASSRLS；超级用户自行显式授予，否则 fail-closed。 */
 export const AUTHORITY_PG_MIGRATOR_BYPASS = `DO $fn$
