@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { ArtifactContentStore, AuthorityStore, createCoreService, createPrincipal, uuidv7 } from "../dist/index.js";
+import { ArtifactContentStore, AuthorityStore, createCoreService, createPrincipal, uuidv7, tenantSessionRoot, EZ_DEFAULT_TENANT_ID } from "../dist/index.js";
 
 function candidate(engagement_id, index = 0, evidence_refs = []) {
   return { schema_version: "1.0.0", engagement_id, kind: "claim", created_at: new Date().toISOString(), provenance: { host_id: "scale", producer_id: "scale", source_kind: "model" }, proposition: `claim ${index}`, status: "proposed", evidence_refs, limitations: [] };
@@ -238,14 +238,14 @@ test("doctor and preview detect corrupt Artifact files without changing the cata
     const artifacts = new ArtifactContentStore(root, store); await artifacts.initialize();
     const engagement_id = uuidv7();
     const session_id = "session";
-    (await artifacts.bind({ engagement_id, session_id, root: join(root, session_id), mode: "host-session" }));
+    (await artifacts.bind({ engagement_id, session_id, root: tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" }));
     const bytes = Buffer.from("verified");
     const content_hash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const upload = (await artifacts.begin({ engagement_id, session_id, payload_kind: "text", media_type: "text/plain" }));
     (await artifacts.append({ engagement_id, session_id, upload_id: upload.upload_id, ordinal: 0, chunk_hash: content_hash, data: bytes.toString("base64") }));
     const row = (await artifacts.commit({ engagement_id, session_id, upload_id: upload.upload_id, total_bytes: bytes.length, content_hash }));
     const service = (await createCoreService(store, root));
-    writeFileSync(join(root, session_id, row.relative_dir, "payload-000001.part"), "tampered");
+    writeFileSync(join(tenantSessionRoot(root, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), row.relative_dir, "payload-000001.part"), "tampered");
     const before = (await store.events());
     const operator = createPrincipal("operator", "operator");
     const doctor = (await service.auditDoctor(operator));

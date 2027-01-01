@@ -4,7 +4,7 @@ import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCoreService } from "@taric/core";
-import { createPrincipal, uuidv7 } from "@taric/core";
+import { createPrincipal, uuidv7, tenantSessionRoot, EZ_DEFAULT_TENANT_ID } from "@taric/core";
 import { AuthorityStore } from "@taric/core";
 import { cliCommands, cliSubcommands, discoverCliConfig, normalizeCliOperation, resolveCliStartup, runCli } from "../dist/cli.js";
 test("CLI help lists deterministic Phase 1 commands", async () => {
@@ -108,7 +108,7 @@ test("Artifact CLI round-trips content through Core and requires explicit read c
     const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const call = async (operation, input, extra = []) => runCli([operation, JSON.stringify(input), ...extra], service, host);
     try {
-    const binding = await call("artifact.session.bind", { engagement_id, session_id, root: join(contentRoot, session_id), mode: "host-session" });
+    const binding = await call("artifact.session.bind", { engagement_id, session_id, root: tenantSessionRoot(contentRoot, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" });
         assert.equal(binding.exitCode, 0);
         const begun = JSON.parse((await call("artifact.store.begin", { engagement_id, session_id, payload_kind: "binary", media_type: "application/octet-stream", expected_bytes: bytes.length, expected_hash: digest })).stdout).data;
         assert.equal(begun.content_status, "pending");
@@ -133,7 +133,7 @@ test("Artifact CLI append-file streams a bounded file and rejects files above 64
     const store = new AuthorityStore(); const service = (await createCoreService(store, contentRoot)); const host = { id: "cli-file-host", role: "host", engagement_id };
     const bytes = Buffer.from("streamed from a local file"); const file = join(dir, "payload.bin"); await writeFile(file, bytes);
     try {
-        const binding = await runCli(["artifact.session.bind", JSON.stringify({ engagement_id, session_id, root: join(contentRoot, session_id), mode: "host-session" })], service, host);
+        const binding = await runCli(["artifact.session.bind", JSON.stringify({ engagement_id, session_id, root: tenantSessionRoot(contentRoot, EZ_DEFAULT_TENANT_ID, engagement_id, session_id), mode: "host-session" })], service, host);
         assert.equal(binding.exitCode, 0);
         const begun = JSON.parse((await runCli(["artifact.store.begin", JSON.stringify({ engagement_id, session_id, payload_kind: "binary", media_type: "application/octet-stream" })], service, host)).stdout).data;
         const metadata = JSON.stringify({ engagement_id, session_id, upload_id: begun.upload_id, ordinal: 0 });

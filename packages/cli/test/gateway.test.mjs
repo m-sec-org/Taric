@@ -8,7 +8,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createPrincipal, createCoreService, AuthorityStore, uuidv7 } from "@taric/core";
+import { createPrincipal, createCoreService, AuthorityStore, uuidv7, tenantSessionRoot, EZ_DEFAULT_TENANT_ID } from "@taric/core";
 import { parseGatewayConfig, gatewayResolver, startGateway } from "../dist/gateway.js";
 
 const hostToken = "host-token-0123456789abcdef0123456789abcdef";
@@ -110,7 +110,7 @@ test("taric gateway serves configured tokens over one listener end to end", asyn
     const readerClient = rpcClient(join(directory, "gw.sock"));
     readerClient.send({ jsonrpc: "2.0", id: 4, method: "taric.identify", params: { token: contentReaderToken, declare: { role: "host", principal_id: "content-reader-gw", engagement_id } } });
     assert.equal((await readerClient.waitForLine((line) => line.includes('"id":4'))).result.ok, true);
-    readerClient.send({ jsonrpc: "2.0", id: 5, method: "taric.dispatch", params: { token: contentReaderToken, operation: "artifact.session.bind", request: { engagement_id, session_id: "credential-session", root: join(contentRoot, "credential-session"), mode: "host-session" } } });
+    readerClient.send({ jsonrpc: "2.0", id: 5, method: "taric.dispatch", params: { token: contentReaderToken, operation: "artifact.session.bind", request: { engagement_id, session_id: "credential-session", root: tenantSessionRoot(contentRoot, EZ_DEFAULT_TENANT_ID, engagement_id, "credential-session"), mode: "host-session" } } });
     assert.equal((await readerClient.waitForLine((line) => line.includes('"id":5'))).result.ok, true);
     const targetCredential = Buffer.from("username=operator\npassword=TARGET-GATEWAY-PASSWORD\ncookie=session=TARGET-GATEWAY-COOKIE\ntoken=TARGET-GATEWAY-TOKEN\n", "utf8");
     const targetHash = `sha256:${createHash("sha256").update(targetCredential).digest("hex")}`;

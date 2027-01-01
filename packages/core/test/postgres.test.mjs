@@ -44,6 +44,11 @@ import { AUTHORITY_TENANT_TABLES } from "../dist/index.js";
 /** B3-6 全表多租户布局门：覆盖清单每表必须有 tenant_id 列（migrate:false 与只读就绪检查共用）。 */
 const TENANT_COLUMNS = AUTHORITY_TENANT_TABLES.map((table_name) => ({ table_name, column_name: "tenant_id", data_type: "text" }));
 const TENANT_MISSING = AUTHORITY_TENANT_TABLES.map((table) => `${table}.tenant_id`);
+/** migrate:false 布局门同时要求上下文修订链摘要列与作业挂起原因列；完整布局夹具必须携带。 */
+const CHAIN_AND_HOLD_COLUMNS = [
+  { table_name: "eb_context_revisions", column_name: "chain_digest", data_type: "text" },
+  { table_name: "eb_jobs", column_name: "hold_reason", data_type: "text" },
+];
 /** 诊断 details.missing 上限；超出部分被截断。 */
 const DIAGNOSTIC_MISSING_LIMIT = 32;
 /** eb_audit_observations.tenant_id 由全表租户布局夹具提供时，审计观察布局门不再重复报告该列。 */
@@ -166,7 +171,7 @@ test("PostgreSQL 禁用迁移且缺少授权选择布局时在执行前拒绝", 
     await assert.rejects(store.migrate(), (error) => {
       assert.equal(error.code, "unsupported_schema_version");
       assert.equal(error.details.failed_marker, "authority.layout");
-      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "<redacted>", "eb_manager_recovery_snapshots.items_pruned", "eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding", "<redacted>", "<redacted>", "<redacted>", ...AUDIT_OBS_MISSING, ...AUDIT_STATE_MISSING, ...TENANT_MISSING.slice(0, DIAGNOSTIC_MISSING_LIMIT - 31).map((item) => /authorization/i.test(item) ? "<redacted>" : item)]);
+      assert.deepEqual(error.details.missing, ["eb_manager_recovery_snapshots.fingerprint", "<redacted>", "eb_manager_recovery_snapshots.items_pruned", "eb_context_revisions.body_compressed", "eb_context_revisions.storage_encoding", "eb_context_revisions.chain_digest", "eb_jobs.hold_reason", "<redacted>", "<redacted>", "<redacted>", ...AUDIT_OBS_MISSING, ...AUDIT_STATE_MISSING.slice(0, DIAGNOSTIC_MISSING_LIMIT - 26)]);
       return true;
     });
     assert.equal(statements.at(-1), "ROLLBACK");
@@ -188,6 +193,7 @@ for (const [label, overrides] of [["合法单列主键", {}], ...invalidSelectio
       { table_name: "eb_manager_recovery_snapshots", column_name: "items_pruned", data_type: "integer" },
         { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
         { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
+        ...CHAIN_AND_HOLD_COLUMNS,
         ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
         ...AUDIT_OBS_COLUMNS,
         ...AUDIT_STATE_COLUMNS,
@@ -232,6 +238,7 @@ test("PostgreSQL 禁用迁移且缺少恢复快照 fingerprint 列时在执行�
       { table_name: "proposals", column_name: "expected_version", data_type: "integer" },
       { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
       { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
+      ...CHAIN_AND_HOLD_COLUMNS,
       ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
       ...AUDIT_OBS_COLUMNS,
       ...AUDIT_STATE_COLUMNS,
@@ -266,6 +273,7 @@ test("PostgreSQL 禁用迁移且缺少 eb_context_revisions 压缩列时在执�
       { table_name: "eb_manager_recovery_snapshots", column_name: "fingerprint", data_type: "text" },
       { table_name: "eb_manager_recovery_snapshots", column_name: "change_token", data_type: "text" },
       { table_name: "eb_manager_recovery_snapshots", column_name: "items_pruned", data_type: "integer" },
+      ...CHAIN_AND_HOLD_COLUMNS,
       ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
       ...AUDIT_STATE_COLUMNS,
       ...TENANT_COLUMNS,
@@ -301,6 +309,7 @@ test("PostgreSQL 禁用迁移且缺少 eb_audit_observations 表时在执行前�
       { table_name: "eb_manager_recovery_snapshots", column_name: "items_pruned", data_type: "integer" },
       { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
       { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
+      ...CHAIN_AND_HOLD_COLUMNS,
       ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
       ...AUDIT_STATE_COLUMNS,
       ...TENANT_COLUMNS,
@@ -336,6 +345,7 @@ test("PostgreSQL 禁用迁移且缺少 eb_observer_audit_state 表时在执行�
       { table_name: "eb_manager_recovery_snapshots", column_name: "items_pruned", data_type: "integer" },
       { table_name: "eb_context_revisions", column_name: "body_compressed", data_type: "bytea" },
       { table_name: "eb_context_revisions", column_name: "storage_encoding", data_type: "text" },
+      ...CHAIN_AND_HOLD_COLUMNS,
       ...["engagement_id", "processing_authorization_ref", "policy_digest"].map(column_name => ({ table_name: "eb_planner_authorization_selections", column_name, data_type: "text" })),
       ...AUDIT_OBS_COLUMNS,
       ...TENANT_COLUMNS,

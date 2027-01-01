@@ -52,27 +52,28 @@ for (const [name, fixture] of backends) {
   test(`${name} nested writer siblings serialize and roll back only their own scope`, { skip: live ? "TARIC_TEST_DATABASE_URL is required" : false }, async () => {
     await fixture(async ({ driver, store }) => {
       const observed = [];
+      await driver.run("CREATE TABLE IF NOT EXISTS uow_probe(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       await driver.transaction("write", async () => {
         const results = await Promise.allSettled([
           driver.transaction("write", async () => {
             observed.push("failed:start");
-            await driver.run("INSERT INTO metadata(key,value) VALUES(?,?)", "rollback-sibling", "1");
+            await driver.run("INSERT INTO uow_probe(key,value) VALUES(?,?)", "rollback-sibling", "1");
             await delay(20);
             observed.push("failed:end");
             throw new Error("expected rollback");
           }),
           driver.transaction("write", async () => {
             observed.push("success:start");
-            assert.equal(await driver.get("SELECT value FROM metadata WHERE key=?", "rollback-sibling"), undefined);
-            await driver.transaction("write", () => driver.run("INSERT INTO metadata(key,value) VALUES(?,?)", "nested-success", "1"));
+            assert.equal(await driver.get("SELECT value FROM uow_probe WHERE key=?", "rollback-sibling"), undefined);
+            await driver.transaction("write", () => driver.run("INSERT INTO uow_probe(key,value) VALUES(?,?)", "nested-success", "1"));
             observed.push("success:end");
           }),
         ]);
         assert.equal(results[0].status, "rejected"); assert.equal(results[1].status, "fulfilled");
       });
       assert.deepEqual(observed, ["failed:start", "failed:end", "success:start", "success:end"]);
-      assert.equal(await driver.get("SELECT value FROM metadata WHERE key=?", "rollback-sibling"), undefined);
-      assert.equal((await driver.get("SELECT value FROM metadata WHERE key=?", "nested-success")).value, "1");
+      assert.equal(await driver.get("SELECT value FROM uow_probe WHERE key=?", "rollback-sibling"), undefined);
+      assert.equal((await driver.get("SELECT value FROM uow_probe WHERE key=?", "nested-success")).value, "1");
       assert.equal((await store.verifyAudit()).valid, true);
       await assert.rejects(store.artifactMutation(async () => {
         await Promise.all([
@@ -87,6 +88,7 @@ for (const [name, fixture] of backends) {
   test(`${name} a rejected writer group drains siblings before rolling its parent back`, { skip: live ? "TARIC_TEST_DATABASE_URL is required" : false }, async () => {
     await fixture(async ({ driver, store }) => {
       const observed = [];
+      await driver.run("CREATE TABLE IF NOT EXISTS uow_probe(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       await assert.rejects(driver.transaction("write", () => Promise.all([
         driver.transaction("write", async () => {
           observed.push("failed");
@@ -94,12 +96,12 @@ for (const [name, fixture] of backends) {
         }),
         driver.transaction("write", async () => {
           await delay(20);
-          await driver.run("INSERT INTO metadata(key,value) VALUES(?,?)", "late-sibling", "1");
+          await driver.run("INSERT INTO uow_probe(key,value) VALUES(?,?)", "late-sibling", "1");
           observed.push("drained");
         }),
       ])), /expected first failure/);
       assert.deepEqual(observed, ["failed", "drained"]);
-      assert.equal(await driver.get("SELECT value FROM metadata WHERE key=?", "late-sibling"), undefined);
+      assert.equal(await driver.get("SELECT value FROM uow_probe WHERE key=?", "late-sibling"), undefined);
       await store.createRecord({ engagement_id: uuidv7(), kind: "claim", proposition: "new transaction remains usable" }, "L1");
       assert.equal((await store.verifyAudit()).valid, true);
     });
