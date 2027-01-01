@@ -113,36 +113,54 @@ test("零报告零产物的 deadline_exceeded / manual_review / cancelled 分派
     }
     const before = await preflight(local, p);
     expect(before.residuals.every(residual => residual.dispositionStatus === "accepted_with_limitations")).toBe(true);
-    expect(before.blockers.filter(blocker => blocker.startsWith("residual_incomplete") || blocker.startsWith("coverage_incomplete"))).toEqual([]);
+    expect(before.blockers.filter(blocker => /^(residual_incomplete|coverage_incomplete|coverage_undispatched)/.test(blocker))).toEqual([]);
     await expect(seal(f, p, local, await commitSealReady(f, p, local), before.residualManifestDigest)).resolves.toMatchObject({ phase: "source_set_frozen" });
   });
 }, 90_000);
 
-test("未处置的 not_tested 覆盖单元阻断封板：coverage_incomplete:<cellId>，直到其最新覆盖分派获得有效处置", async () => {
+test("未闭合的 not_tested 覆盖单元阻断封板：从未派发报 coverage_undispatched:<cellId>，已派发但最新覆盖分派未处置报 coverage_incomplete:<cellId>，封板错误分别给出补救", async () => {
   await withEbAuthority(async f => {
     const { p, local } = await prepareWorkbench(f, 2);
-    expect((await preflight(local, p)).blockers.filter(blocker => blocker.startsWith("coverage_incomplete"))).toHaveLength(2);
     const [cellA, cellB] = p.projected.bindings.map(binding => binding.cellId) as [string, string];
+    // 两个单元都从未派发：不得与“已派发未处置”混为同一个阻断码
+    const virgin = await preflight(local, p);
+    expect(virgin.blockers).toEqual(expect.arrayContaining([`coverage_undispatched:${cellA}`, `coverage_undispatched:${cellB}`]));
+    expect(virgin.blockers.filter(blocker => blocker.startsWith("coverage_incomplete"))).toEqual([]);
     // 只分派并取消第一个单元；第二个单元从未分派
     const covered = await createPlannerAssignment(f, p, 0);
     await markTerminal(f, covered, "cancelled");
     const open = await preflight(local, p);
-    expect(open.blockers).toEqual(expect.arrayContaining([`coverage_incomplete:${cellA}`, `coverage_incomplete:${cellB}`]));
+    expect(open.blockers).toEqual(expect.arrayContaining([`coverage_incomplete:${cellA}`, `coverage_undispatched:${cellB}`]));
+    expect(open.blockers).not.toContain(`coverage_undispatched:${cellA}`);
+    expect(open.blockers).not.toContain(`coverage_incomplete:${cellB}`);
+    // 封板门禁先检查残余处置：已派发未处置的单元在封板时以 residual_incomplete 拒绝，走不到覆盖检查；
+    // 两类缺口并列的封板文案由 describeCoverageGaps 负责，这里直接钉死其文案
+    const { describeCoverageGaps } = await import("@taric/core");
+    expect(describeCoverageGaps([`coverage_undispatched:${cellB}`, `coverage_incomplete:${cellA}`])).toBe(
+      `覆盖单元未闭合：从未派发的覆盖单元：${cellB}（需 Planner 派发覆盖分派，或由操作员记录为 not_applicable）；最新覆盖分派未获处置的覆盖单元：${cellA}（需操作员处置该分派的残余）`,
+    );
+    expect(describeCoverageGaps([`coverage_undispatched:${cellB}`])).toBe(`覆盖单元未闭合：从未派发的覆盖单元：${cellB}（需 Planner 派发覆盖分派，或由操作员记录为 not_applicable）`);
+    const intent = await commitSealReady(f, p, local);
+    await expect(seal(f, p, local, intent, open.residualManifestDigest)).rejects.toMatchObject({ code: "residual_incomplete", message: expect.stringContaining(covered.assignmentId) });
 
     const residual = await residualOf(local, p, covered.assignmentId);
     await dispose(f, p, residual);
     const half = await preflight(local, p);
     expect(half.blockers).not.toContain(`coverage_incomplete:${cellA}`);
-    expect(half.blockers).toContain(`coverage_incomplete:${cellB}`);
-    // 残余已全部处置，但从未分派的单元仍未闭合 -> 封板拒绝
-    const intent = await commitSealReady(f, p, local);
-    await expect(seal(f, p, local, intent, half.residualManifestDigest)).rejects.toMatchObject({ code: "coverage_incomplete" });
+    expect(half.blockers).not.toContain(`coverage_undispatched:${cellA}`);
+    expect(half.blockers).toContain(`coverage_undispatched:${cellB}`);
+    // 残余已全部处置，但从未派派的单元仍未闭合 -> 封板仍拒绝，且错误只列出未派发这一类
+    await expect(seal(f, p, local, intent, half.residualManifestDigest)).rejects.toMatchObject({
+      code: "coverage_incomplete",
+      message: expect.stringMatching(new RegExp(`^覆盖单元未闭合：从未派发[^；]*${cellB}`)),
+    });
+    await expect(seal(f, p, local, intent, half.residualManifestDigest)).rejects.toMatchObject({ message: expect.not.stringContaining("最新覆盖分派未获处置") });
 
     const second = await createPlannerAssignment(f, p, 1);
     await markTerminal(f, second, "deadline_exceeded");
     await dispose(f, p, await residualOf(local, p, second.assignmentId));
     const closed = await preflight(local, p);
-    expect(closed.blockers.filter(blocker => blocker.startsWith("coverage_incomplete"))).toEqual([]);
+    expect(closed.blockers.filter(blocker => /^(coverage_incomplete|coverage_undispatched)/.test(blocker))).toEqual([]);
     await expect(seal(f, p, local, intent, closed.residualManifestDigest)).resolves.toMatchObject({ phase: "source_set_frozen" });
   });
 }, 90_000);

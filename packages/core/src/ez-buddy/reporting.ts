@@ -456,7 +456,7 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   if ((await residualManifestDigest(tx, input.engagementId, now)) !== input.residualManifestDigest) throw new DomainError("residual_incomplete", "残余清单摘要与当前权威事实不符");
   for (const subject of await residualState(tx, input.engagementId, now)) if (subject.disposition === null) throw new DomainError("residual_incomplete", `残余事实未获操作员处置：${subject.subjectId}`);
   const coverageGaps = await coverageClosureBlockers(tx, input.engagementId, input.scopeRevision, input.taskManifestRevision, now);
-  if (coverageGaps.length > 0) throw new DomainError("coverage_incomplete", `覆盖单元未闭合且其最新覆盖分派未获处置：${coverageGaps.join(",")}`);
+  if (coverageGaps.length > 0) throw new DomainError("coverage_incomplete", describeCoverageGaps(coverageGaps));
   await validatePhysicalAndSpool(tx, input.engagementId, control, now);
   const pendingJob = await tx.sql.get<{ job_id: string }>("SELECT job_id FROM eb_jobs WHERE engagement_id=? AND (status IN ('queued','deferred_queued','running') OR active_run_ref IS NOT NULL) LIMIT 1", input.engagementId);
   if (pendingJob) throw new DomainError("conflict", `任务未完成或仍绑定活动执行：${pendingJob.job_id}`);
@@ -640,7 +640,22 @@ async function zeroArtifactSubject(tx: EbTransaction, engagementId: string, subj
   return (await tx.sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM eb_reports WHERE engagement_id=? AND assignment_id=?", engagementId, assignmentId))!.count === 0;
 }
 
-/** 未闭合覆盖单元：既非 tested 也非 not_applicable，且其最新覆盖分派没有有效残余处置 -> `coverage_incomplete:<cellId>`。 */
+const COVERAGE_UNDISPATCHED = "coverage_undispatched:";
+const COVERAGE_INCOMPLETE = "coverage_incomplete:";
+/** 封板拒绝文案：两类缺口的操作员补救不同，分开列出——从未派发需要派发或记录 not_applicable，已派发未处置需要处置该分派的残余。 */
+export function describeCoverageGaps(gaps: readonly string[]): string {
+  const undispatched = gaps.filter(gap => gap.startsWith(COVERAGE_UNDISPATCHED)).map(gap => gap.slice(COVERAGE_UNDISPATCHED.length));
+  const incomplete = gaps.filter(gap => gap.startsWith(COVERAGE_INCOMPLETE)).map(gap => gap.slice(COVERAGE_INCOMPLETE.length));
+  const parts = [
+    ...(undispatched.length ? [`从未派发的覆盖单元：${undispatched.join(",")}（需 Planner 派发覆盖分派，或由操作员记录为 not_applicable）`] : []),
+    ...(incomplete.length ? [`最新覆盖分派未获处置的覆盖单元：${incomplete.join(",")}（需操作员处置该分派的残余）`] : []),
+  ];
+  return `覆盖单元未闭合：${parts.join("；")}`;
+}
+/**
+ * 未闭合覆盖单元（既非 tested 也非 not_applicable）：从未有分派引用 -> `coverage_undispatched:<cellId>`（补救：派发或记录 not_applicable）；
+ * 最新覆盖分派没有有效残余处置 -> `coverage_incomplete:<cellId>`（补救：处置该分派的残余）。两个阻断码对应不同的操作员动作，不得合并。
+ */
 async function coverageClosureBlockers(tx: EbTransaction, engagementId: string, scopeRevision: string, planRevision: string, now: string): Promise<string[]> {
   const projection = await tx.sql.get<{ manifest_ref: string }>("SELECT manifest_ref FROM eb_coverage_projections WHERE engagement_id=? AND plan_revision=? AND scope_revision=?", engagementId, planRevision, scopeRevision);
   if (!projection) return [];
@@ -657,7 +672,8 @@ async function coverageClosureBlockers(tx: EbTransaction, engagementId: string, 
   const blockers: string[] = [];
   for (const cell of open) {
     const latest = latestCovering(cell.cellId);
-    if (!latest || !disposed.has(latest.assignment_id)) blockers.push(`coverage_incomplete:${cell.cellId}`);
+    if (!latest) blockers.push(`${COVERAGE_UNDISPATCHED}${cell.cellId}`);
+    else if (!disposed.has(latest.assignment_id)) blockers.push(`${COVERAGE_INCOMPLETE}${cell.cellId}`);
   }
   return blockers;
 }

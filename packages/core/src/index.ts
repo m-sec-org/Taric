@@ -49,7 +49,7 @@ export { EZ_BUDDY_LIFECYCLE_CONFORMANCE_VERSION, EZ_BUDDY_LIFECYCLE_CONFORMANCE_
 
 export { buildScopeArtifact, nativeScopePolicy, DEFAULT_TRANSPORT_POLICY } from "./ez-buddy/engagement-scope.js";
 export { coverageStatus } from "./ez-buddy/engagement-coverage.js";
-export { FINAL_REPORT_SCOPE_BOUNDARY_SENTENCE, deriveFinalReportLimitations, extractHttpEvidenceMetadata, renderAuthorityMarkdown } from "./ez-buddy/reporting.js";
+export { FINAL_REPORT_SCOPE_BOUNDARY_SENTENCE, deriveFinalReportLimitations, describeCoverageGaps, extractHttpEvidenceMetadata, renderAuthorityMarkdown } from "./ez-buddy/reporting.js";
 export { EB_HYPOTHESIS_STATUSES, MAX_HYPOTHESIS_CANDIDATES, activateHypothesesForMaterializedAssignment, activeHypothesisNodeIdsForAssignment, applyHypothesisReviewOutcome, assertHypothesisBinding, enrichAdaptiveManifestWithHypotheses, hypothesisClosureOf, releaseHypothesisActiveAssignment } from "./ez-buddy/hypotheses.js";
 export { budgetExhaustedForNewSolver, plannerSnapshotDigests, validateAdvisoryBrief, validatePlannerScratchpad, ADVISORY_BRIEF_MAX_BYTES, PLANNER_SCRATCHPAD_MAX_BYTES, PLANNER_SNAPSHOT_DOMAINS } from "./ez-buddy/planner-snapshot.js";
 export { truncatePlannerScratchpadEntries, applyPlannerScratchpadUpdate, readPlannerScratchpadPayload, queryPlannerScratchpad } from "./ez-buddy/planner-scratchpad.js";
