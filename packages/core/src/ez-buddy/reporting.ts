@@ -143,7 +143,7 @@ async function unresolvedPlannerRetries(tx: EbTransaction, engagementId: string,
     );
   }
   return tx.sql.all<{ root_job_id: string }>(
-    `SELECT r.root_job_id FROM eb_planner_retries r WHERE r.engagement_id=? AND r.successor_job_id IS NULL AND NOT EXISTS (SELECT 1 FROM eb_jobs js JOIN eb_jobs jr ON jr.engagement_id=r.engagement_id AND jr.job_id=r.root_job_id WHERE js.engagement_id=r.engagement_id AND js.job_id=? AND ${tx.sql.backend === "postgresql" ? "js.ctid > jr.ctid" : "js.rowid > jr.rowid"}) ORDER BY r.root_job_id`,
+    `SELECT r.root_job_id FROM eb_planner_retries r WHERE r.engagement_id=? AND r.successor_job_id IS NULL AND NOT EXISTS (SELECT 1 FROM eb_jobs js JOIN eb_jobs jr ON jr.engagement_id=r.engagement_id AND jr.job_id=r.root_job_id WHERE js.engagement_id=r.engagement_id AND js.job_id=? AND ${tx.sql.backend === "postgresql" ? 'js.job_id COLLATE "C" > jr.job_id COLLATE "C"' : "js.rowid > jr.rowid"}) ORDER BY r.root_job_id`,
     engagementId,
     sealJobId,
   );

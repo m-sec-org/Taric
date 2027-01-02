@@ -306,7 +306,26 @@ test.skipIf(!databaseUrl && !requirePg)("PG 真库：finalization.preflight → 
     });
     await completeModelAuditWatermark(f, p);
 
+    // 已提交 seal_ready 之前落库的历史重试记录即使 root 任务多次 UPDATE 迁移元组也不应阻断；同代自指或未决新重试仍阻断。
+    const sealJobId = String(planner.request.execution.jobId);
+    const olderRootJobId = uuidv7(Date.now() - 120_000);
+    await f.driver.run(
+      "INSERT INTO eb_jobs(job_id,engagement_id,work_item_id,kind,input_digest,input_body,budget_body,status) SELECT ?,engagement_id,?,kind,input_digest,input_body,budget_body,'failed' FROM eb_jobs WHERE job_id=?",
+      olderRootJobId, uuidv7(), sealJobId,
+    );
+    await f.driver.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?)", p.engagementId, olderRootJobId, new Date(Date.now() - 60_000).toISOString(), new Date(Date.now() + 60_000).toISOString());
+    await f.driver.run("UPDATE eb_jobs SET status='cancelled' WHERE job_id=?", olderRootJobId);
+    await f.driver.run("UPDATE eb_jobs SET status='failed' WHERE job_id=?", olderRootJobId);
+
     const preSealControl = await local.dispatch("eb.authority.query", p.host, { engagementId: p.engagementId });
+    const supersededPreflight = await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: preSealControl.revision, executionGeneration: preSealControl.executionGeneration });
+    expect(supersededPreflight.blockers.some((blocker: string) => blocker.startsWith("planner_retry:"))).toBe(false);
+
+    await f.driver.run("INSERT INTO eb_planner_retries(engagement_id,root_job_id,successor_job_id,retry_ordinal,failed_at,next_attempt_at) VALUES(?,?,NULL,1,?,?)", p.engagementId, sealJobId, new Date().toISOString(), new Date(Date.now() + 60_000).toISOString());
+    const selfRetryPreflight = await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: preSealControl.revision, executionGeneration: preSealControl.executionGeneration });
+    expect(selfRetryPreflight.blockers).toContain(`planner_retry:${sealJobId}`);
+    await f.driver.run("DELETE FROM eb_planner_retries WHERE engagement_id=? AND root_job_id=?", p.engagementId, sealJobId);
+
     const preflight = await local.dispatch("eb.finalization.preflight", p.host, { engagementId: p.engagementId, expectedRevision: preSealControl.revision, executionGeneration: preSealControl.executionGeneration });
     expect(preflight.blockers).toEqual([]);
 
