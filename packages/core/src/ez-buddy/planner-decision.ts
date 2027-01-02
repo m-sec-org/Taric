@@ -424,8 +424,9 @@ async function inputContext(tx: EbTransaction, principal: EbPrincipal, job: JobR
 
 async function settledAssistant(tx: EbTransaction, principal: EbPrincipal, job: JobRow, sessionId: string, sequence: number, providerAttemptId: string, allowError = false) {
   const provider = await tx.sql.get<{ body: string; status: string; job_id: string; host_id: string; run_id: string; attempt_id: string; generation: number; model_digest: string; request_digest: string; evidence_ref: string }>("SELECT * FROM eb_provider_requests WHERE engagement_id=? AND provider_attempt_id=?", principal.engagementId, providerAttemptId);
-  const count = await tx.sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM eb_provider_requests WHERE engagement_id=? AND job_id=? AND (json_extract(body,'$.request.purpose') IS NULL OR json_extract(body,'$.request.purpose')<>'state_fold')", principal.engagementId, job.job_id);
-  if (!provider || !(provider.status === "completed" || allowError && provider.status === "error") || provider.job_id !== job.job_id || provider.host_id !== principal.id || provider.run_id !== job.active_run_ref || count?.count !== 1) reject("规划决定缺少唯一真实已结算 Provider");
+  const requestRows = await tx.sql.all<{ body: string }>("SELECT body FROM eb_provider_requests WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
+  const nonFoldCount = requestRows.filter(row => (JSON.parse(row.body) as { request?: { purpose?: unknown } }).request?.purpose !== "state_fold").length;
+  if (!provider || !(provider.status === "completed" || allowError && provider.status === "error") || provider.job_id !== job.job_id || provider.host_id !== principal.id || provider.run_id !== job.active_run_ref || nonFoldCount !== 1) reject("规划决定缺少唯一真实已结算 Provider");
   const session = await tx.sql.get<{ mode: string; work_run_id: string; attempt_id: string; generation: number; owner_host: string }>("SELECT * FROM artifact_sessions WHERE engagement_id=? AND session_id=?", principal.engagementId, sessionId);
   if (!session || session.mode !== "run-bound" || session.work_run_id !== provider.run_id || session.attempt_id !== provider.attempt_id || session.generation !== provider.generation || session.owner_host !== principal.id) reject("规划归档会话不属于真实Provider执行");
   const snapshot = JSON.parse(provider.body) as JsonObject, usage = object(snapshot.usage);
@@ -480,7 +481,10 @@ export async function recordPlannerProgress(tx: EbTransaction, principal: EbPrin
   const prior = await priorRequest(tx, principal, "eb.planner.progress", json(request) as JsonObject);
   if (prior) return prior;
   if (await tx.sql.get("SELECT 1 FROM eb_planner_decisions WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id)) reject("已提交决定不能被观察覆盖");
-  const nonFoldProviderForAttempt = () => tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND attempt_id=? AND (json_extract(body,'$.request.purpose') IS NULL OR json_extract(body,'$.request.purpose')<>'state_fold')", principal.engagementId, request.fence.attemptId);
+  const nonFoldProviderForAttempt = async () => {
+    const rows = await tx.sql.all<{ body: string }>("SELECT body FROM eb_provider_requests WHERE engagement_id=? AND attempt_id=?", principal.engagementId, request.fence.attemptId);
+    return rows.some(row => (JSON.parse(row.body) as { request?: { purpose?: unknown } }).request?.purpose !== "state_fold");
+  };
   if (reason === "input_too_large") {
     if ((await frozenPlannerInput(tx, principal, input)).prompt.length <= 262144 || await nonFoldProviderForAttempt()) reject("输入超限观察缺少真实证据");
   } else if (reason === "mandatory_input_too_large") {

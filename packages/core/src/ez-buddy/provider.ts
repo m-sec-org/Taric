@@ -43,12 +43,15 @@ export async function beginProvider(tx: EbTransaction, principal: EbPrincipal, i
   const job = await tx.sql.get<{ work_item_id: string; kind: EbJobExecution["kind"]; active_run_ref: string | null; status: string; input_body: string }>("SELECT work_item_id,kind,active_run_ref,status,input_body FROM eb_jobs WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);
   const binding = await tx.sql.get<ProviderBinding>("SELECT * FROM eb_provider_job_bindings WHERE job_id=? AND engagement_id=?", input.jobId, principal.engagementId);
   if (!job || job.status !== "running" || job.active_run_ref !== input.runId || !binding) throw new DomainError("authorization_error", "Provider 请求没有当前 Job 和模型批准绑定");
-  if (job.kind === "planner" && input.purpose !== "state_fold" && JSON.parse(job.input_body).version === "eb.planner.job-input/1" && await tx.sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND job_id=? AND (json_extract(body,'$.request.purpose') IS NULL OR json_extract(body,'$.request.purpose')<>'state_fold') LIMIT 1", principal.engagementId, input.jobId)) throw new DomainError("conflict", "正式规划任务只允许一次真实Provider尝试");
+  if (job.kind === "planner" && input.purpose !== "state_fold" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") {
+    const priorRequests = await tx.sql.all<{ body: string }>("SELECT body FROM eb_provider_requests WHERE engagement_id=? AND job_id=?", principal.engagementId, input.jobId);
+    if (priorRequests.some(row => (JSON.parse(row.body) as { request?: { purpose?: unknown } }).request?.purpose !== "state_fold")) throw new DomainError("conflict", "正式规划任务只允许一次真实Provider尝试");
+  }
   const fence = { workItemId: job.work_item_id, runId: input.runId, attemptId: input.attemptId, generation: input.generation, owner: principal.id, managerEpoch: input.managerEpoch };
   await validateExecution(tx, principal, { jobId: input.jobId, workItemId: job.work_item_id, kind: job.kind, fence, input: JSON.parse(job.input_body) });
-  const current = await tx.sql.get<{ plan_ref: string }>("SELECT json_extract(body,'$.eb_workbench.currentPlanRevision') AS plan_ref FROM records WHERE id=?", principal.engagementId);
-  if (binding.plan_revision !== current?.plan_ref) throw new DomainError("stale_version", "Provider Job 的冻结计划不再是当前计划");
   const product = await tx.sql.get<{ body: string }>("SELECT body FROM records WHERE id=?", principal.engagementId);
+  const currentPlanRef = product ? (JSON.parse(product.body) as { eb_workbench?: { currentPlanRevision?: string } }).eb_workbench?.currentPlanRevision : undefined;
+  if (binding.plan_revision !== currentPlanRef) throw new DomainError("stale_version", "Provider Job 的冻结计划不再是当前计划");
   await assertCurrentProductPlan(tx.sql, principal.engagementId, JSON.parse(product!.body).eb_workbench);
   const authorization = await tx.sql.get<{ body: string; source_hashes: string }>("SELECT body,source_hashes FROM eb_processing_authorizations WHERE engagement_id=? AND authorization_ref=?", principal.engagementId, binding.authorization_ref);
   if (!authorization || Date.parse(JSON.parse(authorization.body).expiresAt) <= Date.parse(await tx.sql.now())) throw new DomainError("authorization_error", "模型处理授权不存在或已过期");

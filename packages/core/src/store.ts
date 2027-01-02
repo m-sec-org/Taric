@@ -3077,7 +3077,8 @@ export class AuthorityStore {
     private async ezBuddyProcessingRun(body: Record<string, unknown>, hostId: string, cleanup = false): Promise<boolean> {
         const job = await this.sql.get<import("./ez-buddy/processing-authorization.js").JobRow>("SELECT * FROM eb_jobs WHERE work_item_id=?", body.work_item_id);
         if (!job) return false;
-        const principal: EbPrincipal = { role: "host", id: hostId, engagementId: job.engagement_id };
+        const jobTenantId = (job as { tenant_id?: string }).tenant_id;
+        const principal: EbPrincipal = { role: "host", id: hostId, engagementId: job.engagement_id, ...(typeof jobTenantId === "string" && jobTenantId ? { tenantId: jobTenantId } : {}) };
         const tx = await createEbTransaction(this.sql, principal, "eb.job.claim", this);
         await tx.assertFence(principal, { workItemId: job.work_item_id, runId: String(body.run_id), attemptId: String(body.attempt_ref), generation: Number(body.generation), owner: hostId, managerEpoch: Number(body.eb_manager_epoch) }, job.input_digest);
         if (cleanup) return false;

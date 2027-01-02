@@ -352,7 +352,9 @@ export async function cancelReviewerExecution(tx: EbTransaction, principal: EbPr
   if (run && !["completed", "failed", "cancelled", "lost"].includes(run.status)) {
     const body = JSON.parse(run.body) as JsonObject;
     await tx.sql.run("UPDATE work_runs SET status='cancelled',body=?,updated_at=? WHERE run_id=? AND generation=?", canonicalJson({ ...body, status: "cancelled", ended_at: now }), now, row.run_id, row.generation);
-    await tx.sql.run("UPDATE attempts SET status='cancelled',body=json_set(body,'$.status','cancelled'),updated_at=? WHERE attempt_id=? AND generation=?", now, row.attempt_id, row.generation);
+    const attempt = await tx.sql.get<{ body: string }>("SELECT body FROM attempts WHERE attempt_id=? AND generation=?", row.attempt_id, row.generation);
+    const attemptBody = attempt ? JSON.parse(attempt.body) as JsonObject : {};
+    await tx.sql.run("UPDATE attempts SET status='cancelled',body=?,updated_at=? WHERE attempt_id=? AND generation=?", canonicalJson({ ...attemptBody, status: "cancelled" }), now, row.attempt_id, row.generation);
   }
   await tx.sql.run("UPDATE eb_jobs SET status='cancelled',active_run_ref=NULL WHERE job_id=? AND active_run_ref=?", row.job_id, row.run_id);
   await tx.sql.run("UPDATE eb_reviewer_executions SET status='cancelled',revision=revision+1,updated_at=? WHERE engagement_id=? AND execution_id=? AND revision=?", now, principal.engagementId, request.executionId, row.revision);

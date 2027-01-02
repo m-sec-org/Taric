@@ -86,6 +86,26 @@ function parseFinalization(row: FinalizationRow | undefined, control: ControlRow
   };
 }
 
+async function productPointers(tx: EbTransaction, engagementId: string): Promise<{ scope_revision: string | null; plan_revision: string | null }> {
+  const row = await tx.sql.get<{ body: string }>("SELECT body FROM records WHERE id=? AND engagement_id=?", engagementId, engagementId);
+  const workbench = row ? (JSON.parse(row.body) as { eb_workbench?: { currentScopeRevision?: unknown; currentPlanRevision?: unknown } }).eb_workbench : undefined;
+  return {
+    scope_revision: typeof workbench?.currentScopeRevision === "string" ? workbench.currentScopeRevision : null,
+    plan_revision: typeof workbench?.currentPlanRevision === "string" ? workbench.currentPlanRevision : null,
+  };
+}
+
+async function updateFinalizationPhaseBody(tx: EbTransaction, engagementId: string, executionGeneration: number, phase: string, extraBody: Record<string, unknown> = {}, selectedReportRevision?: number): Promise<void> {
+  const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_finalizations WHERE engagement_id=? AND execution_generation=?", engagementId, executionGeneration);
+  const prior = row ? JSON.parse(row.body) as Record<string, unknown> : {};
+  const body = JSON.stringify({ ...prior, ...extraBody, phase });
+  if (selectedReportRevision !== undefined) {
+    await tx.sql.run("UPDATE eb_finalizations SET phase=?,selected_report_revision=?,body=? WHERE engagement_id=? AND execution_generation=?", phase, selectedReportRevision, body, engagementId, executionGeneration);
+  } else {
+    await tx.sql.run("UPDATE eb_finalizations SET phase=?,body=? WHERE engagement_id=? AND execution_generation=?", phase, body, engagementId, executionGeneration);
+  }
+}
+
 async function control(tx: EbTransaction, engagementId: string): Promise<ControlRow> {
   const row = await tx.sql.get<ControlRow>("SELECT * FROM eb_engagement_control WHERE engagement_id=?", engagementId);
   if (!row) throw new DomainError("conflict", "项目缺少控制面");
@@ -102,7 +122,7 @@ async function latestFinalization(tx: EbTransaction, engagementId: string): Prom
 async function plannerIntent(tx: EbTransaction, engagementId: string, decisionRef: string) {
   if (!decisionRef) throw new DomainError("finalization_intent_required", "封板必须引用当前 Planner 意图");
   const row = await tx.sql.get<{ job_id: string; decision_body: string; receipt_body: string }>(
-    "SELECT job_id,decision_body,receipt_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1",
+    `SELECT job_id,decision_body,receipt_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY CAST(${tx.sql.jsonValue("receipt_body", "currentControlRevision")} AS BIGINT) DESC, decision_id DESC LIMIT 1`,
     engagementId,
   );
   if (!row) throw new DomainError("finalization_intent_required", "项目尚无 Planner 决定");
@@ -123,7 +143,7 @@ async function unresolvedPlannerRetries(tx: EbTransaction, engagementId: string,
     );
   }
   return tx.sql.all<{ root_job_id: string }>(
-    "SELECT r.root_job_id FROM eb_planner_retries r WHERE r.engagement_id=? AND r.successor_job_id IS NULL AND NOT EXISTS (SELECT 1 FROM eb_jobs js JOIN eb_jobs jr ON jr.engagement_id=r.engagement_id AND jr.job_id=r.root_job_id WHERE js.engagement_id=r.engagement_id AND js.job_id=? AND js.rowid > jr.rowid) ORDER BY r.root_job_id",
+    `SELECT r.root_job_id FROM eb_planner_retries r WHERE r.engagement_id=? AND r.successor_job_id IS NULL AND NOT EXISTS (SELECT 1 FROM eb_jobs js JOIN eb_jobs jr ON jr.engagement_id=r.engagement_id AND jr.job_id=r.root_job_id WHERE js.engagement_id=r.engagement_id AND js.job_id=? AND ${tx.sql.backend === "postgresql" ? "js.ctid > jr.ctid" : "js.rowid > jr.rowid"}) ORDER BY r.root_job_id`,
     engagementId,
     sealJobId,
   );
@@ -163,7 +183,7 @@ async function residualSubjects(tx: EbTransaction, engagementId: string): Promis
 
 async function effectiveResidual(tx: EbTransaction, engagementId: string, subject: Subject, now: string): Promise<EbResidualDisposition | null> {
   const row = await tx.sql.get<{ body: string }>(
-    "SELECT body FROM eb_residual_dispositions WHERE engagement_id=? AND subject_id=? AND subject_revision=? ORDER BY rowid DESC LIMIT 1",
+    "SELECT body FROM eb_residual_dispositions WHERE engagement_id=? AND subject_id=? AND subject_revision=? ORDER BY disposition_id DESC LIMIT 1",
     engagementId, subject.subjectId, subject.subjectRevision,
   );
   if (!row) return null;
@@ -342,7 +362,7 @@ function totals(entries: EbSourceEntry[]): EbSourceTotals {
 
 async function validateSources(tx: EbTransaction, engagementId: string): Promise<void> {
   const badArtifact = await tx.sql.get<{ content_ref: string }>(
-    "SELECT c.content_ref FROM artifact_catalog c LEFT JOIN artifact_catalog_watermarks w ON w.engagement_id=c.engagement_id AND w.session_id=c.session_id WHERE c.engagement_id=? AND (json_extract(c.body,'$.content_status')<>'available' OR json_extract(c.body,'$.integrity_status')<>'verified' OR w.index_status IS NULL OR w.index_status<>'current' OR NOT EXISTS (SELECT 1 FROM artifact_chunks k WHERE k.content_ref=c.content_ref)) LIMIT 1",
+    `SELECT c.content_ref FROM artifact_catalog c LEFT JOIN artifact_catalog_watermarks w ON w.engagement_id=c.engagement_id AND w.session_id=c.session_id WHERE c.engagement_id=? AND (${tx.sql.jsonValue("c.body", "content_status")}<>'available' OR ${tx.sql.jsonValue("c.body", "integrity_status")}<>'verified' OR w.index_status IS NULL OR w.index_status<>'current' OR NOT EXISTS (SELECT 1 FROM artifact_chunks k WHERE k.content_ref=c.content_ref)) LIMIT 1`,
     engagementId,
   );
   if (badArtifact) throw new DomainError("source_incomplete", `Artifact 原文或索引不完整：${badArtifact.content_ref}`);
@@ -445,10 +465,7 @@ export async function sealFinalization(tx: EbTransaction, principal: EbPrincipal
   if (control.revision !== input.expectedRevision || control.execution_generation !== input.executionGeneration || control.launch_gate !== "open") throw new DomainError("stale_version", "封板控制修订、代际或执行门已变化");
   const intent = await plannerIntent(tx, input.engagementId, input.plannerDecisionRef);
   if (intent.scopeRevision !== input.scopeRevision || intent.taskManifestRevision !== input.taskManifestRevision) throw new DomainError("stale_version", "Planner 意图未绑定当前范围或任务清单");
-  const pointer = await tx.sql.get<{ scope_revision: string | null; plan_revision: string | null }>(
-    "SELECT json_extract(body,'$.eb_workbench.currentScopeRevision') AS scope_revision,json_extract(body,'$.eb_workbench.currentPlanRevision') AS plan_revision FROM records WHERE id=? AND engagement_id=?",
-    input.engagementId, input.engagementId,
-  );
+  const pointer = await productPointers(tx, input.engagementId);
   if (pointer?.scope_revision !== input.scopeRevision || pointer.plan_revision !== input.taskManifestRevision) throw new DomainError("stale_version", "封板范围或任务清单不是当前产品指针");
   const barrier = await readCandidateBarrier(tx, principal, { engagementId: input.engagementId, executionGeneration: input.executionGeneration, expectedIntakeWatermark: input.candidateIntakeWatermark });
   if (barrier.intakeWatermark !== input.candidateIntakeWatermark || barrier.dispositionWatermark !== input.dispositionWatermark || barrier.unresolvedCount > 0 || barrier.archiveGapCount > 0 || barrier.unresolvedLeadCount > 0) throw new DomainError("candidate_incomplete", "候选 intake、处置水位、归档或未消化线索屏障不完整");
@@ -500,7 +517,7 @@ export async function reopenFinalization(tx: EbTransaction, principal: EbPrincip
   );
   if (changed.changes !== 1) throw new DomainError("stale_version", "重开控制面并发冲突");
   const state: EbFinalizationState = { engagementId: input.engagementId, revision: control.revision + 1, phase: "reopened", launchGate: "closed", sourceManifestDigest: null, executionGeneration: control.execution_generation + 1 };
-  await tx.sql.run("UPDATE eb_finalizations SET phase='reopened',body=json_set(body,'$.phase','reopened','$.launchGate','closed') WHERE engagement_id=? AND execution_generation=?", input.engagementId, control.execution_generation);
+  await updateFinalizationPhaseBody(tx, input.engagementId, control.execution_generation, "reopened", { launchGate: "closed" });
   return rememberRequest(tx, principal, "eb.finalization.reopen", input as unknown as JsonObject, state as unknown as JsonObject) as unknown as EbFinalizationState;
 }
 
@@ -516,7 +533,7 @@ export async function openSource(tx: EbTransaction, principal: EbPrincipal, inpu
   const state = await queryFinalization(tx, principal, { engagementId: input.engagementId });
   if (state.executionGeneration !== input.executionGeneration || state.phase !== "source_set_frozen" || state.sourceManifestDigest === null) throw new DomainError("source_snapshot_changed", "当前 generation 尚未由封板事务冻结来源");
   const existing = await tx.sql.get<{ snapshot_id: string; read_seq: number; body: string }>(
-    "SELECT snapshot_id,read_seq,body FROM eb_source_snapshots WHERE engagement_id=? AND execution_generation=? ORDER BY rowid DESC LIMIT 1",
+    "SELECT snapshot_id,read_seq,body FROM eb_source_snapshots WHERE engagement_id=? AND execution_generation=? ORDER BY read_seq DESC, snapshot_id DESC LIMIT 1",
     input.engagementId, input.executionGeneration,
   );
   if (!existing) throw new DomainError("source_incomplete", "封板事务缺少固定来源快照");
@@ -578,13 +595,13 @@ async function advanceResidualWatermark(tx: EbTransaction, engagementId: string,
  * 没有产品指针时取最新范围修订；旧库项目（无工作台范围修订）取当前 scope 记录的 policy_digest。没有任何范围时返回 null。
  */
 async function currentScopePolicyDigest(tx: EbTransaction, engagementId: string): Promise<string | null> {
-  const pointer = await tx.sql.get<{ scope_revision: string | null }>("SELECT json_extract(body,'$.eb_workbench.currentScopeRevision') AS scope_revision FROM records WHERE id=? AND engagement_id=?", engagementId, engagementId);
-  if (pointer?.scope_revision) {
+  const pointer = await productPointers(tx, engagementId);
+  if (pointer.scope_revision) {
     const row = await tx.sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? AND scope_revision=?", engagementId, pointer.scope_revision);
     const current = row ? (JSON.parse(row.body) as { digest?: unknown }).digest : undefined;
     if (typeof current === "string") return current;
   }
-  const latest = await tx.sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1", engagementId);
+  const latest = await tx.sql.get<{ body: string }>("SELECT body FROM eb_scope_revisions WHERE engagement_id=? ORDER BY scope_revision DESC LIMIT 1", engagementId);
   const latestDigest = latest ? (JSON.parse(latest.body) as { digest?: unknown }).digest : undefined;
   if (typeof latestDigest === "string") return latestDigest;
   const legacy = await tx.sql.get<{ body: string }>("SELECT body FROM records WHERE kind='scope' AND engagement_id=? ORDER BY version DESC LIMIT 1", engagementId);
@@ -664,8 +681,8 @@ async function coverageClosureBlockers(tx: EbTransaction, engagementId: string, 
   const open = bindings.filter(cell => cell.status !== "tested" && cell.status !== "not_applicable");
   if (!open.length) return [];
   const disposed = new Set((await residualState(tx, engagementId, now)).filter(({ disposition }) => disposition !== null).map(({ subjectId }) => subjectId));
-  // 最新覆盖分派：rowid 最大的、任务清单引用该单元的分派
-  const covering = await tx.sql.all<{ assignment_id: string; task_manifest: string }>("SELECT assignment_id,task_manifest FROM eb_assignments WHERE engagement_id=? ORDER BY rowid DESC", engagementId);
+  // 最新覆盖分派：assignment_id（UUIDv7 时间序）最大的、任务清单引用该单元的分派
+  const covering = await tx.sql.all<{ assignment_id: string; task_manifest: string }>("SELECT assignment_id,task_manifest FROM eb_assignments WHERE engagement_id=? ORDER BY assignment_id DESC", engagementId);
   const latestCovering = (cellId: string) => covering.find(assignment => {
     try { return ((JSON.parse(assignment.task_manifest) as { coverageCellRefs?: unknown[] }).coverageCellRefs ?? []).some(ref => ref === cellId); } catch { return false; }
   });
@@ -1158,7 +1175,7 @@ export async function commitReportWriter(tx: EbTransaction, principal: EbPrincip
   if (changed.changes < 1) throw new DomainError("stale_version", "报告修订并发冲突");
   await tx.sql.run("INSERT INTO eb_report_artifacts(artifact_digest,engagement_id,report_revision,body_base64,byte_length,created_at) VALUES(?,?,?,?,?,?)", markdownDigest, input.engagementId, nextRevision, input.markdownBase64, bytes.length, input.createdAt);
   await commitJobResult(tx, principal, input.execution, { version: "eb.report.writer-result/2", reportRevision: nextRevision, irDigest, renderDigest: irDigest, artifactDigest: markdownDigest });
-  await tx.sql.run("UPDATE eb_finalizations SET phase='draft_ready',selected_report_revision=?,body=json_set(body,'$.phase','draft_ready','$.selectedReportRevision',?) WHERE engagement_id=? AND execution_generation=?", nextRevision, nextRevision, input.engagementId, control.execution_generation);
+  await updateFinalizationPhaseBody(tx, input.engagementId, control.execution_generation, "draft_ready", { selectedReportRevision: nextRevision }, nextRevision);
   await advanceControl(tx, input.engagementId, input.expectedRevision);
   return rememberRequest(tx, principal, "eb.report.writer.commit", input as unknown as JsonObject, output as unknown as JsonObject) as unknown as EbFinalReportRevision;
 }
@@ -1188,7 +1205,7 @@ export async function commitReportQa(tx: EbTransaction, principal: EbPrincipal, 
   const body = JSON.stringify({ ...reportRevision(row, input.engagementId, input.finalReportRevision), status, artifactRef: input.artifactRef, artifactDigest: input.artifactDigest });
   await tx.sql.run("UPDATE eb_report_revisions SET status=?,body=? WHERE engagement_id=? AND report_revision=?", status, body, input.engagementId, input.finalReportRevision);
   await commitJobResult(tx, principal, input.execution, { version: "eb.report.qa-result/2", status, issues, checkedManifestDigest: input.sourceManifestDigest });
-  await tx.sql.run("UPDATE eb_finalizations SET phase=?,body=json_set(body,'$.phase',?) WHERE engagement_id=? AND execution_generation=?", status, status, input.engagementId, input.executionGeneration);
+  await updateFinalizationPhaseBody(tx, input.engagementId, input.executionGeneration, status);
   await advanceControl(tx, input.engagementId, input.expectedRevision);
   return rememberRequest(tx, principal, "eb.report.qa.commit", input as unknown as JsonObject, output as unknown as JsonObject) as unknown as EbReportQaRecord;
 }
@@ -1214,7 +1231,7 @@ export async function publishReport(tx: EbTransaction, principal: EbPrincipal, i
   );
   const body = JSON.stringify({ ...reportRevision(row, input.engagementId, input.finalReportRevision), status: "published" });
   await tx.sql.run("UPDATE eb_report_revisions SET status='published',body=? WHERE engagement_id=? AND report_revision=?", body, input.engagementId, input.finalReportRevision);
-  await tx.sql.run("UPDATE eb_finalizations SET phase='published',body=json_set(body,'$.phase','published') WHERE engagement_id=? AND execution_generation=?", input.engagementId, input.executionGeneration);
+  await updateFinalizationPhaseBody(tx, input.engagementId, input.executionGeneration, "published");
   await advanceControl(tx, input.engagementId, input.expectedRevision);
   return rememberRequest(tx, principal, "eb.report.publish", input as unknown as JsonObject, output as unknown as JsonObject) as unknown as EbPublicationRecord;
 }
@@ -1251,11 +1268,11 @@ export async function finalizationPreflight(tx: EbTransaction, principal: EbPrin
   requireHost(principal, input.engagementId);
   const state = await requireControl(tx.sql, input.engagementId, principal.id);
   if (state.revision !== input.expectedRevision || state.execution_generation !== input.executionGeneration) throw new DomainError("stale_version", "封板预检控制修订或代际已经变化");
-  const pointer = await tx.sql.get<{ scope_revision: string | null; plan_revision: string | null }>("SELECT json_extract(body,'$.eb_workbench.currentScopeRevision') AS scope_revision,json_extract(body,'$.eb_workbench.currentPlanRevision') AS plan_revision FROM records WHERE id=? AND engagement_id=?", input.engagementId, input.engagementId);
-  const intent = await tx.sql.get<{ job_id: string; decision_body: string; receipt_body: string }>("SELECT job_id,decision_body,receipt_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY rowid DESC LIMIT 1", input.engagementId);
+  const pointer = await productPointers(tx, input.engagementId);
+  const intent = await tx.sql.get<{ job_id: string; decision_body: string; receipt_body: string }>(`SELECT job_id,decision_body,receipt_body FROM eb_planner_decisions WHERE engagement_id=? ORDER BY CAST(${tx.sql.jsonValue("receipt_body", "currentControlRevision")} AS BIGINT) DESC, decision_id DESC LIMIT 1`, input.engagementId);
   const decision = intent ? JSON.parse(intent.decision_body) as { kind?: string; scopeRevision?: string; planRevision?: string; snapshotDigest?: string } : null;
   const receipt = intent ? JSON.parse(intent.receipt_body) as { kind?: string; decisionId?: string; effect?: { kind?: string } } : null;
-  const plannerSnapshot = decision?.snapshotDigest ? await tx.sql.get<{ header: string }>("SELECT header FROM eb_planner_snapshots WHERE engagement_id=? AND json_extract(header,'$.snapshotDigest')=? ORDER BY rowid DESC LIMIT 1", input.engagementId, decision.snapshotDigest) : undefined;
+  const plannerSnapshot = decision?.snapshotDigest ? await tx.sql.get<{ header: string }>(`SELECT header FROM eb_planner_snapshots WHERE engagement_id=? AND ${tx.sql.jsonValue("header", "snapshotDigest")}=? ORDER BY snapshot_id DESC LIMIT 1`, input.engagementId, decision.snapshotDigest) : undefined;
   const plannerHeader = plannerSnapshot ? JSON.parse(plannerSnapshot.header) as { executionGeneration?: number; managerEpoch?: number } : null;
   const validIntent = plannerHeader?.executionGeneration === state.execution_generation && plannerHeader.managerEpoch === state.manager_epoch && decision?.kind === "seal_ready" && receipt?.kind === "seal_ready" && receipt.effect?.kind === "seal_intent" && decision.scopeRevision === pointer?.scope_revision && decision.planRevision === pointer?.plan_revision;
   const watermark = await tx.sql.get<{ value: number }>("SELECT COALESCE(MAX(intake_sequence),0) AS value FROM eb_candidates WHERE engagement_id=? AND execution_generation=?", input.engagementId, input.executionGeneration);

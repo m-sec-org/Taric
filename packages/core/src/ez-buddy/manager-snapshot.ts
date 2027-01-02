@@ -130,11 +130,28 @@ export async function createRecoverySnapshot(tx: EbTransaction, principal: EbPri
   const snapshot: RecoverySnapshot = { snapshot_id: uuidv7(), engagement_id: principal.engagementId, principal_id: principal.id, manager_epoch: control.manager_epoch, recovery_incarnation: control.recovery_incarnation, read_seq: state.readSeq, control_revision: control.revision, completed: 0, fingerprint: state.fingerprint, change_token: changeToken, items_pruned: 0 };
   await tx.sql.run("INSERT INTO eb_manager_recovery_snapshots(snapshot_id,engagement_id,principal_id,manager_epoch,recovery_incarnation,read_seq,control_revision,completed,fingerprint,change_token,items_pruned) VALUES(?,?,?,?,?,?,?,0,?,?,0)", snapshot.snapshot_id, snapshot.engagement_id, snapshot.principal_id, snapshot.manager_epoch, snapshot.recovery_incarnation, snapshot.read_seq, snapshot.control_revision, snapshot.fingerprint, snapshot.change_token);
   for (const domain of domains) {
-    const fields = domain.columns.map(column => `'${column}',${column}`);
-    if ("body" in domain) for (const key of domain.body) fields.push(`'${key}',json_extract(body,'$.${key}')`);
-    await tx.sql.run(`INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) SELECT ?,?,${domain.id},json_object(${fields.join(",")}) FROM ${domain.table} WHERE ${"where" in domain ? domain.where : "engagement_id=?"}`, snapshot.snapshot_id, domain.domain, principal.engagementId);
+    const selectColumns = "body" in domain ? [...domain.columns, "body"] : [...domain.columns];
+    const whereClause = "where" in domain ? domain.where : "engagement_id=?";
+    const rows = await tx.sql.all<Record<string, unknown>>(`SELECT ${selectColumns.join(",")} FROM ${domain.table} WHERE ${whereClause} ORDER BY ${domain.id}`, principal.engagementId);
+    for (const row of rows) {
+      const projected: Record<string, JsonValue> = {};
+      for (const column of domain.columns) projected[column] = normalizeScalar(row[column]);
+      if ("body" in domain) {
+        const parsed = typeof row.body === "string" ? JSON.parse(row.body) as Record<string, unknown> : {};
+        for (const key of domain.body) projected[key] = normalizeScalar(parsed[key]);
+      }
+      await tx.sql.run("INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) VALUES(?,?,?,?)", snapshot.snapshot_id, domain.domain, String(normalizeScalar(row[domain.id] as JsonValue)), JSON.stringify(projected));
+    }
   }
-  await tx.sql.run("INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) SELECT ?,'planner_schedule',engagement_id,json_object('engagementId',engagement_id,'ownerHost',owner_host,'managerEpoch',manager_epoch,'recoveryIncarnation',recovery_incarnation,'executionGeneration',execution_generation,'leaseUntil',lease_until,'nextTickAt',next_tick_at,'pendingJobId',pending_job_id,'lastTickId',last_tick_id) FROM eb_planner_schedule WHERE engagement_id=?", snapshot.snapshot_id, principal.engagementId);
+  const scheduleRows = await tx.sql.all<Record<string, unknown>>(`SELECT ${PLANNER_SCHEDULE_COLUMNS.join(",")} FROM eb_planner_schedule WHERE engagement_id=?`, principal.engagementId);
+  for (const row of scheduleRows) {
+    const item = {
+      engagementId: normalizeScalar(row.engagement_id), ownerHost: normalizeScalar(row.owner_host), managerEpoch: normalizeScalar(row.manager_epoch),
+      recoveryIncarnation: normalizeScalar(row.recovery_incarnation), executionGeneration: normalizeScalar(row.execution_generation), leaseUntil: normalizeScalar(row.lease_until),
+      nextTickAt: normalizeScalar(row.next_tick_at), pendingJobId: normalizeScalar(row.pending_job_id), lastTickId: normalizeScalar(row.last_tick_id),
+    };
+    await tx.sql.run("INSERT INTO eb_manager_recovery_items(snapshot_id,domain,item_id,body) VALUES(?,?,?,?)", snapshot.snapshot_id, "planner_schedule", String(item.engagementId), JSON.stringify(item));
+  }
   // 滚动裁剪历史恢复快照（每项目每主体保留最近 8 份）：
   // 1) 未被 eb_manager_recoveries 引用的超限旧快照直接删除明细与头行；
   // 2) 已被 eb_manager_recoveries 引用的超限旧快照仅裁剪明细并置 items_pruned=1（保护外键审计记录同时防止明细滞留）。

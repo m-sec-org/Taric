@@ -56,7 +56,7 @@ export async function unresolvedExecution(
          OR (e.kind='stop' AND e.status<>'applied' AND NOT (
            e.run_id<>? AND e.status IN ('requested','applying')
            AND (e.status='requested' OR e.claim_expires_at>?)
-           AND w.owner_host=? AND json_extract(w.body,'$.eb_manager_epoch')=?
+           AND w.owner_host=? AND CAST(${sql.jsonValue("w.body", "eb_manager_epoch")} AS BIGINT)=?
            AND w.lease_expires_at IS NOT NULL AND w.lease_expires_at>?
          ))
          OR (e.status='applying' AND e.claim_expires_at<=? AND NOT (
@@ -67,7 +67,7 @@ export async function unresolvedExecution(
            AND NOT EXISTS (SELECT 1 FROM eb_runtime_effects s WHERE s.run_id=e.run_id AND s.attempt_id=e.attempt_id AND s.kind='stop' AND s.status='applied')
            AND NOT (
              e.run_id<>? AND w.status IN ('completed','failed','cancelled')
-             AND w.owner_host=? AND json_extract(w.body,'$.eb_manager_epoch')=?
+             AND w.owner_host=? AND CAST(${sql.jsonValue("w.body", "eb_manager_epoch")} AS BIGINT)=?
              AND w.lease_expires_at IS NOT NULL AND w.lease_expires_at>?
              AND (
                w.status='completed'
@@ -81,7 +81,11 @@ export async function unresolvedExecution(
     ? await sql.get(effectSql, engagementId, selfRunId, now, control.owner_host, control.manager_epoch, now, now, selfRunId, control.owner_host, control.manager_epoch, now, now)
     : await sql.get(effectSql, engagementId, now);
   if (hasBadEffect) return true;
-  if (await sql.get("SELECT 1 FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='authorized' AND (json_extract(a.body,'$.tool_binding.permit.reservation.deadlineAt') IS NULL OR json_extract(a.body,'$.tool_binding.permit.reservation.deadlineAt')<=?) LIMIT 1", engagementId, now)) return true;
+  const authorizedActions = await sql.all<{ body: string }>("SELECT a.body FROM action_intents a JOIN work_runs w ON w.run_id=a.run_id WHERE w.engagement_id=? AND a.status='authorized'", engagementId);
+  if (authorizedActions.some(action => {
+    const deadline = (JSON.parse(action.body) as { tool_binding?: { permit?: { reservation?: { deadlineAt?: unknown } } } }).tool_binding?.permit?.reservation?.deadlineAt;
+    return deadline === undefined || deadline === null || typeof deadline !== "string" || deadline <= now;
+  })) return true;
   if (await sql.get("SELECT 1 FROM eb_provider_requests WHERE engagement_id=? AND status='begun' AND deadline_at<=? LIMIT 1", engagementId, now)) return true;
   const runs = await sql.all<{ run_id: string; status: string; lease_expires_at: string | null; owner_host: string; generation: number; body: string }>("SELECT * FROM work_runs WHERE engagement_id=? AND (status NOT IN ('completed','failed','cancelled') OR EXISTS (SELECT 1 FROM eb_provider_requests p WHERE p.run_id=work_runs.run_id AND p.status='begun'))", engagementId);
   for (const run of runs) {
@@ -142,18 +146,22 @@ export async function plannerTick(tx: EbTransaction, principal: EbPrincipal, req
   };
   const failPending = async (job: JobRow, semantic: Semantic): Promise<JsonObject | null> => {
     const run = await tx.sql.get<{ status: string }>("SELECT status FROM work_runs WHERE run_id=?", job.active_run_ref);
-    const stop = await tx.sql.get<{ status: string }>("SELECT e.status FROM eb_runtime_effects e JOIN work_runs w ON e.run_id=w.run_id AND e.attempt_id=json_extract(w.body,'$.attempt_ref') WHERE e.engagement_id=? AND e.run_id=? AND e.kind='stop'", principal.engagementId, job.active_run_ref);
+    const stop = await tx.sql.get<{ status: string }>(`SELECT e.status FROM eb_runtime_effects e JOIN work_runs w ON e.run_id=w.run_id AND e.attempt_id=${tx.sql.jsonValue("w.body", "attempt_ref")} WHERE e.engagement_id=? AND e.run_id=? AND e.kind='stop'`, principal.engagementId, job.active_run_ref);
     const providers = await tx.sql.all<{ status: string }>("SELECT status FROM eb_provider_requests WHERE job_id=?", job.job_id);
     // Provider 为 error、已隔离的 unknown（本分支已断言运行终态且 stop=applied，流中断的请求不会再结算）或已落盘宿主核验的
     // output_invalid 观察且全部终态结算（无 begun）时允许释放 pending_job_id 进入既有 1 次重试（P0-1）；
     // 仍未结算时经 earlyHold 推进 nextTickAt 防 0ms 热循环（P0-3）。
-    const retryableProgress = providers.some(provider => provider.status === "completed")
-      ? await tx.sql.get<{ progress_id: string; reason: string | null; stage: string | null }>(
-        "SELECT progress_id, json_extract(receipt_body,'$.observation.reason') AS reason, json_extract(receipt_body,'$.observation.stage') AS stage FROM eb_planner_progress WHERE engagement_id=? AND job_id=? AND (json_extract(receipt_body,'$.observation.reason')='output_invalid' OR (json_extract(receipt_body,'$.observation.reason')='interrupted' AND json_extract(receipt_body,'$.observation.stage')='commit')) LIMIT 1",
-        principal.engagementId,
-        job.job_id,
-      )
-      : undefined;
+    let retryableProgress: { progress_id: string; reason: string | null; stage: string | null } | undefined;
+    if (providers.some(provider => provider.status === "completed")) {
+      const progressRows = await tx.sql.all<{ progress_id: string; receipt_body: string }>("SELECT progress_id,receipt_body FROM eb_planner_progress WHERE engagement_id=? AND job_id=?", principal.engagementId, job.job_id);
+      for (const row of progressRows) {
+        const observation = (JSON.parse(row.receipt_body) as { observation?: { reason?: string; stage?: string } }).observation;
+        if (observation?.reason === "output_invalid" || observation?.reason === "interrupted" && observation.stage === "commit") {
+          retryableProgress = { progress_id: row.progress_id, reason: observation.reason ?? null, stage: observation.stage ?? null };
+          break;
+        }
+      }
+    }
     const settledFailure = providers.length > 0 && (
       providers.every(provider => provider.status === "error" || provider.status === "unknown")
       || Boolean(retryableProgress) && providers.every(provider => provider.status === "error" || provider.status === "unknown" || provider.status === "completed")

@@ -22,12 +22,12 @@ export async function queryRecovery(tx: EbTransaction, principal: EbPrincipal, i
   const narrowClause = input.runId !== undefined && input.attemptId !== undefined && input.sessionId !== undefined
     ? (() => {
         narrowParameters.push(input.runId, input.runId, input.runId, input.attemptId, input.runId, input.attemptId, input.runId, input.sessionId);
-        return `((domain='job' AND json_extract(body,'$.active_run_ref')=?)
-      OR (domain='work_run' AND json_extract(body,'$.run_id')=?)
-      OR (domain='attempt' AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.attempt_id')=?)
-      OR (domain='effect' AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.attempt_id')=?)
-      OR (domain='action' AND json_extract(body,'$.run_id')=?)
-      OR (domain IN ('session','history','context') AND json_extract(body,'$.session_id')=?))`;
+        return `((domain='job' AND ${tx.sql.jsonValue("body", "active_run_ref")}=?)
+      OR (domain='work_run' AND ${tx.sql.jsonValue("body", "run_id")}=?)
+      OR (domain='attempt' AND ${tx.sql.jsonValue("body", "run_id")}=? AND ${tx.sql.jsonValue("body", "attempt_id")}=?)
+      OR (domain='effect' AND ${tx.sql.jsonValue("body", "run_id")}=? AND ${tx.sql.jsonValue("body", "attempt_id")}=?)
+      OR (domain='action' AND ${tx.sql.jsonValue("body", "run_id")}=?)
+      OR (domain IN ('session','history','context') AND ${tx.sql.jsonValue("body", "session_id")}=?))`;
       })()
     : undefined;
   const loadRows = (snapshotId: string) => {
@@ -93,7 +93,7 @@ export async function queryAudit(tx: EbTransaction, principal: EbPrincipal, inpu
     after = Number(cursor.after); readSeq = Number(cursor.readSeq);
   }
   const limit = input.limit ?? 50;
-  const rows = await tx.sql.all<{ commit_seq: number; event_id: string; event_type: string; subject_id: string | null; created_at: string }>("SELECT e.commit_seq,e.event_id,e.event_type,e.subject_id,e.created_at FROM events e WHERE e.commit_seq>? AND e.commit_seq<=? AND (json_extract(e.payload,'$.engagement_id')=? OR e.subject_id=? OR EXISTS (SELECT 1 FROM object_refs o WHERE o.id=e.subject_id AND o.engagement_id=?) OR EXISTS (SELECT 1 FROM work_runs w WHERE w.run_id=e.subject_id AND w.engagement_id=?)) ORDER BY e.commit_seq LIMIT ?", after, readSeq, principal.engagementId, principal.engagementId, principal.engagementId, principal.engagementId, limit + 1);
+  const rows = await tx.sql.all<{ commit_seq: number; event_id: string; event_type: string; subject_id: string | null; created_at: string }>(`SELECT e.commit_seq,e.event_id,e.event_type,e.subject_id,e.created_at FROM events e WHERE e.commit_seq>? AND e.commit_seq<=? AND (${tx.sql.jsonValue("e.payload", "engagement_id")}=? OR e.subject_id=? OR EXISTS (SELECT 1 FROM object_refs o WHERE o.id=e.subject_id AND o.engagement_id=?) OR EXISTS (SELECT 1 FROM work_runs w WHERE w.run_id=e.subject_id AND w.engagement_id=?)) ORDER BY e.commit_seq LIMIT ?`, after, readSeq, principal.engagementId, principal.engagementId, principal.engagementId, principal.engagementId, limit + 1);
   const items = rows.slice(0, limit).map(row => ({ seq: Number(row.commit_seq), eventId: row.event_id, eventType: row.event_type, subjectId: row.subject_id, createdAt: row.created_at }));
   const hasMore = rows.length > limit, nextSeq = items.at(-1)?.seq ?? after;
   return { source: "authority", engagementId: principal.engagementId, items, hasMore, nextSeq, readSeq, completeness: hasMore ? "partial" : "complete", cursor: hasMore ? encodeCursor({ operation: "eb.audit.query", engagementId: principal.engagementId, principalId: principal.id, principalRole: principal.role, readSeq, after: nextSeq }, config) : null };

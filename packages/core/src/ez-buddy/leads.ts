@@ -347,22 +347,23 @@ export async function queryLeads(tx: EbTransaction, principal: EbPrincipal, inpu
     after = { priority: Number(cursor.afterPriority), revision: Number(cursor.afterRevision), leadId: cursor.afterLeadId };
     if (input.cursor !== cursorFor(readSeq, after)) throw new DomainError("invalid_cursor", "线索游标编码不符");
   }
-  const conditions = ["r.engagement_id=?", "CAST(json_extract(r.body,'$.commitSeq') AS INTEGER)<=?",
-    "NOT EXISTS (SELECT 1 FROM eb_lead_revisions n WHERE n.engagement_id=r.engagement_id AND n.lead_id=r.lead_id AND n.revision>r.revision AND CAST(json_extract(n.body,'$.commitSeq') AS INTEGER)<=?)"];
+  const priorityValue = `CAST(${tx.sql.jsonValue("r.body", "priority")} AS INTEGER)`;
+  const conditions = ["r.engagement_id=?", `CAST(${tx.sql.jsonValue("r.body", "commitSeq")} AS INTEGER)<=?`,
+    `NOT EXISTS (SELECT 1 FROM eb_lead_revisions n WHERE n.engagement_id=r.engagement_id AND n.lead_id=r.lead_id AND n.revision>r.revision AND CAST(${tx.sql.jsonValue("n.body", "commitSeq")} AS INTEGER)<=?)`];
   const values: Array<string | number> = [principal.engagementId, readSeq, readSeq];
   for (const [field, value] of [["leadId", input.leadId], ["status", input.status], ["assetId", input.assetId], ["priority", input.priority], ["originAssignmentId", input.originAssignmentId]] as const) {
-    if (value !== undefined) { conditions.push(`json_extract(r.body,'$.${field}')=?`); values.push(value); }
+    if (value !== undefined) { conditions.push(field === "priority" ? `${priorityValue}=?` : `${tx.sql.jsonValue("r.body", field)}=?`); values.push(value); }
   }
   const where = conditions.join(" AND ");
   const count = Number((await tx.sql.get<{ value: number }>(`SELECT COUNT(*) AS value FROM eb_lead_revisions r WHERE ${where}`, ...values))!.value);
   const pageConditions = [...conditions];
   const pageValues = [...values];
   if (after) {
-    pageConditions.push("(CAST(json_extract(r.body,'$.priority') AS INTEGER)<? OR (CAST(json_extract(r.body,'$.priority') AS INTEGER)=? AND (r.revision>? OR (r.revision=? AND r.lead_id>?))))");
+    pageConditions.push(`(${priorityValue}<? OR (${priorityValue}=? AND (r.revision>? OR (r.revision=? AND r.lead_id>?))))`);
     pageValues.push(after.priority, after.priority, after.revision, after.revision, after.leadId);
   }
   const rows = await tx.sql.all<{ body: string }>(
-    `SELECT r.body FROM eb_lead_revisions r WHERE ${pageConditions.join(" AND ")} ORDER BY CAST(json_extract(r.body,'$.priority') AS INTEGER) DESC, r.revision ASC, r.lead_id ASC LIMIT ?`,
+    `SELECT r.body FROM eb_lead_revisions r WHERE ${pageConditions.join(" AND ")} ORDER BY ${priorityValue} DESC, r.revision ASC, r.lead_id ASC LIMIT ?`,
     ...pageValues, limit + 1,
   );
   const selected = rows.slice(0, limit).map((row) => JSON.parse(row.body) as LeadBody);
@@ -497,7 +498,7 @@ export async function plannerDisposeLead(tx: EbTransaction, principal: EbPrincip
  */
 export async function autoDeferExhaustedLeads(tx: EbTransaction, principal: EbPrincipal, assignmentId: string): Promise<void> {
   const rows = await tx.sql.all<LeadRow>(
-    "SELECT * FROM eb_leads WHERE engagement_id=? AND status='assigned' AND json_extract(body,'$.derivedAssignmentId')=?",
+    `SELECT * FROM eb_leads WHERE engagement_id=? AND status='assigned' AND ${tx.sql.jsonValue("body", "derivedAssignmentId")}=?`,
     principal.engagementId, assignmentId);
   for (const row of rows) {
     if (await fruitlessDerivationAttempts(tx, principal.engagementId, row.lead_id) < MAX_LEAD_ATTEMPTS) continue;

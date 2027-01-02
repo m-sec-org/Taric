@@ -271,11 +271,14 @@ export async function prepareJobClaim(sql: AuthoritySqlDriver, workItemId: strin
   if (job.next_attempt_at && job.next_attempt_at > await sql.now()) throw new DomainError("conflict", "任务尚未到重试时间");
   if (job.kind === "planner" && JSON.parse(job.input_body).version === "eb.planner.job-input/1") {
     if (job.active_run_ref) throw new DomainError("stale_version", "正式规划任务不能重新领取旧执行");
-    const principal: EbPrincipal = { role: "host", id: hostId, engagementId: job.engagement_id };
+    const rowTenantId = (job as JobRow & { tenant_id?: string }).tenant_id;
+    const principal: EbPrincipal = { role: "host", id: hostId, engagementId: job.engagement_id, ...(typeof rowTenantId === "string" && rowTenantId ? { tenantId: rowTenantId } : {}) };
     await validateJobProcessingBinding(await createEbTransaction(sql, principal, "eb.job.claim", store), principal, job);
   }
   if (job.active_run_ref) {
-    const workbench = await sql.get("SELECT id FROM records WHERE id=? AND json_type(body,'$.eb_workbench')='object'", job.engagement_id);
+    const workbenchRow = await sql.get<{ body: string }>("SELECT body FROM records WHERE id=?", job.engagement_id);
+    const workbenchValue = workbenchRow ? (JSON.parse(workbenchRow.body) as { eb_workbench?: unknown }).eb_workbench : undefined;
+    const workbench = workbenchValue !== null && typeof workbenchValue === "object" ? { id: job.engagement_id } : undefined;
     if (workbench && await sql.get("SELECT effect_id FROM eb_runtime_effects WHERE run_id=? AND kind='stop'", job.active_run_ref)) throw new DomainError("stale_version", "已停止的原执行不能恢复或重新领取");
     const active = await sql.get<{ status: string; lease_expires_at: string }>("SELECT status,lease_expires_at FROM work_runs WHERE run_id=?", job.active_run_ref);
     if (active && !["completed", "failed", "cancelled", "lost"].includes(active.status) && active.lease_expires_at <= await sql.now()) await requireReclaimCleanup(sql, job.active_run_ref);

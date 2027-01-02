@@ -40,7 +40,7 @@ export async function queryAssets(tx: EbTransaction, engagementId: string): Prom
   const projection = engagement.currentPlanRevision ? await tx.sql.get<{ manifest_ref: string }>("SELECT manifest_ref FROM eb_coverage_projections WHERE engagement_id=? AND plan_revision=?", engagementId, engagement.currentPlanRevision) : undefined;
   const { queryCoverage } = await import("./engagement-coverage.js");
   const bindings = projection ? (await queryCoverage(tx, engagementId, engagement.currentScopeRevision!, engagement.currentPlanRevision!)).bindings : [];
-  const assignments = await tx.sql.all<{ assignment_id: string; task_manifest: string }>("SELECT assignment_id,task_manifest FROM eb_assignments WHERE engagement_id=? ORDER BY rowid DESC", engagementId);
+  const assignments = await tx.sql.all<{ assignment_id: string; task_manifest: string }>("SELECT assignment_id,task_manifest FROM eb_assignments WHERE engagement_id=? ORDER BY assignment_id DESC", engagementId);
   return rows.flatMap(row => {
     const record = JSON.parse(row.body);
     if (!record.eb_asset) return [];

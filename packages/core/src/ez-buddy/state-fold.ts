@@ -76,7 +76,7 @@ function resolveAssignmentAssetIds(
  */
 export async function syncStateFoldNodes(tx: EbTransaction, engagementId: string, items: PlannerSnapshotItem[]): Promise<number> {
   const sql = tx.sql;
-  await sql.run("INSERT INTO eb_state_fold_state(engagement_id,planning_round,last_folded_round) VALUES(?,1,0) ON CONFLICT(engagement_id) DO UPDATE SET planning_round=planning_round+1", engagementId);
+  await sql.run("INSERT INTO eb_state_fold_state(engagement_id,planning_round,last_folded_round) VALUES(?,1,0) ON CONFLICT(engagement_id) DO UPDATE SET planning_round=eb_state_fold_state.planning_round+1", engagementId);
   const round = Number((await sql.get<{ planning_round: number }>("SELECT planning_round FROM eb_state_fold_state WHERE engagement_id=?", engagementId))!.planning_round);
   const coverageByAsset = new Map<string, JsonValue[]>();
   const cellToAsset = new Map<string, string>();
